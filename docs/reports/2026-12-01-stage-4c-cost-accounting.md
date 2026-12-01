@@ -251,13 +251,13 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 | `schema_migrations` | 版本 29，`dirty = false` |
 | `6402` 科目 | `存货成本调整`，expense / debit / level 2 / leaf / active |
 | `cost_adjustment` 映射 | `6402` |
-| 成本调整单 / 行 / 成本调整库存流水 | 9 / 10 / 10 |
+| 成本调整单 / 行 / 成本调整库存流水 | 10 / 11 / 11 |
 | 零净额但 `voucher_code <> ''` | 0（零净额 1 张，无凭证） |
-| 非零净额但 `voucher_code = ''` | 0（非零 8 张，均有凭证） |
+| 非零净额但 `voucher_code = ''` | 0（非零 9 张，均有凭证） |
 | 负库存余额 | 0 |
 | 库存估值 vs GL 1405 | 12714.9957 vs 12714.9964，差额 `-0.0007`（在 0.01 容差内） |
 | 重复 `cost_adjustment` 凭证来源 | 0 |
-| 成本调整库存流水数 == 调整行数 | 10 == 10 |
+| 成本调整库存流水数 == 调整行数 | 11 == 11 |
 | active 审批流（Stage 4C 清理后） | 0 |
 
 对账差额包含 Stage 3D/3F/3J/3K 遗留的 2080–2089 未来日期库存流水与凭证；`-0.0007` 为累计舍入差，不超过 0.01。
@@ -312,7 +312,7 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - [x] 销售退货按原成本回库；采购退货正常场景对账平衡，负价值场景拒绝；全退货正残值 > 0.0001 时拒绝并要求先做成本调整。
 - [x] 权限/审计/租户与数据范围正确。
 - [x] SDK/OpenAPI/前端/模块文档完整。
-- [x] Stage 3B–4C 单命令干净库回归通过（14 个顶层测试、Stage 4C 15/15，42.291s）。
+- [x] Stage 3B–4C 单命令干净库回归通过（14 个顶层测试、Stage 4C 15/15，43.907s）。
 - [x] 最终规格审核 **SPEC COMPLIANT**；质量审核 **APPROVED**，无阻塞问题。
 - [ ] 用户审阅通过。
 
