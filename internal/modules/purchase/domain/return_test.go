@@ -467,3 +467,79 @@ func TestBuildPurchaseReturnLinesSequentialReturnsNoResidual(t *testing.T) {
 		t.Fatalf("return after full return error = %v, want %v", err, ErrOverReturn)
 	}
 }
+
+func TestComputePurchaseReturnAvgCost(t *testing.T) {
+	t.Run("normal partial return keeps original cost", func(t *testing.T) {
+		got, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("10"), purchaseReturnDec("100"),
+			purchaseReturnDec("200"), purchaseReturnDec("2"),
+		)
+		if err != nil {
+			t.Fatalf("compute avg cost: %v", err)
+		}
+		assertPurchaseReturnDecimal(t, "avg cost", got, purchaseReturnDec("100"))
+	})
+
+	t.Run("negative remaining value is rejected", func(t *testing.T) {
+		_, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("1"), purchaseReturnDec("10"),
+			purchaseReturnDec("100"), purchaseReturnDec("1"),
+		)
+		if !errors.Is(err, ErrCostValuationNegative) {
+			t.Fatalf("error = %v, want %v", err, ErrCostValuationNegative)
+		}
+	})
+
+	t.Run("full return zeros the average cost", func(t *testing.T) {
+		got, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("2"), purchaseReturnDec("100"),
+			purchaseReturnDec("200"), purchaseReturnDec("2"),
+		)
+		if err != nil {
+			t.Fatalf("compute avg cost: %v", err)
+		}
+		assertPurchaseReturnDecimal(t, "avg cost", got, decimal.Zero)
+	})
+
+	t.Run("rounding tolerance clamps small negative value", func(t *testing.T) {
+		got, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("2"), purchaseReturnDec("10"),
+			purchaseReturnDec("20.0001"), purchaseReturnDec("1"),
+		)
+		if err != nil {
+			t.Fatalf("compute avg cost: %v", err)
+		}
+		assertPurchaseReturnDecimal(t, "avg cost", got, decimal.Zero)
+	})
+
+	t.Run("rounding tolerance rejects larger negative value", func(t *testing.T) {
+		_, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("2"), purchaseReturnDec("10"),
+			purchaseReturnDec("20.0002"), purchaseReturnDec("1"),
+		)
+		if !errors.Is(err, ErrCostValuationNegative) {
+			t.Fatalf("error = %v, want %v", err, ErrCostValuationNegative)
+		}
+	})
+
+	t.Run("return quantity exceeding on hand is rejected", func(t *testing.T) {
+		_, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("1"), purchaseReturnDec("10"),
+			purchaseReturnDec("10"), purchaseReturnDec("2"),
+		)
+		if !errors.Is(err, ErrInsufficientStock) {
+			t.Fatalf("error = %v, want %v", err, ErrInsufficientStock)
+		}
+	})
+
+	t.Run("decreasing average with positive remaining value", func(t *testing.T) {
+		got, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("10"), purchaseReturnDec("100"),
+			purchaseReturnDec("400"), purchaseReturnDec("2"),
+		)
+		if err != nil {
+			t.Fatalf("compute avg cost: %v", err)
+		}
+		assertPurchaseReturnDecimal(t, "avg cost", got, purchaseReturnDec("75"))
+	})
+}

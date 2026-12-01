@@ -241,12 +241,9 @@ func (r *ReturnRepository) Create(
 
 		newOnHand := oldOnHand.Sub(line.Quantity)
 		newAvailable := oldAvailable.Sub(line.Quantity)
-		newAvgCost := decimal.Zero
-		if !newOnHand.IsZero() {
-			newAvgCost = oldOnHand.Mul(oldAvgCost).Sub(line.CostAmount).Div(newOnHand).Round(6)
-			if newAvgCost.IsNegative() {
-				newAvgCost = decimal.Zero
-			}
+		newAvgCost, err := domain.ComputePurchaseReturnAvgCost(oldOnHand, oldAvgCost, line.CostAmount, line.Quantity)
+		if err != nil {
+			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE erp.inventory_balances

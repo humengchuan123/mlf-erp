@@ -176,6 +176,28 @@ func BuildReturnLines(receipt *Receipt, inputs []ReturnLineInput) ([]*PurchaseRe
 	return lines, nil
 }
 
+// ComputePurchaseReturnAvgCost returns the inventory average cost after a
+// purchase return. Returns leave at the original receipt cost, so if that cost
+// would drive the remaining inventory value negative the return must be
+// rejected rather than silently clamping the average cost to zero.
+func ComputePurchaseReturnAvgCost(onHand, avgCost, costAmount, returnQty decimal.Decimal) (decimal.Decimal, error) {
+	newOnHand := onHand.Sub(returnQty)
+	if newOnHand.IsNegative() {
+		return decimal.Zero, ErrInsufficientStock
+	}
+	newValue := onHand.Mul(avgCost).Round(4).Sub(costAmount.Round(4))
+	if newValue.IsNegative() && newValue.Abs().GreaterThan(decimal.RequireFromString("0.0001")) {
+		return decimal.Zero, ErrCostValuationNegative
+	}
+	if newValue.IsNegative() {
+		newValue = decimal.Zero
+	}
+	if newOnHand.IsZero() {
+		return decimal.Zero, nil
+	}
+	return newValue.Div(newOnHand).Round(6), nil
+}
+
 func (r *PurchaseReturn) RecalculateTotals() {
 	net := decimal.Zero
 	tax := decimal.Zero
