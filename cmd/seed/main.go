@@ -70,6 +70,8 @@ var permissions = []struct {
 	{"purchase.return.write", "管理采购退货", "purchase", "api"},
 	{"inventory.balance.read", "查看库存余额", "inventory", "api"},
 	{"inventory.transaction.read", "查看库存流水", "inventory", "api"},
+	{"inventory.cost.read", "查看成本", "inventory", "api"},
+	{"inventory.cost.write", "管理成本调整", "inventory", "api"},
 	{"sales.order.read", "查看销售订单", "sales", "api"},
 	{"sales.order.write", "管理销售订单", "sales", "api"},
 	{"sales.order.approve", "审批销售订单", "sales", "api"},
@@ -115,6 +117,7 @@ var defaultCodeRules = []struct {
 	{"sales_return", "SR", "yyyyMMdd", "-", 4, "day"},
 	{"finance_credit_note", "CN", "yyyyMMdd", "-", 4, "day"},
 	{"credit_note_refund", "RF", "yyyyMMdd", "-", 4, "day"},
+	{"cost_adjustment", "CA", "yyyyMMdd", "-", 4, "day"},
 	{"sales_receivable", "AR", "yyyyMMdd", "-", 4, "day"},
 	{"purchase_payable", "AP", "yyyyMMdd", "-", 4, "day"},
 	{"finance_receipt", "RCPT", "yyyyMMdd", "-", 4, "day"},
@@ -308,6 +311,7 @@ func seedGL(ctx context.Context, tx pgx.Tx, tenantID string) error {
 				('6051', '其他业务收入', 'revenue', 'credit', 2, true),
 				('6400', '成本费用', 'expense', 'debit', 1, false),
 				('6401', '主营业务成本', 'expense', 'debit', 2, true),
+				('6402', '存货成本调整', 'expense', 'debit', 2, true),
 				('6601', '销售费用', 'expense', 'debit', 2, true),
 				('6602', '管理费用', 'expense', 'debit', 2, true),
 				('6603', '财务费用', 'expense', 'debit', 2, false),
@@ -330,7 +334,7 @@ func seedGL(ctx context.Context, tx pgx.Tx, tenantID string) error {
 		      (parent.code = '2221' AND child.code IN ('222101', '222102')) OR
 		      (parent.code = '4000' AND child.code IN ('4001', '4103', '4104')) OR
 		      (parent.code = '6000' AND child.code IN ('6001', '6051')) OR
-		      (parent.code = '6400' AND child.code IN ('6401', '6601', '6602', '6603', '6801')) OR
+		      (parent.code = '6400' AND child.code IN ('6401', '6402', '6601', '6602', '6603', '6801')) OR
 		      (parent.code = '6603' AND child.code IN ('660301', '660302'))
 		  )
 		  AND child.parent_id IS NULL
@@ -348,6 +352,7 @@ func seedGL(ctx context.Context, tx pgx.Tx, tenantID string) error {
 				('revenue', '6001'),
 				('inventory', '1405'),
 				('cogs', '6401'),
+				('cost_adjustment', '6402'),
 				('bank', '1002'),
 				('cash', '1001'),
 				('profit', '4103'),
