@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	gldomain "github.com/mlf-erp/mlf-erp/internal/modules/gl/domain"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/app"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
@@ -186,12 +187,19 @@ func (h *CostHandler) createAdjustment(c *gin.Context) {
 	}
 
 	response := toCostAdjustmentResponse(adjustment, true)
-	recordAudit(c, h.audit, "inventory.cost_adjustment.create", "inventory_cost_adjustment", adjustment.ID, nil, response)
+	if err := recordAudit(c, h.audit, "inventory.cost_adjustment.create", "inventory_cost_adjustment", adjustment.ID, nil, response); err != nil {
+		h.log.Error("inventory cost audit failed", "adjustment_id", adjustment.ID, "error", err)
+	}
 	httpx.Created(c, response)
 }
 
 func (h *CostHandler) getAdjustment(c *gin.Context) {
-	adjustment, err := h.costs.Get(c.Request.Context(), c.Param("id"))
+	id, err := parseUUID(c.Param("id"))
+	if err != nil || id == "" {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid id")
+		return
+	}
+	adjustment, err := h.costs.Get(c.Request.Context(), id)
 	if err != nil {
 		h.handleError(c, err)
 		return
@@ -200,11 +208,21 @@ func (h *CostHandler) getAdjustment(c *gin.Context) {
 }
 
 func (h *CostHandler) valuation(c *gin.Context) {
+	warehouseID, err := parseUUID(c.Query("warehouse_id"))
+	if err != nil {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid warehouse_id")
+		return
+	}
+	materialID, err := parseUUID(c.Query("material_id"))
+	if err != nil {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid material_id")
+		return
+	}
 	page, pageSize := parsePage(c)
 	items, total, totalValue, err := h.costs.Valuation(
 		c.Request.Context(),
-		c.Query("warehouse_id"),
-		c.Query("material_id"),
+		warehouseID,
+		materialID,
 		c.Query("keyword"),
 		page,
 		pageSize,
@@ -242,13 +260,23 @@ func (h *CostHandler) cogs(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid date_to")
 		return
 	}
+	warehouseID, err := parseUUID(c.Query("warehouse_id"))
+	if err != nil {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid warehouse_id")
+		return
+	}
+	materialID, err := parseUUID(c.Query("material_id"))
+	if err != nil {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid material_id")
+		return
+	}
 	page, pageSize := parsePage(c)
 	items, total, totalCost, err := h.costs.COGS(
 		c.Request.Context(),
 		dateFrom,
 		dateTo,
-		c.Query("warehouse_id"),
-		c.Query("material_id"),
+		warehouseID,
+		materialID,
 		c.Query("keyword"),
 		page,
 		pageSize,
@@ -327,7 +355,7 @@ func (h *CostHandler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "CONFLICT", "cost adjustment is in conflict")
 	case errors.Is(err, gldomain.ErrPeriodClosed):
 		httpx.Error(c, http.StatusConflict, "PERIOD_CLOSED", "accounting period is closed")
-	case errors.Is(err, gldomain.ErrConflict):
+	case errors.Is(err, gldomain.ErrConflict), errors.Is(err, gldomain.ErrDuplicateSource):
 		httpx.Error(c, http.StatusConflict, "GL_CONFLICT", "general ledger posting is in conflict")
 	case errors.Is(err, gldomain.ErrUnbalanced):
 		httpx.Error(c, http.StatusBadRequest, "UNBALANCED", "automatic voucher is not balanced")
@@ -336,7 +364,7 @@ func (h *CostHandler) handleError(c *gin.Context, err error) {
 	case errors.Is(err, gldomain.ErrAccountDisabled):
 		httpx.Error(c, http.StatusBadRequest, "ACCOUNT_DISABLED", "account is disabled")
 	case errors.Is(err, gldomain.ErrInvalidInput):
-		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "general ledger posting is not configured")
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "general ledger posting is invalid")
 	default:
 		h.log.Error("inventory cost request failed",
 			"error", err,
@@ -387,6 +415,17 @@ func parseOptionalDate(value string) (time.Time, error) {
 	return time.Parse("2006-01-02", value)
 }
 
+func parseUUID(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	if _, err := uuid.Parse(value); err != nil {
+		return "", err
+	}
+	return value, nil
+}
+
 func toCostAdjustmentResponse(item *domain.CostAdjustment, withLines bool) costAdjustmentResponse {
 	response := costAdjustmentResponse{
 		ID:             item.ID,
@@ -428,11 +467,11 @@ func toCostAdjustmentResponse(item *domain.CostAdjustment, withLines bool) costA
 	return response
 }
 
-func recordAudit(c *gin.Context, audit *systemapp.AuditService, action, resourceType, resourceID string, before, after any) {
+func recordAudit(c *gin.Context, audit *systemapp.AuditService, action, resourceType, resourceID string, before, after any) error {
 	if audit == nil {
-		return
+		return nil
 	}
-	_ = audit.Record(c.Request.Context(), systemapp.AuditInput{
+	return audit.Record(c.Request.Context(), systemapp.AuditInput{
 		Action:       action,
 		ResourceType: resourceType,
 		ResourceID:   resourceID,
