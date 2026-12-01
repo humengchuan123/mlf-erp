@@ -1256,6 +1256,105 @@ func TestStage4C(t *testing.T) {
 			t.Fatalf("reconciliation after rejected purchase return is not balanced: %v", reconciliationAfter)
 		}
 		stage4CExpectReconciliationItems(t, reconciliationAfter)
+
+		// A full return that would leave a positive cost residual is rejected
+		// because no inventory quantity would remain to carry the value.
+		residualMaterial := stage4CCreateMaterial(t, admin, unitID, vat0ID, "stage4c-full-residual")
+		residualMaterialID := text(residualMaterial, "id")
+		if residualMaterialID == "" {
+			t.Fatal("full residual material id is empty")
+		}
+		residualReceiptID, residualLineID, _, _, residualUnitCost := stage3ICreatePurchaseReceipt(
+			t, admin, supplierID, warehouseID, residualMaterialID, vat0ID,
+			"1", "50.00", false, "CNY", "", today, today, stage4BUnique("stage4c-full-residual-low"),
+		)
+		if !nearlyEqual(residualUnitCost, 50) {
+			t.Fatalf("full residual low receipt unit cost = %v, want 50", residualUnitCost)
+		}
+		stage3ICreatePurchaseReceipt(
+			t, admin, supplierID, warehouseID, residualMaterialID, vat0ID,
+			"1", "150.00", false, "CNY", "", today, today, stage4BUnique("stage4c-full-residual-high"),
+		)
+		residualBalanceBeforeSale := stage4CBalance(t, admin, warehouseID, residualMaterialID)
+		if got := number(t, residualBalanceBeforeSale, "on_hand"); !nearlyEqual(got, 2) {
+			t.Fatalf("full residual on_hand before sale = %v, want 2", got)
+		}
+		if got := number(t, residualBalanceBeforeSale, "avg_cost"); !nearlyEqual(got, 100) {
+			t.Fatalf("full residual avg_cost before sale = %v, want 100", got)
+		}
+		createShippedOrder(
+			t, admin, customerID, warehouseID, residualMaterialID, vat13ID,
+			"1", "300.00", false, stage4BUnique("stage4c-full-residual-sale"),
+		)
+		residualBalanceBeforeReturn := stage4CBalance(t, admin, warehouseID, residualMaterialID)
+		if got := number(t, residualBalanceBeforeReturn, "on_hand"); !nearlyEqual(got, 1) {
+			t.Fatalf("full residual on_hand before return = %v, want 1", got)
+		}
+		if got := number(t, residualBalanceBeforeReturn, "avg_cost"); !nearlyEqual(got, 100) {
+			t.Fatalf("full residual avg_cost before return = %v, want 100", got)
+		}
+
+		residualReturnsBefore := stage4CListTotal(t, admin, "/purchase/returns?receipt_id="+residualReceiptID+"&page_size=1")
+		residualTransactionsBefore := stage4CTransactionTotal(t, admin, warehouseID, residualMaterialID)
+		residualVouchersBefore := stage4CAllVoucherTotal(t, admin)
+		residualReconciliationBefore := stage4CReconciliation(t, admin)
+
+		fullReturnBody := map[string]any{
+			"return_date": today,
+			"reason":      "stage4c full return residual",
+			"remark":      stage4BUnique("stage4c-full-residual-return"),
+			"lines": []map[string]any{
+				{"receipt_line_id": residualLineID, "quantity": "1"},
+			},
+		}
+		admin.expectError(http.MethodPost, "/purchase/receipts/"+residualReceiptID+"/returns",
+			fullReturnBody, http.StatusConflict, "COST_VARIANCE_RESIDUAL")
+
+		residualBalanceAfterReject := stage4CBalance(t, admin, warehouseID, residualMaterialID)
+		for _, key := range []string{"on_hand", "avg_cost", "available"} {
+			if got, want := text(residualBalanceAfterReject, key), text(residualBalanceBeforeReturn, key); got != want {
+				t.Fatalf("full residual balance %s after rejected return = %s, want %s", key, got, want)
+			}
+		}
+		if got := stage4CListTotal(t, admin, "/purchase/returns?receipt_id="+residualReceiptID+"&page_size=1"); got != residualReturnsBefore {
+			t.Fatalf("purchase return count after rejected full return = %d, want %d", got, residualReturnsBefore)
+		}
+		if got := stage4CTransactionTotal(t, admin, warehouseID, residualMaterialID); got != residualTransactionsBefore {
+			t.Fatalf("inventory transaction count after rejected full return = %d, want %d", got, residualTransactionsBefore)
+		}
+		if got := stage4CAllVoucherTotal(t, admin); got != residualVouchersBefore {
+			t.Fatalf("GL voucher count after rejected full return = %d, want %d", got, residualVouchersBefore)
+		}
+		residualReconciliationAfterReject := stage4CReconciliation(t, admin)
+		for _, key := range []string{"inventory_value", "gl_balance", "difference"} {
+			if got, want := text(residualReconciliationAfterReject, key), text(residualReconciliationBefore, key); got != want {
+				t.Fatalf("reconciliation %s after rejected full return = %q, want %q", key, got, want)
+			}
+		}
+		if !stage4BBool(t, residualReconciliationAfterReject, "balanced") {
+			t.Fatalf("reconciliation after rejected full return is not balanced: %v", residualReconciliationAfterReject)
+		}
+
+		// Adjusting the remaining unit to the original receipt cost lets the
+		// full return proceed and leaves inventory and GL both at zero.
+		stage4CPostAdjustment(t, admin,
+			stage4CAdjustmentBody(warehouseID, residualMaterialID, today,
+				stage4BUnique("stage4c-full-residual-adjust"), "50.000000"), "")
+		residualReturn := stage3IPostPurchaseReturn(
+			t, admin, residualReceiptID, residualLineID, "1", today,
+			"stage4c full return residual", stage4BUnique("stage4c-full-residual-return-ok"),
+		)
+		if got := number(t, residualReturn, "cost_amount"); !nearlyEqual(got, 50) {
+			t.Fatalf("full residual return cost_amount = %v, want original receipt unit cost 50", got)
+		}
+		residualBalanceAfterReturn := stage4CBalance(t, admin, warehouseID, residualMaterialID)
+		if got := number(t, residualBalanceAfterReturn, "on_hand"); !nearlyEqual(got, 0) {
+			t.Fatalf("full residual on_hand after adjusted return = %v, want 0", got)
+		}
+		if got := number(t, residualBalanceAfterReturn, "avg_cost"); !nearlyEqual(got, 0) {
+			t.Fatalf("full residual avg_cost after adjusted return = %v, want 0", got)
+		}
+		stage4CExpectBalanced(t, admin)
 	})
 
 	// 14. Tenant and data scope isolation on cost reads.

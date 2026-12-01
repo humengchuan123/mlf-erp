@@ -501,6 +501,38 @@ func TestComputePurchaseReturnAvgCost(t *testing.T) {
 		assertPurchaseReturnDecimal(t, "avg cost", got, decimal.Zero)
 	})
 
+	t.Run("full return with positive residual is rejected", func(t *testing.T) {
+		_, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("1"), purchaseReturnDec("100"),
+			purchaseReturnDec("50"), purchaseReturnDec("1"),
+		)
+		if !errors.Is(err, ErrCostVarianceResidual) {
+			t.Fatalf("error = %v, want %v", err, ErrCostVarianceResidual)
+		}
+	})
+
+	t.Run("full return with zero residual succeeds", func(t *testing.T) {
+		got, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("1"), purchaseReturnDec("100"),
+			purchaseReturnDec("100"), purchaseReturnDec("1"),
+		)
+		if err != nil {
+			t.Fatalf("compute avg cost: %v", err)
+		}
+		assertPurchaseReturnDecimal(t, "avg cost", got, decimal.Zero)
+	})
+
+	t.Run("full return with residual within tolerance succeeds", func(t *testing.T) {
+		got, err := ComputePurchaseReturnAvgCost(
+			purchaseReturnDec("1"), purchaseReturnDec("100"),
+			purchaseReturnDec("99.9999"), purchaseReturnDec("1"),
+		)
+		if err != nil {
+			t.Fatalf("compute avg cost: %v", err)
+		}
+		assertPurchaseReturnDecimal(t, "avg cost", got, decimal.Zero)
+	})
+
 	t.Run("rounding tolerance clamps small negative value", func(t *testing.T) {
 		got, err := ComputePurchaseReturnAvgCost(
 			purchaseReturnDec("2"), purchaseReturnDec("10"),

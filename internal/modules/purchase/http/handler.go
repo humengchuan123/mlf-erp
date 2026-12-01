@@ -701,6 +701,8 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "INSUFFICIENT_STOCK", "insufficient inventory")
 	case errors.Is(err, domain.ErrCostValuationNegative):
 		httpx.Error(c, http.StatusConflict, "COST_VALUATION_NEGATIVE", "cost adjustment required before this return")
+	case errors.Is(err, domain.ErrCostVarianceResidual):
+		httpx.Error(c, http.StatusConflict, "COST_VARIANCE_RESIDUAL", "cost adjustment required before full return")
 	case errors.Is(err, domain.ErrInvalidStatus):
 		httpx.Error(c, http.StatusConflict, "INVALID_STATUS", "order status does not allow this operation")
 	case errors.Is(err, domain.ErrConflict):

@@ -17,7 +17,7 @@
 - 成本报表：存货估值、发货 COGS 明细、成本调整历史。
 - 存货-总账对账：库存估值与 GL 库存科目余额对比，按组织分组，输出差额和平衡状态。
 - 负库存策略：禁止负库存，不提供“允许负库存”模式。
-- 退货成本：销售退货按原发货成本回库；采购退货按原收货成本出库，负价值场景拒绝。
+- 退货成本：销售退货按原发货成本回库；采购退货按原收货成本出库，负价值场景和全退正残差场景均拒绝。
 - 权限、审计、SDK、OpenAPI、前端和接口测试。
 
 ### 1.2 非目标（4C-2/后续）
@@ -163,6 +163,7 @@ GL 凭证：
 - 销售退货：按原发货行 `unit_cost` / `cost_amount` 比例回库；库存价值增加退货成本，GL 借 `inventory`、贷 `cogs`；退货后均价按 `(old_value + return_cost) / new_on_hand` 重算。
 - 采购退货：按原收货行本位币净额/数量计算单位成本和退货成本；GL 贷 `inventory` 同等金额；正常退货后均价按 `(old_value - return_cost) / new_on_hand` 重算。
 - 采购退货若使库存价值为负（超出 0.0001 舍入容差），返回 409 `COST_VALUATION_NEGATIVE`，不静默把 `avg_cost` 截断为 0。
+- 全部退回后若仍有正成本残差（超出 0.0001 舍入容差），返回 409 `COST_VARIANCE_RESIDUAL`，要求先把剩余单位成本调整到原收货成本；避免库存数量归零而 GL `inventory` 仍保留残差。
 
 ## 5. API、SDK 与前端
 
@@ -177,7 +178,7 @@ GL 凭证：
 | GET | `/api/v1/inventory/cogs` | `inventory.cost.read` | 发货 COGS 明细 |
 | GET | `/api/v1/inventory/reconciliation` | `inventory.cost.read` | 存货-GL 对账 |
 
-错误码：400 `BAD_REQUEST` / `REASON_REQUIRED` / `ADJUSTMENT_INVALID`；403 权限不足；404 `NOT_FOUND`；409 `PERIOD_CLOSED` / `COST_VALUATION_NEGATIVE` / `INSUFFICIENT_STOCK` / 幂等冲突；500 `INTERNAL`。
+错误码：400 `BAD_REQUEST` / `REASON_REQUIRED` / `ADJUSTMENT_INVALID`；403 权限不足；404 `NOT_FOUND`；409 `PERIOD_CLOSED` / `COST_VALUATION_NEGATIVE` / `COST_VARIANCE_RESIDUAL` / `INSUFFICIENT_STOCK` / 幂等冲突；500 `INTERNAL`。
 
 ### 5.2 SDK/OpenAPI
 
@@ -217,7 +218,7 @@ GL 凭证：
 10. `cogs report matches shipment`
 11. `negative stock rejected`
 12. `sales return restores original cost`
-13. `purchase return cost guard`
+13. `purchase return cost guard`（负价值 + 全退正残差）
 14. `tenant and scope isolation`
 15. `adjustment list and detail contract`
 
@@ -229,10 +230,10 @@ GL 凭证：
 go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 ```
 
-结果：**PASS**，包耗时 `42.291s`，总耗时约 44.8s。
+结果：**PASS**，包耗时 `43.907s`。
 
 - Stage 3B、3BAnonymous、3C、3D、3E、3F、3G、3H、3I、3J、3K、4A、4B、4C 全部通过。
-- Stage 4C 15/15 子测试通过，`TestStage4C` 3.36s。
+- Stage 4C 15/15 子测试通过，`TestStage4C` 4.11s；采购退货子测试同时覆盖负价值拒绝和全退正残差拒绝/调整后恢复。
 - 该命令与 CI 的 `api-integration` job 一致。
 
 跨阶段修复：

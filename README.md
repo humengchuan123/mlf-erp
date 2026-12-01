@@ -516,7 +516,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
   - `GET /api/v1/inventory/reconciliation`：按组织返回库存估值、GL 1405 余额、差额和平衡状态，并返回总计。
 - 对账口径：库存估值 = `Σ round(on_hand * avg_cost, 4)`；GL 余额 = 科目映射 `inventory` 的借-贷，统计 `posted`/`reversed` 的当前已过账总账（含未来日期凭证）；按调用者数据范围过滤。容差 0.01；存在负余额（`on_hand/reserved/available/avg_cost < 0`）时标记不平衡。
 - 负库存策略：禁止负库存；`inventory_balances_non_negative` 约束保留，销售发货/采购退货可用量不足返回 409 `INSUFFICIENT_STOCK`，不提供“允许负库存”模式。
-- 退货成本：销售退货按原发货行成本回库；采购退货按原收货成本出库。采购退货会使库存价值为负时返回 409 `COST_VALUATION_NEGATIVE`，不再把 `avg_cost` 静默截断为 0。
+- 退货成本：销售退货按原发货行成本回库；采购退货按原收货成本出库。采购退货会使库存价值为负时返回 409 `COST_VALUATION_NEGATIVE`，不再把 `avg_cost` 静默截断为 0。全部退回后仍有正成本残差时返回 409 `COST_VARIANCE_RESIDUAL`，需先把剩余单位成本调整到原收货成本；否则库存数量为 0 但 GL 1405 保留残差。
 - 接口测试：`pnpm test:api:stage4c`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4c_test` 并执行 migrate/seed/demo，可重复运行；不要与开发库混用，完整干净库回归请使用独立数据库。
 - 已知限制：月结成本冻结/重算/差异结转和历史成本修复在 4C-2；成本调整不接审批；GL 库存科目为租户+组织级，差异只能定位到组织；对账 `as_of` 只是报表时间戳，不支持历史期间快照；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较；测试库为单租户，租户隔离通过 `tenant_id` 和部门用户断言覆盖。
 

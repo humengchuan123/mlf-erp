@@ -12,4 +12,5 @@ var (
 	ErrInsufficientStock     = errors.New("insufficient inventory")
 	ErrReceiptLineNotFound   = errors.New("receipt line not found")
 	ErrCostValuationNegative = errors.New("cost valuation would become negative")
+	ErrCostVarianceResidual  = errors.New("cost residual requires adjustment before full return")
 )
