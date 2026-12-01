@@ -29,6 +29,7 @@ const (
 	VoucherTypeFXRevaluationReopen         = "fx_revaluation_reopen"
 	VoucherTypeFXRevaluationReopenReversal = "fx_revaluation_reversal_reopen"
 	VoucherTypeCreditNoteRefund            = "credit_note_refund"
+	VoucherTypeCostAdjustment              = "cost_adjustment"
 
 	SourceTypeManual                      = "manual"
 	SourceTypeSalesShipment               = "sales_shipment"
@@ -48,6 +49,7 @@ const (
 	SourceTypeFXRevaluationReopen         = "fx_revaluation_reopen"
 	SourceTypeFXRevaluationReopenReversal = "fx_revaluation_reversal_reopen"
 	SourceTypeCreditNoteRefund            = "credit_note_refund"
+	SourceTypeCostAdjustment              = "cost_adjustment"
 )
 
 type Voucher struct {
