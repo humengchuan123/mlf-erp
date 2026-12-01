@@ -764,7 +764,7 @@ git commit -m "feat(stage-4c): add cost adjustment API"
 
 ---
 
-## 6. Task 5：采购退货负价值守卫
+## 6. Task 5：采购退货成本守卫（负价值与全退残差）
 
 **Files:**
 - Modify: `internal/modules/purchase/domain/errors.go`
@@ -779,26 +779,39 @@ git commit -m "feat(stage-4c): add cost adjustment API"
 
 ```go
 ErrCostValuationNegative = errors.New("cost valuation would become negative")
+ErrCostVarianceResidual  = errors.New("cost residual requires adjustment before full return")
 ```
 
 `return.go` 增加：
 
 ```go
 func ComputePurchaseReturnAvgCost(onHand, avgCost, costAmount, returnQty decimal.Decimal) (decimal.Decimal, error) {
+    tolerance := decimal.RequireFromString("0.0001")
     newOnHand := onHand.Sub(returnQty)
+    if newOnHand.IsNegative() {
+        return decimal.Zero, ErrInsufficientStock
+    }
     newValue := onHand.Mul(avgCost).Round(4).Sub(costAmount.Round(4))
-    if newValue.IsNegative() && newValue.Abs().GreaterThan(decimal.RequireFromString("0.0001")) {
+    if newValue.IsNegative() && newValue.Abs().GreaterThan(tolerance) {
         return decimal.Zero, ErrCostValuationNegative
     }
     if newValue.IsNegative() {
         newValue = decimal.Zero
     }
     if newOnHand.IsZero() {
-        return decimal.Zero, nil
+        if newValue.Abs().LessThanOrEqual(tolerance) {
+            return decimal.Zero, nil
+        }
+        if newValue.IsPositive() {
+            return decimal.Zero, ErrCostVarianceResidual
+        }
+        return decimal.Zero, ErrCostValuationNegative
     }
     return newValue.Div(newOnHand).Round(6), nil
 }
 ```
+
+全部退回（`new_on_hand == 0`）时，正残差 `old_value - return_cost > 0.0001` 返回 409 `COST_VARIANCE_RESIDUAL`，要求先把剩余单位成本调整到原收货成本再退货；残差在 ±0.0001 以内视为 0；负残差仍返回 409 `COST_VALUATION_NEGATIVE`。
 
 - [ ] **Step 2: 仓储使用**
 
@@ -818,6 +831,8 @@ if err != nil {
 ```go
 case errors.Is(err, domain.ErrCostValuationNegative):
     httpx.Error(c, http.StatusConflict, "COST_VALUATION_NEGATIVE", "cost adjustment required before this return")
+case errors.Is(err, domain.ErrCostVarianceResidual):
+    httpx.Error(c, http.StatusConflict, "COST_VARIANCE_RESIDUAL", "cost adjustment required before full return")
 ```
 
 - [ ] **Step 4: 单元测试**
@@ -826,8 +841,11 @@ case errors.Is(err, domain.ErrCostValuationNegative):
 
 - 正常：on_hand 10、avg 100、cost 200、return 2 -> new avg 100。
 - 负价值：on_hand 1、avg 10、cost 100、return 1 -> `ErrCostValuationNegative`。
-- 全部退回：on_hand 2、avg 100、cost 200、return 2 -> 0。
-- 舍入边界：-0.0001 允许并归零。
+- 全部退回零残差：on_hand 2、avg 100、cost 200、return 2 -> 0。
+- 全部退回正残差：on_hand 1、avg 100、cost 50、return 1 -> `ErrCostVarianceResidual`。
+- 全部退回残差 0.0001 以内：cost 99.9999 -> 0，不报错。
+- 舍入边界：-0.0001 允许并归零；绝对值超过 0.0001 的负残差仍返回 `ErrCostValuationNegative`。
+- 退货数量超过 on_hand -> `ErrInsufficientStock`。
 
 - [ ] **Step 5: 验证/提交**
 

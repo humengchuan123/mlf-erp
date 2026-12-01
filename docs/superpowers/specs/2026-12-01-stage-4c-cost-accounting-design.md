@@ -231,11 +231,15 @@
 
 - 按原收货行本位币净额/数量计算单位成本和退货成本。
 - 出库成本 = 原收货成本；GL 贷 `inventory` 同等金额。
-- 若 `old_value - return_cost < 0`（按原成本出库会把库存价值冲成负数）：
+- 若 `old_value - return_cost < -0.0001`（按原成本出库会把库存价值冲成负数）：
   - 拒绝退货，返回 409 `COST_VALUATION_NEGATIVE`。
   - 提示先做成本调整或按当前成本处理；不静默把 `avg_cost` 截断为 0。
+- 若全部退回（`new_on_hand == 0`）且仍有正残差（`old_value - return_cost > 0.0001`）：
+  - 拒绝退货，返回 409 `COST_VARIANCE_RESIDUAL`。
+  - 提示先把剩余单位成本调整到原收货成本，再退货；否则库存数量为 0 但 GL `inventory` 仍保留残差。
+- 残差在 ±0.0001 以内视为 0；负残差仍返回 409 `COST_VALUATION_NEGATIVE`。
 - 正常退货后均价按 `(old_value - return_cost) / new_on_hand` 重算。
-- 测试覆盖正常退货对账平衡和负价值拒绝。
+- 测试覆盖正常退货对账平衡、负价值拒绝和全退正残差拒绝/调整后恢复。
 
 ## 9. API 汇总
 
@@ -261,6 +265,7 @@
 | 404 | `NOT_FOUND` | 调整单/仓库/物料不存在 |
 | 409 | `PERIOD_CLOSED` | 调整日期所在 GL 期间关闭或不存在 |
 | 409 | `COST_VALUATION_NEGATIVE` | 采购退货会使库存价值为负 |
+| 409 | `COST_VARIANCE_RESIDUAL` | 采购退货全部退回后仍有正成本残差 |
 | 409 | `INSUFFICIENT_STOCK` | 负库存/可用量不足 |
 | 409 | `IDEMPOTENCY_CONFLICT` / `IDEMPOTENCY_IN_PROGRESS` | 幂等冲突/进行中 |
 | 500 | `INTERNAL` | 未预期错误 |
