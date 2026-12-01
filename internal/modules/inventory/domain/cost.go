@@ -118,6 +118,12 @@ type Reconciliation struct {
 }
 
 type CostRepository interface {
+	// CreateCostAdjustment persists and posts the adjustment. The repository MUST
+	// hydrate the passed adjustment in place before returning: TotalAmount and
+	// CreatedAt on the header; ID, TenantID, AdjustmentID, OnHand, OldAvgCost,
+	// OldValue, NewValue, Amount, and CreatedAt on every line; and joined
+	// warehouse/material names and codes. It may clear VoucherCode when the net
+	// total is zero.
 	CreateCostAdjustment(ctx context.Context, filter scope.Filter, tenantID, userID string, adjustment *CostAdjustment, voucherCode string) error
 	GetCostAdjustment(ctx context.Context, filter scope.Filter, tenantID, id string) (*CostAdjustment, error)
 	ListCostAdjustments(ctx context.Context, filter scope.Filter, tenantID string, dateFrom, dateTo time.Time, keyword string, offset, limit int) ([]*CostAdjustment, int, error)

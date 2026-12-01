@@ -373,10 +373,22 @@ func TestCostServiceCreateRequiresActor(t *testing.T) {
 }
 
 func TestCostServiceCreate(t *testing.T) {
+	hydratedAt := time.Date(2026, 12, 1, 12, 34, 56, 0, time.UTC)
 	repo := &fakeCostRepository{}
 	repo.createHook = func(adjustment *domain.CostAdjustment) {
 		adjustment.TotalAmount = decimal.RequireFromString("12.5000")
-		adjustment.Lines[0].ID = "line-1"
+		adjustment.CreatedAt = hydratedAt
+		for _, line := range adjustment.Lines {
+			line.ID = fmt.Sprintf("line-%d", line.LineNo)
+			line.TenantID = "tenant-1"
+			line.AdjustmentID = adjustment.ID
+			line.OnHand = decimal.NewFromInt(10)
+			line.OldAvgCost = decimal.NewFromInt(100)
+			line.OldValue = decimal.NewFromInt(1000)
+			line.NewValue = decimal.RequireFromString("1006.2500")
+			line.Amount = decimal.RequireFromString("6.2500")
+			line.CreatedAt = hydratedAt
+		}
 	}
 	codes := &fakeCodeSequence{codes: map[string]string{
 		"cost_adjustment": "CA-20261201-0001",
@@ -417,6 +429,15 @@ func TestCostServiceCreate(t *testing.T) {
 	if !adjustment.TotalAmount.Equal(decimal.RequireFromString("12.5000")) {
 		t.Fatalf("TotalAmount = %s, want repository mutation 12.5000", adjustment.TotalAmount)
 	}
+	if !adjustment.CreatedAt.Equal(hydratedAt) {
+		t.Fatalf("CreatedAt = %v, want repository hydration %v", adjustment.CreatedAt, hydratedAt)
+	}
+	if adjustment.LineCount != 2 {
+		t.Fatalf("LineCount = %d, want 2", adjustment.LineCount)
+	}
+	if adjustment.VoucherCode != "GL-20261201-0001" {
+		t.Fatalf("VoucherCode = %q, want GL-20261201-0001 to survive Create", adjustment.VoucherCode)
+	}
 	if adjustment.Lines[0].ID != "line-1" {
 		t.Fatalf("first line ID = %q, want repository mutation line-1", adjustment.Lines[0].ID)
 	}
@@ -451,6 +472,21 @@ func TestCostServiceCreate(t *testing.T) {
 	for i, line := range adjustment.Lines {
 		if line.LineNo != i+1 {
 			t.Fatalf("line %d LineNo = %d, want %d", i, line.LineNo, i+1)
+		}
+		if line.ID != fmt.Sprintf("line-%d", i+1) {
+			t.Fatalf("line %d ID = %q, want hydrated line-%d", i, line.ID, i+1)
+		}
+		if line.TenantID != "tenant-1" || line.AdjustmentID != adjustment.ID {
+			t.Fatalf("line %d tenant/adjustment = %q/%q, want tenant-1/%s", i, line.TenantID, line.AdjustmentID, adjustment.ID)
+		}
+		if !line.OnHand.Equal(decimal.NewFromInt(10)) || !line.OldAvgCost.Equal(decimal.NewFromInt(100)) || !line.OldValue.Equal(decimal.NewFromInt(1000)) {
+			t.Fatalf("line %d snapshots not hydrated: %+v", i, line)
+		}
+		if !line.NewValue.Equal(decimal.RequireFromString("1006.2500")) || !line.Amount.Equal(decimal.RequireFromString("6.2500")) {
+			t.Fatalf("line %d values not hydrated: %+v", i, line)
+		}
+		if !line.CreatedAt.Equal(hydratedAt) {
+			t.Fatalf("line %d CreatedAt = %v, want %v", i, line.CreatedAt, hydratedAt)
 		}
 	}
 	first := adjustment.Lines[0]

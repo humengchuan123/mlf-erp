@@ -94,7 +94,9 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 		Code:           code,
 		AdjustmentDate: adjustmentDate,
 		Reason:         reason,
+		VoucherCode:    voucherCode,
 		CreatedBy:      userID,
+		LineCount:      len(lines),
 		Lines:          lines,
 	}
 	filter := scope.FromActor(ctx, tenantID)
