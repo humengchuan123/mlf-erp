@@ -48,6 +48,14 @@
             <el-icon><List /></el-icon>
             <span>库存流水</span>
           </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.cost.read')" index="/inventory/cost-adjustments">
+            <el-icon><Coin /></el-icon>
+            <span>成本调整</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.cost.read')" index="/inventory/cost-reports">
+            <el-icon><TrendCharts /></el-icon>
+            <span>成本报表</span>
+          </el-menu-item>
         </el-menu-item-group>
 
         <el-menu-item-group v-if="canMasterData" title="主数据">
@@ -224,7 +232,8 @@ const canSupplyChain = computed(
     authStore.hasPermission('sales.shipment.read') ||
     authStore.hasPermission('sales.return.read') ||
     authStore.hasPermission('inventory.balance.read') ||
-    authStore.hasPermission('inventory.transaction.read')
+    authStore.hasPermission('inventory.transaction.read') ||
+    authStore.hasPermission('inventory.cost.read')
 )
 const canMasterData = computed(
   () =>

@@ -61,6 +61,13 @@ assertFile('apps/web/src/router/index.ts', [
   "path: 'finance/exchange-rates'",
   'ExchangeRateListView.vue',
   'finance.exchange_rate.read',
+  "path: 'inventory/cost-adjustments'",
+  'inventory-cost-adjustments',
+  'CostAdjustmentListView.vue',
+  "path: 'inventory/cost-reports'",
+  'inventory-cost-reports',
+  'CostReportView.vue',
+  'inventory.cost.read',
   "path: 'system/approval-flows'",
   'system-approval-flows',
   'ApprovalFlowListView.vue',
@@ -95,6 +102,11 @@ assertFile('apps/web/src/layouts/DefaultLayout.vue', [
   '会计凭证',
   '财务报表',
   '汇率管理',
+  '成本调整',
+  '成本报表',
+  'inventory.cost.read',
+  'index="/inventory/cost-adjustments"',
+  'index="/inventory/cost-reports"',
   '审批流程',
   '待我审批',
   'system.approval.read',
@@ -308,6 +320,30 @@ assertFile('apps/web/src/views/finance/PaymentListView.vue', [
   'reverseIdempotencyKey',
   'shouldRetainIdempotencyKey',
   'newIdempotencyKey'
+])
+
+assertFile('apps/web/src/views/inventory/CostAdjustmentListView.vue', [
+  'PageHeader',
+  'el-table',
+  'el-drawer',
+  'el-dialog',
+  'inventoryApi.costAdjustments',
+  'inventoryApi.costAdjustment(',
+  'createCostAdjustment',
+  'inventoryApi.valuation',
+  'newIdempotencyKey',
+  'shouldRetainIdempotencyKey',
+  'inventory.cost.write'
+])
+
+assertFile('apps/web/src/views/inventory/CostReportView.vue', [
+  'PageHeader',
+  'el-tabs',
+  'inventoryApi.valuation',
+  'inventoryApi.cogs',
+  'inventoryApi.reconciliation',
+  'total_value',
+  'total_cost'
 ])
 
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])

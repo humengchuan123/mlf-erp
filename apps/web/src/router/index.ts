@@ -74,6 +74,18 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '库存流水', permission: 'inventory.transaction.read' }
       },
       {
+        path: 'inventory/cost-adjustments',
+        name: 'inventory-cost-adjustments',
+        component: () => import('@/views/inventory/CostAdjustmentListView.vue'),
+        meta: { title: '成本调整', permission: 'inventory.cost.read' }
+      },
+      {
+        path: 'inventory/cost-reports',
+        name: 'inventory-cost-reports',
+        component: () => import('@/views/inventory/CostReportView.vue'),
+        meta: { title: '成本报表', permission: 'inventory.cost.read' }
+      },
+      {
         path: 'finance/invoices',
         name: 'finance-invoices',
         component: () => import('@/views/finance/InvoiceListView.vue'),
