@@ -14,6 +14,9 @@ var (
 	ErrInvalidInput      = errors.New("invalid input")
 	ErrReasonRequired    = errors.New("adjustment reason is required")
 	ErrAdjustmentInvalid = errors.New("invalid cost adjustment")
+	ErrDuplicateLine     = errors.New("duplicate cost adjustment line")
+	ErrLineInvalid       = errors.New("invalid cost adjustment line")
+	ErrNoChange          = errors.New("cost adjustment line has no value change")
 )
 
 type CostAdjustment struct {
@@ -125,14 +128,14 @@ type CostRepository interface {
 
 // ComputeAdjustment validates and computes the value change for one line.
 func ComputeAdjustment(onHand, oldAvgCost, newAvgCost decimal.Decimal) (oldValue, newValue, amount decimal.Decimal, err error) {
-	if !onHand.IsPositive() || newAvgCost.IsNegative() {
-		return decimal.Zero, decimal.Zero, decimal.Zero, ErrAdjustmentInvalid
+	if !onHand.IsPositive() || oldAvgCost.IsNegative() || newAvgCost.IsNegative() || !newAvgCost.Equal(newAvgCost.Round(6)) {
+		return decimal.Zero, decimal.Zero, decimal.Zero, ErrLineInvalid
 	}
 	oldValue = onHand.Mul(oldAvgCost).Round(4)
 	newValue = onHand.Mul(newAvgCost).Round(4)
 	amount = newValue.Sub(oldValue).Round(4)
 	if amount.IsZero() {
-		return decimal.Zero, decimal.Zero, decimal.Zero, ErrAdjustmentInvalid
+		return decimal.Zero, decimal.Zero, decimal.Zero, ErrNoChange
 	}
 	return oldValue, newValue, amount, nil
 }

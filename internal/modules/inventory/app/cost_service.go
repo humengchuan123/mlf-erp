@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
@@ -11,6 +12,11 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
 	"github.com/shopspring/decimal"
+)
+
+const (
+	maxReasonLength = 500
+	maxLineCount    = 100
 )
 
 type CodeGenerator interface {
@@ -27,7 +33,7 @@ func NewCostService(repo domain.CostRepository, codes CodeGenerator) *CostServic
 }
 
 func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInput) (*domain.CostAdjustment, error) {
-	tenantID, _, userID := tenantActor(ctx)
+	tenantID, orgID, userID := tenantActor(ctx)
 	if tenantID == "" || userID == "" {
 		return nil, domain.ErrInvalidInput
 	}
@@ -35,28 +41,36 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 	if reason == "" {
 		return nil, domain.ErrReasonRequired
 	}
+	if utf8.RuneCountInString(reason) > maxReasonLength {
+		return nil, domain.ErrInvalidInput
+	}
 	if input.AdjustmentDate.IsZero() || len(input.Lines) == 0 {
 		return nil, domain.ErrAdjustmentInvalid
+	}
+	if len(input.Lines) > maxLineCount {
+		return nil, domain.ErrInvalidInput
 	}
 
 	seen := make(map[string]struct{}, len(input.Lines))
 	lines := make([]*domain.CostAdjustmentLine, 0, len(input.Lines))
 	for i, item := range input.Lines {
-		if item.WarehouseID == "" || item.MaterialID == "" || item.NewAvgCost.IsNegative() {
-			return nil, domain.ErrAdjustmentInvalid
+		warehouseID := strings.TrimSpace(item.WarehouseID)
+		materialID := strings.TrimSpace(item.MaterialID)
+		if warehouseID == "" || materialID == "" || item.NewAvgCost.IsNegative() {
+			return nil, domain.ErrLineInvalid
 		}
 		if !item.NewAvgCost.Equal(item.NewAvgCost.Round(6)) {
-			return nil, domain.ErrAdjustmentInvalid
+			return nil, domain.ErrLineInvalid
 		}
-		key := item.WarehouseID + ":" + item.MaterialID
+		key := warehouseID + ":" + materialID
 		if _, exists := seen[key]; exists {
-			return nil, domain.ErrAdjustmentInvalid
+			return nil, domain.ErrDuplicateLine
 		}
 		seen[key] = struct{}{}
 		lines = append(lines, &domain.CostAdjustmentLine{
 			LineNo:      i + 1,
-			WarehouseID: item.WarehouseID,
-			MaterialID:  item.MaterialID,
+			WarehouseID: warehouseID,
+			MaterialID:  materialID,
 			NewAvgCost:  item.NewAvgCost,
 			Remark:      strings.TrimSpace(item.Remark),
 		})
@@ -71,11 +85,14 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 		return nil, err
 	}
 
+	date := input.AdjustmentDate
+	adjustmentDate := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC)
 	adjustment := &domain.CostAdjustment{
 		ID:             uuid.NewString(),
 		TenantID:       tenantID,
+		OrgID:          orgID,
 		Code:           code,
-		AdjustmentDate: input.AdjustmentDate,
+		AdjustmentDate: adjustmentDate,
 		Reason:         reason,
 		CreatedBy:      userID,
 		Lines:          lines,
@@ -84,38 +101,67 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 	if err := s.repo.CreateCostAdjustment(ctx, filter, tenantID, userID, adjustment, voucherCode); err != nil {
 		return nil, err
 	}
-	return s.repo.GetCostAdjustment(ctx, filter, tenantID, adjustment.ID)
+	return adjustment, nil
 }
 
 func (s *CostService) Get(ctx context.Context, id string) (*domain.CostAdjustment, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, domain.ErrNotFound
+	tenantID, err := requireTenant(ctx)
+	if err != nil {
+		return nil, err
 	}
-	tenantID := tenantIDFrom(ctx)
+	if strings.TrimSpace(id) == "" {
+		return nil, domain.ErrInvalidInput
+	}
 	return s.repo.GetCostAdjustment(ctx, scope.FromActor(ctx, tenantID), tenantID, id)
 }
 
 func (s *CostService) List(ctx context.Context, dateFrom, dateTo time.Time, keyword string, page, pageSize int) ([]*domain.CostAdjustment, int, error) {
-	tenantID := tenantIDFrom(ctx)
+	tenantID, err := requireTenant(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !dateFrom.IsZero() && !dateTo.IsZero() && dateFrom.After(dateTo) {
+		return nil, 0, domain.ErrInvalidInput
+	}
 	page, pageSize = normalizePage(page, pageSize)
 	return s.repo.ListCostAdjustments(ctx, scope.FromActor(ctx, tenantID), tenantID, dateFrom, dateTo, keyword, (page-1)*pageSize, pageSize)
 }
 
 func (s *CostService) Valuation(ctx context.Context, warehouseID, materialID, keyword string, page, pageSize int) ([]*domain.ValuationRow, int, decimal.Decimal, error) {
-	tenantID := tenantIDFrom(ctx)
+	tenantID, err := requireTenant(ctx)
+	if err != nil {
+		return nil, 0, decimal.Zero, err
+	}
 	page, pageSize = normalizePage(page, pageSize)
 	return s.repo.ListValuation(ctx, scope.FromActor(ctx, tenantID), tenantID, warehouseID, materialID, keyword, (page-1)*pageSize, pageSize)
 }
 
 func (s *CostService) COGS(ctx context.Context, dateFrom, dateTo time.Time, warehouseID, materialID, keyword string, page, pageSize int) ([]*domain.COGSRow, int, decimal.Decimal, error) {
-	tenantID := tenantIDFrom(ctx)
+	tenantID, err := requireTenant(ctx)
+	if err != nil {
+		return nil, 0, decimal.Zero, err
+	}
+	if !dateFrom.IsZero() && !dateTo.IsZero() && dateFrom.After(dateTo) {
+		return nil, 0, decimal.Zero, domain.ErrInvalidInput
+	}
 	page, pageSize = normalizePage(page, pageSize)
 	return s.repo.ListCOGS(ctx, scope.FromActor(ctx, tenantID), tenantID, dateFrom, dateTo, warehouseID, materialID, keyword, (page-1)*pageSize, pageSize)
 }
 
 func (s *CostService) Reconciliation(ctx context.Context) (*domain.Reconciliation, error) {
-	tenantID := tenantIDFrom(ctx)
+	tenantID, err := requireTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return s.repo.Reconciliation(ctx, scope.FromActor(ctx, tenantID), tenantID, time.Now())
+}
+
+func requireTenant(ctx context.Context) (string, error) {
+	tenantID := tenantIDFrom(ctx)
+	if tenantID == "" {
+		return "", domain.ErrInvalidInput
+	}
+	return tenantID, nil
 }
 
 func tenantActor(ctx context.Context) (tenantID, orgID, userID string) {

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ type fakeCostRepository struct {
 	createUserID     string
 	createAdjustment *domain.CostAdjustment
 	createVoucher    string
+	createHook       func(*domain.CostAdjustment)
 	createErr        error
 
 	getCalls    int
@@ -84,6 +87,9 @@ func (f *fakeCostRepository) CreateCostAdjustment(_ context.Context, filter scop
 	f.createUserID = userID
 	f.createAdjustment = adjustment
 	f.createVoucher = voucherCode
+	if f.createHook != nil {
+		f.createHook(adjustment)
+	}
 	return f.createErr
 }
 
@@ -221,7 +227,7 @@ func TestCostServiceCreateValidation(t *testing.T) {
 					NewAvgCost: decimal.NewFromInt(10),
 				}},
 			},
-			wantErr: domain.ErrAdjustmentInvalid,
+			wantErr: domain.ErrLineInvalid,
 		},
 		{
 			name: "empty material",
@@ -233,7 +239,7 @@ func TestCostServiceCreateValidation(t *testing.T) {
 					NewAvgCost:  decimal.NewFromInt(10),
 				}},
 			},
-			wantErr: domain.ErrAdjustmentInvalid,
+			wantErr: domain.ErrLineInvalid,
 		},
 		{
 			name: "negative new average cost",
@@ -246,7 +252,7 @@ func TestCostServiceCreateValidation(t *testing.T) {
 					NewAvgCost:  decimal.NewFromInt(-1),
 				}},
 			},
-			wantErr: domain.ErrAdjustmentInvalid,
+			wantErr: domain.ErrLineInvalid,
 		},
 		{
 			name: "new average cost exceeds six decimals",
@@ -259,7 +265,7 @@ func TestCostServiceCreateValidation(t *testing.T) {
 					NewAvgCost:  decimal.RequireFromString("1.1234567"),
 				}},
 			},
-			wantErr: domain.ErrAdjustmentInvalid,
+			wantErr: domain.ErrLineInvalid,
 		},
 		{
 			name: "duplicate warehouse and material",
@@ -275,7 +281,27 @@ func TestCostServiceCreateValidation(t *testing.T) {
 					},
 				},
 			},
-			wantErr: domain.ErrAdjustmentInvalid,
+			wantErr: domain.ErrDuplicateLine,
+		},
+		{
+			name: "duplicate after whitespace trim",
+			input: domain.CostAdjustmentInput{
+				AdjustmentDate: costTestDate(),
+				Reason:         "fix cost",
+				Lines: []domain.CostAdjustmentLineInput{
+					{
+						WarehouseID: "wh-1",
+						MaterialID:  "mat-1",
+						NewAvgCost:  decimal.NewFromInt(10),
+					},
+					{
+						WarehouseID: " wh-1",
+						MaterialID:  " mat-1 ",
+						NewAvgCost:  decimal.NewFromInt(20),
+					},
+				},
+			},
+			wantErr: domain.ErrDuplicateLine,
 		},
 	}
 
@@ -347,29 +373,25 @@ func TestCostServiceCreateRequiresActor(t *testing.T) {
 }
 
 func TestCostServiceCreate(t *testing.T) {
-	detail := &domain.CostAdjustment{
-		ID:          "adj-detail",
-		TenantID:    "tenant-1",
-		Code:        "CA-20261201-0001",
-		Reason:      "fix cost",
-		TotalAmount: decimal.RequireFromString("12.5000"),
-		Lines: []*domain.CostAdjustmentLine{
-			{LineNo: 1, WarehouseID: "wh-1", MaterialID: "mat-1"},
-		},
+	repo := &fakeCostRepository{}
+	repo.createHook = func(adjustment *domain.CostAdjustment) {
+		adjustment.TotalAmount = decimal.RequireFromString("12.5000")
+		adjustment.Lines[0].ID = "line-1"
 	}
-	repo := &fakeCostRepository{getResult: detail}
 	codes := &fakeCodeSequence{codes: map[string]string{
 		"cost_adjustment": "CA-20261201-0001",
 		"gl_voucher":      "GL-20261201-0001",
 	}}
 	service := NewCostService(repo, codes)
+	inputDate := time.Date(2026, 12, 1, 15, 30, 0, 0, time.UTC)
+	wantDate := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	input := domain.CostAdjustmentInput{
-		AdjustmentDate: costTestDate(),
+		AdjustmentDate: inputDate,
 		Reason:         "  fix cost  ",
 		Lines: []domain.CostAdjustmentLineInput{
 			{
-				WarehouseID: "wh-1",
-				MaterialID:  "mat-1",
+				WarehouseID: " wh-1 ",
+				MaterialID:  " mat-1 ",
 				NewAvgCost:  decimal.RequireFromString("123.456789"),
 				Remark:      "  adjust to latest purchase  ",
 			},
@@ -385,16 +407,22 @@ func TestCostServiceCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	if got != detail {
-		t.Fatalf("Create() = %+v, want repository detail %+v", got, detail)
+	adjustment := repo.createAdjustment
+	if got != adjustment {
+		t.Fatalf("Create() = %+v, want the repository-mutated adjustment %+v", got, adjustment)
+	}
+	if adjustment == nil {
+		t.Fatal("CreateCostAdjustment() adjustment is nil")
+	}
+	if !adjustment.TotalAmount.Equal(decimal.RequireFromString("12.5000")) {
+		t.Fatalf("TotalAmount = %s, want repository mutation 12.5000", adjustment.TotalAmount)
+	}
+	if adjustment.Lines[0].ID != "line-1" {
+		t.Fatalf("first line ID = %q, want repository mutation line-1", adjustment.Lines[0].ID)
 	}
 
 	if repo.createCalls != 1 {
 		t.Fatalf("CreateCostAdjustment() calls = %d, want 1", repo.createCalls)
-	}
-	adjustment := repo.createAdjustment
-	if adjustment == nil {
-		t.Fatal("CreateCostAdjustment() adjustment is nil")
 	}
 	if adjustment.ID == "" {
 		t.Fatal("adjustment ID is empty")
@@ -402,11 +430,14 @@ func TestCostServiceCreate(t *testing.T) {
 	if adjustment.TenantID != "tenant-1" {
 		t.Fatalf("TenantID = %q, want tenant-1", adjustment.TenantID)
 	}
+	if adjustment.OrgID != "org-1" {
+		t.Fatalf("OrgID = %q, want org-1", adjustment.OrgID)
+	}
 	if adjustment.Code != "CA-20261201-0001" {
 		t.Fatalf("Code = %q, want CA-20261201-0001", adjustment.Code)
 	}
-	if !adjustment.AdjustmentDate.Equal(costTestDate()) {
-		t.Fatalf("AdjustmentDate = %v, want %v", adjustment.AdjustmentDate, costTestDate())
+	if !adjustment.AdjustmentDate.Equal(wantDate) {
+		t.Fatalf("AdjustmentDate = %v, want %v", adjustment.AdjustmentDate, wantDate)
 	}
 	if adjustment.Reason != "fix cost" {
 		t.Fatalf("Reason = %q, want trimmed reason", adjustment.Reason)
@@ -455,14 +486,8 @@ func TestCostServiceCreate(t *testing.T) {
 		}
 	}
 
-	if repo.getCalls != 1 {
-		t.Fatalf("GetCostAdjustment() calls = %d, want 1", repo.getCalls)
-	}
-	if repo.getID != adjustment.ID {
-		t.Fatalf("GetCostAdjustment() id = %q, want %q", repo.getID, adjustment.ID)
-	}
-	if repo.getTenantID != "tenant-1" || repo.getFilter.TenantID != "tenant-1" {
-		t.Fatalf("get tenant/filter = %q/%+v, want tenant-1", repo.getTenantID, repo.getFilter)
+	if repo.getCalls != 0 {
+		t.Fatalf("GetCostAdjustment() calls = %d, want 0", repo.getCalls)
 	}
 }
 
@@ -538,6 +563,121 @@ func TestCostServiceCreateRepositoryError(t *testing.T) {
 	}
 }
 
+func TestCostServiceCreatePayloadBounds(t *testing.T) {
+	tooManyLines := make([]domain.CostAdjustmentLineInput, 101)
+	for i := range tooManyLines {
+		tooManyLines[i] = domain.CostAdjustmentLineInput{
+			WarehouseID: fmt.Sprintf("wh-%d", i),
+			MaterialID:  "mat-1",
+			NewAvgCost:  decimal.NewFromInt(10),
+		}
+	}
+
+	tests := []struct {
+		name  string
+		input domain.CostAdjustmentInput
+	}{
+		{
+			name: "reason exceeds 500 characters",
+			input: domain.CostAdjustmentInput{
+				AdjustmentDate: costTestDate(),
+				Reason:         strings.Repeat("a", 501),
+				Lines:          []domain.CostAdjustmentLineInput{validCostLine()},
+			},
+		},
+		{
+			name: "more than 100 lines",
+			input: domain.CostAdjustmentInput{
+				AdjustmentDate: costTestDate(),
+				Reason:         "fix cost",
+				Lines:          tooManyLines,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeCostRepository{}
+			codes := &fakeCodeSequence{codes: map[string]string{}}
+			service := NewCostService(repo, codes)
+
+			adjustment, err := service.Create(costTestContext(), tt.input)
+			if !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatalf("Create() error = %v, want ErrInvalidInput", err)
+			}
+			if adjustment != nil {
+				t.Fatalf("Create() adjustment = %+v, want nil", adjustment)
+			}
+			if repo.createCalls != 0 {
+				t.Fatalf("CreateCostAdjustment() calls = %d, want 0", repo.createCalls)
+			}
+			if len(codes.entities) != 0 {
+				t.Fatalf("code generator calls = %v, want none", codes.entities)
+			}
+		})
+	}
+}
+
+func TestCostServiceReadsRequireTenant(t *testing.T) {
+	repo := &fakeCostRepository{}
+	service := NewCostService(repo, &fakeCodeSequence{})
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{
+			name: "get",
+			call: func() error {
+				_, err := service.Get(ctx, "adj-1")
+				return err
+			},
+		},
+		{
+			name: "list",
+			call: func() error {
+				_, _, err := service.List(ctx, time.Time{}, time.Time{}, "", 1, 20)
+				return err
+			},
+		},
+		{
+			name: "valuation",
+			call: func() error {
+				_, _, _, err := service.Valuation(ctx, "", "", "", 1, 20)
+				return err
+			},
+		},
+		{
+			name: "cogs",
+			call: func() error {
+				_, _, _, err := service.COGS(ctx, time.Time{}, time.Time{}, "", "", "", 1, 20)
+				return err
+			},
+		},
+		{
+			name: "reconciliation",
+			call: func() error {
+				_, err := service.Reconciliation(ctx)
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.call(); !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatalf("call error = %v, want ErrInvalidInput", err)
+			}
+		})
+	}
+
+	if repo.getCalls != 0 || repo.listCalls != 0 || repo.valuationCalls != 0 || repo.cogsCalls != 0 || repo.reconciliationCalls != 0 {
+		t.Fatalf("repository called without tenant: get=%d list=%d valuation=%d cogs=%d reconciliation=%d",
+			repo.getCalls, repo.listCalls, repo.valuationCalls, repo.cogsCalls, repo.reconciliationCalls)
+	}
+}
+
 func TestCostServiceGet(t *testing.T) {
 	t.Run("empty id", func(t *testing.T) {
 		repo := &fakeCostRepository{}
@@ -545,8 +685,8 @@ func TestCostServiceGet(t *testing.T) {
 
 		for _, id := range []string{"", "   "} {
 			adjustment, err := service.Get(costTestContext(), id)
-			if !errors.Is(err, domain.ErrNotFound) {
-				t.Fatalf("Get(%q) error = %v, want ErrNotFound", id, err)
+			if !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatalf("Get(%q) error = %v, want ErrInvalidInput", id, err)
 			}
 			if adjustment != nil {
 				t.Fatalf("Get(%q) = %+v, want nil", id, adjustment)
@@ -759,4 +899,75 @@ func TestCostServiceReconciliationError(t *testing.T) {
 	if result != nil {
 		t.Fatalf("Reconciliation() = %+v, want nil", result)
 	}
+}
+
+func TestCostServiceRejectsInvertedDateRanges(t *testing.T) {
+	dateFrom := costTestDate().AddDate(0, 0, 1)
+	dateTo := costTestDate()
+	repo := &fakeCostRepository{}
+	service := NewCostService(repo, &fakeCodeSequence{})
+
+	if _, _, err := service.List(costTestContext(), dateFrom, dateTo, "", 1, 20); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("List() error = %v, want ErrInvalidInput", err)
+	}
+	if _, _, _, err := service.COGS(costTestContext(), dateFrom, dateTo, "", "", "", 1, 20); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("COGS() error = %v, want ErrInvalidInput", err)
+	}
+	if repo.listCalls != 0 || repo.cogsCalls != 0 {
+		t.Fatalf("repository called with inverted dates: list=%d cogs=%d", repo.listCalls, repo.cogsCalls)
+	}
+}
+
+func TestCostServiceQueryRepositoryErrors(t *testing.T) {
+	boom := errors.New("query failed")
+	dateFrom := costTestDate()
+	dateTo := dateFrom.AddDate(0, 0, 1)
+
+	t.Run("list", func(t *testing.T) {
+		repo := &fakeCostRepository{listErr: boom}
+		service := NewCostService(repo, &fakeCodeSequence{})
+
+		rows, total, err := service.List(costTestContext(), dateFrom, dateTo, "", 1, 20)
+		if !errors.Is(err, boom) {
+			t.Fatalf("List() error = %v, want %v", err, boom)
+		}
+		if rows != nil || total != 0 {
+			t.Fatalf("List() = %v, %d, want nil, 0", rows, total)
+		}
+		if repo.listCalls != 1 {
+			t.Fatalf("ListCostAdjustments() calls = %d, want 1", repo.listCalls)
+		}
+	})
+
+	t.Run("valuation", func(t *testing.T) {
+		repo := &fakeCostRepository{valuationErr: boom}
+		service := NewCostService(repo, &fakeCodeSequence{})
+
+		rows, total, totalValue, err := service.Valuation(costTestContext(), "", "", "", 1, 20)
+		if !errors.Is(err, boom) {
+			t.Fatalf("Valuation() error = %v, want %v", err, boom)
+		}
+		if rows != nil || total != 0 || !totalValue.IsZero() {
+			t.Fatalf("Valuation() = %v, %d, %s, want nil, 0, 0", rows, total, totalValue)
+		}
+		if repo.valuationCalls != 1 {
+			t.Fatalf("ListValuation() calls = %d, want 1", repo.valuationCalls)
+		}
+	})
+
+	t.Run("cogs", func(t *testing.T) {
+		repo := &fakeCostRepository{cogsErr: boom}
+		service := NewCostService(repo, &fakeCodeSequence{})
+
+		rows, total, totalCost, err := service.COGS(costTestContext(), dateFrom, dateTo, "", "", "", 1, 20)
+		if !errors.Is(err, boom) {
+			t.Fatalf("COGS() error = %v, want %v", err, boom)
+		}
+		if rows != nil || total != 0 || !totalCost.IsZero() {
+			t.Fatalf("COGS() = %v, %d, %s, want nil, 0, 0", rows, total, totalCost)
+		}
+		if repo.cogsCalls != 1 {
+			t.Fatalf("ListCOGS() calls = %d, want 1", repo.cogsCalls)
+		}
+	})
 }

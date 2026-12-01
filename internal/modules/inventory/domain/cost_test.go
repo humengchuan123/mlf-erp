@@ -20,7 +20,7 @@ func TestComputeAdjustment(t *testing.T) {
 		wantOld    decimal.Decimal
 		wantNew    decimal.Decimal
 		wantAmount decimal.Decimal
-		wantErr    bool
+		wantErr    error
 	}{
 		{
 			name:       "increase",
@@ -50,41 +50,71 @@ func TestComputeAdjustment(t *testing.T) {
 			wantAmount: dec("0.0004"),
 		},
 		{
+			name:       "six decimal average cost accepted",
+			onHand:     dec("10"),
+			oldAvgCost: dec("1"),
+			newAvgCost: dec("1.123456"),
+			wantOld:    dec("10"),
+			wantNew:    dec("11.2346"),
+			wantAmount: dec("1.2346"),
+		},
+		{
 			name:       "zero change",
 			onHand:     dec("10"),
 			oldAvgCost: dec("100"),
 			newAvgCost: dec("100"),
-			wantErr:    true,
+			wantErr:    ErrNoChange,
+		},
+		{
+			name:       "sub-cent change collapses to zero",
+			onHand:     dec("1"),
+			oldAvgCost: dec("1.000001"),
+			newAvgCost: dec("1"),
+			wantErr:    ErrNoChange,
 		},
 		{
 			name:       "zero on hand",
 			onHand:     dec("0"),
 			oldAvgCost: dec("100"),
 			newAvgCost: dec("120"),
-			wantErr:    true,
+			wantErr:    ErrLineInvalid,
 		},
 		{
 			name:       "negative on hand",
 			onHand:     dec("-5"),
 			oldAvgCost: dec("100"),
 			newAvgCost: dec("120"),
-			wantErr:    true,
+			wantErr:    ErrLineInvalid,
+		},
+		{
+			name:       "negative old average cost",
+			onHand:     dec("10"),
+			oldAvgCost: dec("-1"),
+			newAvgCost: dec("120"),
+			wantErr:    ErrLineInvalid,
 		},
 		{
 			name:       "negative new average cost",
 			onHand:     dec("10"),
 			oldAvgCost: dec("100"),
 			newAvgCost: dec("-1"),
-			wantErr:    true,
+			wantErr:    ErrLineInvalid,
+		},
+		{
+			name:       "new average cost exceeds six decimals",
+			onHand:     dec("10"),
+			oldAvgCost: dec("100"),
+			newAvgCost: dec("1.1234567"),
+			wantErr:    ErrLineInvalid,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			oldValue, newValue, amount, err := ComputeAdjustment(tt.onHand, tt.oldAvgCost, tt.newAvgCost)
-			if tt.wantErr {
-				if !errors.Is(err, ErrAdjustmentInvalid) {
-					t.Fatalf("ComputeAdjustment() error = %v, want ErrAdjustmentInvalid", err)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("ComputeAdjustment() error = %v, want %v", err, tt.wantErr)
 				}
 				if !oldValue.IsZero() || !newValue.IsZero() || !amount.IsZero() {
 					t.Fatalf("ComputeAdjustment() returned values on error: %s/%s/%s", oldValue, newValue, amount)
