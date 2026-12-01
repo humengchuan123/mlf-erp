@@ -108,6 +108,7 @@ type OrganizationReconciliation struct {
 
 type Reconciliation struct {
 	AsOf             time.Time                     `json:"as_of"`
+	Scope            string                        `json:"scope"`
 	InventoryValue   decimal.Decimal               `json:"inventory_value"`
 	GLBalance        decimal.Decimal               `json:"gl_balance"`
 	Difference       decimal.Decimal               `json:"difference"`

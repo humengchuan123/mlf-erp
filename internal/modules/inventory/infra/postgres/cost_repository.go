@@ -73,7 +73,7 @@ func (r *CostRepository) CreateCostAdjustment(
 			return domain.ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("load cost adjustment warehouse/material: %w", err)
+			return fmt.Errorf("load cost adjustment warehouse/material: %w", mapCostDBError(err))
 		}
 		if !orgSet {
 			adjustment.OrgID = orgID
@@ -97,12 +97,15 @@ func (r *CostRepository) CreateCostAdjustment(
 			return domain.ErrAdjustmentInvalid
 		}
 		if err != nil {
-			return fmt.Errorf("lock cost adjustment balance: %w", err)
+			return fmt.Errorf("lock cost adjustment balance: %w", mapCostDBError(err))
 		}
 
 		onHand := decimal.RequireFromString(onHandRaw)
 		oldAvgCost := decimal.RequireFromString(oldAvgCostRaw)
 		oldValue, newValue, amount, err := domain.ComputeAdjustment(onHand, oldAvgCost, line.NewAvgCost)
+		if errors.Is(err, domain.ErrLineInvalid) || errors.Is(err, domain.ErrNoChange) {
+			return domain.ErrAdjustmentInvalid
+		}
 		if err != nil {
 			return err
 		}
@@ -240,7 +243,7 @@ func (r *CostRepository) GetCostAdjustment(
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get cost adjustment: %w", err)
+		return nil, fmt.Errorf("get cost adjustment: %w", mapCostDBError(err))
 	}
 	item.TotalAmount = decimal.RequireFromString(totalRaw)
 
@@ -268,7 +271,7 @@ func (r *CostRepository) loadCostAdjustmentLines(
 		WHERE l.tenant_id = $1 AND l.adjustment_id = $2
 		ORDER BY l.line_no`, tenantID, adjustmentID)
 	if err != nil {
-		return nil, fmt.Errorf("list cost adjustment lines: %w", err)
+		return nil, fmt.Errorf("list cost adjustment lines: %w", mapCostDBError(err))
 	}
 	defer rows.Close()
 
@@ -534,48 +537,42 @@ func (r *CostRepository) Reconciliation(
 	tenantID string,
 	asOf time.Time,
 ) (*domain.Reconciliation, error) {
-	type orgTotals struct {
-		code           string
-		name           string
-		inventoryValue decimal.Decimal
-		glBalance      decimal.Decimal
-	}
-	byOrg := make(map[string]*orgTotals)
+	inventoryValues := make(map[string]decimal.Decimal)
+	orgNames := make(map[string]string)
 
 	inventoryArgs := []any{tenantID}
 	inventoryWhere := "b.tenant_id = $1"
 	inventoryWhere, inventoryArgs = appendOrgScope(inventoryWhere, inventoryArgs, "b", filter)
 	inventoryRows, err := r.db.Query(ctx, `
-		SELECT b.org_id::text, o.code, o.name,
+		SELECT b.org_id::text, o.name,
 		       COALESCE(SUM(round(b.on_hand * b.avg_cost, 4)), 0)::text
 		FROM erp.inventory_balances b
 		JOIN erp.organizations o ON o.tenant_id = b.tenant_id AND o.id = b.org_id
 		WHERE `+inventoryWhere+`
-		GROUP BY b.org_id, o.code, o.name`, inventoryArgs...)
+		GROUP BY b.org_id, o.name`, inventoryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("reconcile inventory by organization: %w", err)
 	}
 	defer inventoryRows.Close()
 
-	totalInventory := decimal.Zero
 	for inventoryRows.Next() {
-		var orgID, code, name, valueRaw string
-		if err := inventoryRows.Scan(&orgID, &code, &name, &valueRaw); err != nil {
+		var orgID, name, valueRaw string
+		if err := inventoryRows.Scan(&orgID, &name, &valueRaw); err != nil {
 			return nil, fmt.Errorf("scan inventory reconciliation: %w", err)
 		}
-		value := decimal.RequireFromString(valueRaw)
-		byOrg[orgID] = &orgTotals{code: code, name: name, inventoryValue: value}
-		totalInventory = totalInventory.Add(value)
+		inventoryValues[orgID] = decimal.RequireFromString(valueRaw)
+		orgNames[orgID] = name
 	}
 	if err := inventoryRows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate inventory reconciliation: %w", err)
 	}
 
+	glValues := make(map[string]decimal.Decimal)
 	glArgs := []any{tenantID, asOf}
 	glWhere := "v.tenant_id = $1 AND v.status IN ('posted', 'reversed') AND v.voucher_date <= $2::date"
 	glWhere, glArgs = appendOrgScope(glWhere, glArgs, "v", filter)
 	glRows, err := r.db.Query(ctx, `
-		SELECT v.org_id::text, COALESCE(o.code, ''), COALESCE(o.name, ''),
+		SELECT v.org_id::text, COALESCE(o.name, ''),
 		       COALESCE(SUM(l.debit - l.credit), 0)::text
 		FROM erp.gl_vouchers v
 		JOIN erp.gl_voucher_lines l ON l.tenant_id = v.tenant_id AND l.voucher_id = v.id
@@ -583,26 +580,21 @@ func (r *CostRepository) Reconciliation(
 		JOIN erp.gl_accounts a ON a.tenant_id = v.tenant_id AND a.code = gm.account_code
 		LEFT JOIN erp.organizations o ON o.tenant_id = v.tenant_id AND o.id = v.org_id
 		WHERE `+glWhere+` AND l.account_id = a.id
-		GROUP BY v.org_id, o.code, o.name`, glArgs...)
+		GROUP BY v.org_id, o.name`, glArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("reconcile GL by organization: %w", err)
 	}
 	defer glRows.Close()
 
-	totalGL := decimal.Zero
 	for glRows.Next() {
-		var orgID, code, name, valueRaw string
-		if err := glRows.Scan(&orgID, &code, &name, &valueRaw); err != nil {
+		var orgID, name, valueRaw string
+		if err := glRows.Scan(&orgID, &name, &valueRaw); err != nil {
 			return nil, fmt.Errorf("scan GL reconciliation: %w", err)
 		}
-		value := decimal.RequireFromString(valueRaw)
-		entry, ok := byOrg[orgID]
-		if !ok {
-			entry = &orgTotals{code: code, name: name}
-			byOrg[orgID] = entry
+		glValues[orgID] = decimal.RequireFromString(valueRaw)
+		if _, exists := orgNames[orgID]; !exists {
+			orgNames[orgID] = name
 		}
-		entry.glBalance = value
-		totalGL = totalGL.Add(value)
 	}
 	if err := glRows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate GL reconciliation: %w", err)
@@ -618,34 +610,58 @@ func (r *CostRepository) Reconciliation(
 		return nil, fmt.Errorf("count negative inventory balances: %w", err)
 	}
 
-	orgIDs := make([]string, 0, len(byOrg))
-	for orgID := range byOrg {
-		orgIDs = append(orgIDs, orgID)
+	dataScope := filter.DataScope
+	if dataScope == "" {
+		dataScope = "self"
 	}
-	sort.Slice(orgIDs, func(i, j int) bool {
-		left := byOrg[orgIDs[i]]
-		right := byOrg[orgIDs[j]]
-		if left.code != right.code {
-			return left.code < right.code
+	result := buildReconciliation(asOf, inventoryValues, glValues, orgNames, negativeBalances)
+	result.Scope = dataScope
+	return result, nil
+}
+
+func buildReconciliation(
+	asOf time.Time,
+	inventory map[string]decimal.Decimal,
+	gl map[string]decimal.Decimal,
+	orgNames map[string]string,
+	negativeBalances int,
+) *domain.Reconciliation {
+	orgIDs := make(map[string]struct{}, len(inventory)+len(gl))
+	for orgID := range inventory {
+		orgIDs[orgID] = struct{}{}
+	}
+	for orgID := range gl {
+		orgIDs[orgID] = struct{}{}
+	}
+
+	ids := make([]string, 0, len(orgIDs))
+	for orgID := range orgIDs {
+		ids = append(ids, orgID)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if orgNames[ids[i]] != orgNames[ids[j]] {
+			return orgNames[ids[i]] < orgNames[ids[j]]
 		}
-		if left.name != right.name {
-			return left.name < right.name
-		}
-		return orgIDs[i] < orgIDs[j]
+		return ids[i] < ids[j]
 	})
 
-	items := make([]*domain.OrganizationReconciliation, 0, len(orgIDs))
-	for _, orgID := range orgIDs {
-		totals := byOrg[orgID]
-		difference := totals.inventoryValue.Sub(totals.glBalance).Round(4)
+	items := make([]*domain.OrganizationReconciliation, 0, len(ids))
+	totalInventory := decimal.Zero
+	totalGL := decimal.Zero
+	for _, orgID := range ids {
+		inventoryValue := inventory[orgID]
+		glBalance := gl[orgID]
+		difference := inventoryValue.Sub(glBalance).Round(4)
 		items = append(items, &domain.OrganizationReconciliation{
 			OrgID:          orgID,
-			OrgName:        totals.name,
-			InventoryValue: totals.inventoryValue,
-			GLBalance:      totals.glBalance,
+			OrgName:        orgNames[orgID],
+			InventoryValue: inventoryValue,
+			GLBalance:      glBalance,
 			Difference:     difference,
 			Balanced:       difference.Abs().LessThanOrEqual(reconciliationTolerance),
 		})
+		totalInventory = totalInventory.Add(inventoryValue)
+		totalGL = totalGL.Add(glBalance)
 	}
 
 	totalInventory = totalInventory.Round(4)
@@ -660,7 +676,7 @@ func (r *CostRepository) Reconciliation(
 		Balanced:         difference.Abs().LessThanOrEqual(reconciliationTolerance) && negativeBalances == 0,
 		NegativeBalances: negativeBalances,
 		Items:            items,
-	}, nil
+	}
 }
 
 var reconciliationTolerance = decimal.RequireFromString("0.01")
