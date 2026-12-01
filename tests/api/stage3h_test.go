@@ -15,7 +15,7 @@ func TestStage3H(t *testing.T) {
 		env("TEST_ADMIN_PASSWORD", "Admin@123456"),
 	)
 
-	now := time.Now()
+	now := time.Now().UTC()
 	today := now.Format("2006-01-02")
 
 	ensureTestYear(t, admin, now.Year())
@@ -963,7 +963,7 @@ func createShippedOrder(
 	remark string,
 ) (string, string, string, string, float64) {
 	t.Helper()
-	date := time.Now().Format("2006-01-02")
+	date := time.Now().UTC().Format("2006-01-02")
 	order := admin.mustPost("/sales/orders", map[string]any{
 		"customer_id":        customerID,
 		"warehouse_id":       warehouseID,

@@ -6,6 +6,23 @@ $env:APP_ENV = 'test'
 $env:DB_ENABLED = 'true'
 $testDatabase = 'mlf_erp_stage4c_test'
 $env:DATABASE_URL = "postgres://mlf:mlf@localhost:5432/${testDatabase}?sslmode=disable"
+$apiPort = 18097
+$apiProcessName = 'api-stage4c'
+
+function Assert-PortFree {
+    $listeners = $null
+    if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+        $listeners = Get-NetTCPConnection -LocalPort $apiPort -State Listen -ErrorAction SilentlyContinue
+    } else {
+        $lines = netstat -ano | Select-String ":$apiPort\s" | Select-String 'LISTENING'
+        if ($lines) {
+            $listeners = $lines
+        }
+    }
+    if ($listeners) {
+        throw "Port $apiPort is already in use; refusing to test a stale server"
+    }
+}
 
 function Wait-Docker {
     $path = 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
@@ -48,7 +65,7 @@ function Wait-Postgres {
 function Wait-Api {
     for ($i = 0; $i -lt 30; $i++) {
         try {
-            $response = Invoke-RestMethod -Uri 'http://localhost:18097/readyz' -TimeoutSec 2
+            $response = Invoke-RestMethod -Uri "http://localhost:$apiPort/readyz" -TimeoutSec 2
             if ($response.code -eq 'OK') {
                 return
             }
@@ -56,9 +73,10 @@ function Wait-Api {
         }
         Start-Sleep -Seconds 1
     }
-    throw 'API is not ready on http://localhost:18097'
+    throw "API is not ready on http://localhost:$apiPort"
 }
 
+Assert-PortFree
 Wait-Docker
 
 $postgresContainer = Get-PostgresContainer
@@ -91,26 +109,30 @@ if ($LASTEXITCODE -ne 0) { throw 'demo seed failed' }
 
 Write-Host 'Building API...'
 New-Item -ItemType Directory -Force -Path dist | Out-Null
-go build -o dist/api-stage4c.exe ./cmd/api
+$apiBinary = Join-Path $root "dist/$apiProcessName.exe"
+go build -o $apiBinary ./cmd/api
 if ($LASTEXITCODE -ne 0) { throw 'api build failed' }
 
-$env:HTTP_ADDR = ':18097'
+$env:HTTP_ADDR = ":$apiPort"
 $env:LOG_LEVEL = 'error'
-$stdout = Join-Path $root 'dist/api-stage4c.log'
-$stderr = Join-Path $root 'dist/api-stage4c.err'
-$process = Start-Process -FilePath (Join-Path $root 'dist/api-stage4c.exe') `
+$stdout = Join-Path $root "dist/$apiProcessName.log"
+$stderr = Join-Path $root "dist/$apiProcessName.err"
+$process = Start-Process -FilePath $apiBinary `
     -WorkingDirectory $root -PassThru -NoNewWindow `
     -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 
 $testFailed = $false
 try {
     Start-Sleep -Milliseconds 500
-    if ($process.HasExited) {
-        throw 'API process exited immediately; port 18097 may already be in use'
+    if (-not (Get-Process -Id $process.Id -ErrorAction SilentlyContinue)) {
+        throw "API process $($process.Id) exited immediately; port $apiPort may already be in use"
     }
     Wait-Api
+    if (-not (Get-Process -Id $process.Id -ErrorAction SilentlyContinue)) {
+        throw "API process $($process.Id) exited before tests started"
+    }
     Write-Host 'Running Stage 4C API integration tests...'
-    $env:TEST_API_BASE_URL = 'http://localhost:18097'
+    $env:TEST_API_BASE_URL = "http://localhost:$apiPort"
     go test -tags=integration ./tests/api -run 'TestStage4C' -count=1 -v
     if ($LASTEXITCODE -ne 0) {
         $testFailed = $true
@@ -127,10 +149,12 @@ try {
     throw
 } finally {
     if ($process -and -not $process.HasExited) {
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        & taskkill /PID $process.Id /T /F | Out-Null
+        if (Get-Process -Id $process.Id -ErrorAction SilentlyContinue) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        }
     }
-    Get-Process -Name api-stage4c -ErrorAction SilentlyContinue | Stop-Process -Force
     if (-not $testFailed) {
-        Remove-Item -Force $stdout, $stderr, (Join-Path $root 'dist/api-stage4c.exe') -ErrorAction SilentlyContinue
+        Remove-Item -Force $stdout, $stderr, $apiBinary -ErrorAction SilentlyContinue
     }
 }
