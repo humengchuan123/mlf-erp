@@ -1,5 +1,201 @@
 # inventory 模块
 
-库存模块：入库、出库、调拨、移库、盘点、批次、序列号、保质期、预留、冻结、可用量。
+库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整和成本报表。
 
-当前为目录骨架，待接入领域模型、数据库仓储和 API。
+## 分层
+
+- `domain`：库存余额、库存流水、成本调整、估值/COGS/对账模型，成本调整计算和仓储接口。
+- `app`：余额/流水查询、成本调整、成本报表和对账应用服务。
+- `infra/postgres`：余额/流水查询仓储、成本调整事务、估值/COGS/对账查询。
+- `http`：Gin Handler、金额字符串转换、权限和审计。
+
+## 数据模型
+
+### 库存余额
+
+`erp.inventory_balances`：
+
+- 主键 `(tenant_id, warehouse_id, material_id)`；`org_id` 用于数据范围和对账分组。
+- `on_hand` 现有数量、`reserved` 预留数量、`available` 可用数量、`avg_cost` 移动平均成本。
+- 数据库约束 `inventory_balances_non_negative` 保证 `on_hand`、`reserved`、`available` 不为负。
+- 金额/成本使用 `numeric`，API 以字符串返回；数量/均价 6 位小数，金额 4 位小数。
+
+### 库存流水
+
+`erp.inventory_transactions` 是只追加的库存流水：
+
+- `direction`：`in` / `out` / `adjust`。
+- `biz_type`：`purchase_receipt`、`sales_shipment`、`sales_return`、`purchase_return`、`cost_adjustment`。
+- 记录来源单据 `biz_id` / `biz_code`、数量、单位成本、金额、发生时间和创建人。
+- 成本调整流水数量为 0，`amount` 为库存价值调整额（可正可负），`unit_cost` 为新均价。
+
+### 成本调整
+
+- `erp.inventory_cost_adjustments`：`org_id`、`code`、`adjustment_date`、`reason`、`total_amount`、`voucher_code`、`created_by/created_at`。
+- `erp.inventory_cost_adjustment_lines`：`line_no`、仓库/物料、`on_hand`、`old_avg_cost`、`new_avg_cost`、`old_value`、`new_value`、`amount`、`remark`。
+- 同一调整单内 `(warehouse_id, material_id)` 唯一，`line_no` 从 1 连续；明细随表头级联删除。
+- 调整单创建即过账，不提供草稿、编辑或删除。
+
+## 余额与流水查询
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/inventory/balances` | `inventory.balance.read` | 库存余额分页列表 |
+| GET | `/api/v1/inventory/transactions` | `inventory.transaction.read` | 库存流水分页列表 |
+
+- 筛选：`warehouse_id`、`material_id`、`keyword`（仓库/物料编码或名称）；分页 `page`、`page_size`（默认 20，最大 200）。
+- 列表按调用者数据范围过滤组织；返回 `items`、`total`，空数组为 `[]`。
+- 余额返回 `on_hand`、`reserved`、`available`、`avg_cost`；流水返回方向、业务类型、来源单号、数量、单位成本、金额和发生时间。
+
+## 成本核算
+
+### 移动平均
+
+- 采购收货按本位币不含税净额/数量更新 `avg_cost`，库存价值增加收货净额。
+- 销售发货按发货时点 `avg_cost` 计算 COGS，库存价值减少 `quantity * avg_cost`，`avg_cost` 不变。
+- 销售退货按原发货行成本回库，退货后均价按 `(old_value + return_cost) / new_on_hand` 重算。
+- 采购退货按原收货成本出库，退货后均价按 `(old_value - return_cost) / new_on_hand` 重算。
+- 所有成本计算使用 `shopspring/decimal`；金额四舍五入到 4 位，均价四舍五入到 6 位。
+
+### 销售退货成本
+
+- 退货成本取原发货行 `unit_cost` / `cost_amount` 的比例，部分退货按数量比例分摊。
+- 库存回库与 GL 借 `inventory`、贷 `cogs` 在同一业务事务内完成。
+- 退货后均价按剩余库存价值/数量重算，测试覆盖部分/全部退货后的估值与对账。
+
+### 采购退货成本
+
+- 退货成本取原收货行本位币净额/数量；GL 贷 `inventory` 同等金额。
+- 若按原成本出库会使库存价值为负，返回 409 `COST_VALUATION_NEGATIVE`，要求先做成本调整或按当前成本处理。
+- 不再把 `avg_cost` 静默截断为 0；舍入误差在 0.0001 以内时按 0 处理。
+- 正常退货后均价按剩余库存价值/数量重算。
+
+## 成本调整（Stage 4C-1）
+
+### 输入
+
+```json
+{
+  "adjustment_date": "2026-12-01",
+  "reason": "修正期初成本",
+  "lines": [
+    {
+      "warehouse_id": "uuid",
+      "material_id": "uuid",
+      "new_avg_cost": "123.456789",
+      "remark": "按最近采购价修正"
+    }
+  ]
+}
+```
+
+### 校验
+
+- 调整日期必填、合法且不能晚于当天；原因 trim 后非空，最长 500 字符。
+- 至少一行，最多 100 行；同一 `warehouse_id + material_id` 不可重复。
+- `new_avg_cost >= 0`，最多 6 位小数；`on_hand > 0`。
+- 新均价与当前均价相同、调整额为 0、库存为 0 时返回 400 `ADJUSTMENT_INVALID`。
+- 仓库和物料必须存在且属于当前租户；同一调整单所有仓库必须属于同一组织。
+- 期间关闭返回 409 `PERIOD_CLOSED`；整单回滚，库存、流水、调整单和凭证均不变。
+
+### 过账
+
+单事务内：
+
+1. 按 `warehouse_id, material_id` 排序，逐行 `SELECT ... FOR UPDATE` 锁定库存余额。
+2. 计算 `old_value = round(on_hand * old_avg_cost, 4)`、`new_value = round(on_hand * new_avg_cost, 4)`、`amount = new_value - old_value`。
+3. 更新 `inventory_balances.avg_cost`；数量不变。
+4. 写 `inventory_transactions`：`direction=adjust`、`biz_type=cost_adjustment`、`quantity=0`、`unit_cost=new_avg_cost`、`amount=amount`、`occurred_at=adjustment_date 12:00`。
+5. 插入调整单表头和行，汇总 `total_amount`。
+6. 合计非零时生成 GL 凭证；合计为 0 时不生成凭证，但仍校验期间 open。
+7. 提交。
+
+合计为正：借 `inventory` 1405、贷 `cost_adjustment` 6402；合计为负：反向。凭证类型/来源均为 `cost_adjustment`，来源为调整单 ID/编号，摘要“成本调整 <调整单号>”。
+
+### 不可变、审计与幂等
+
+- 调整单不可编辑/删除；错误通过反向成本调整更正，历史保留。
+- 创建写审计：`inventory.cost_adjustment.create`，资源 `inventory_cost_adjustment`，记录表头和行快照。
+- `POST /api/v1/inventory/cost-adjustments` 纳入幂等保护路径；同一 tenant + key + path + 相同 payload 回放首次响应，不重复调整或过账；同 key 不同 payload 返回 409 `IDEMPOTENCY_CONFLICT`。
+- 前端提交生成 UUID，重复点击禁用，超时重试复用同一 key。
+
+## 成本报表
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/inventory/cost-adjustments` | `inventory.cost.read` | 调整单分页列表 |
+| GET | `/api/v1/inventory/cost-adjustments/:id` | `inventory.cost.read` | 调整单表头 + 行快照 |
+| GET | `/api/v1/inventory/valuation` | `inventory.cost.read` | 存货估值 |
+| GET | `/api/v1/inventory/cogs` | `inventory.cost.read` | 发货 COGS 明细 |
+
+### 存货估值
+
+- 字段：`warehouse_id/name`、`material_id/code/name`、`on_hand`、`avg_cost`、`value`（`round(on_hand * avg_cost, 4)`）、`updated_at`。
+- 筛选：`warehouse_id`、`material_id`、`keyword`；分页。
+- `total_value` 为当前筛选条件下全部行的合计，不是当前页合计。
+
+### 发货 COGS
+
+- 来源：`sales_shipment_lines` + `sales_shipments` + 销售订单 + 物料/仓库。
+- 字段：发货单 ID/编号/日期、仓库/物料、数量、单位成本、成本金额、订单 ID/编号。
+- 筛选：`date_from`、`date_to`、`warehouse_id`、`material_id`、`keyword`；分页。
+- `total_cost` 为当前筛选条件下全部行的合计，与发货行 `cost_amount` 一致。
+
+### 成本调整历史
+
+- 列表返回编号、日期、行数、合计金额、原因、凭证号、创建人/时间；筛选 `date_from`、`date_to`、`keyword`（编号/原因）。
+- 详情返回表头和行：仓库/物料名称、调整时点数量、原/新均价、原/新价值、调整额、备注。
+- 金额 4 位小数，数量/均价 6 位小数；空数组为 `[]`。
+
+## 存货-总账对账
+
+`GET /api/v1/inventory/reconciliation`：
+
+- `inventory_value = Σ round(on_hand * avg_cost, 4)`（当前全部余额）。
+- `gl_balance = Σ(debit - credit)`，取科目映射 `inventory`（1405），统计 `posted` / `reversed` 凭证且 `voucher_date <= today`。
+- `difference = inventory_value - gl_balance`；`balanced = abs(difference) <= 0.01` 且不存在负余额。
+- 返回 `as_of`（今天）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`、`negative_balances`、`scope`。
+- 按 `org_id` 分组返回 `items`（组织、库存估值、GL 余额、差额、平衡状态）和总计，差异可定位到组织。
+- 按调用者数据范围过滤库存余额和 GL 凭证；`all` 为全租户。
+- 负余额检查包含 `on_hand < 0`、`reserved < 0`、`available < 0`、`avg_cost < 0`；存在时 `negative_balances > 0` 且总体不平衡。
+- 当前只做当前日期口径，不支持历史期间快照；库存侧取当前全部余额，GL 侧只取不晚于今天，存在未来日期库存流水/凭证时会产生差异。
+
+## 负库存策略
+
+- **禁止负库存**：`on_hand`、`reserved`、`available` 均不得为负；数据库约束保留。
+- 销售发货、采购退货可用量不足返回 409 `INSUFFICIENT_STOCK`，不产生库存/GL 副作用。
+- 不提供“允许负库存”配置；未来如需支持，单独设计估价和会计处理。
+- 对账包含负余额检查；历史异常数据会标记不平衡。
+
+## API 与权限
+
+| 方法 | 路径 | 权限 |
+|---|---|---|
+| GET | `/api/v1/inventory/balances` | `inventory.balance.read` |
+| GET | `/api/v1/inventory/transactions` | `inventory.transaction.read` |
+| GET | `/api/v1/inventory/cost-adjustments` | `inventory.cost.read` |
+| POST | `/api/v1/inventory/cost-adjustments` | `inventory.cost.write` |
+| GET | `/api/v1/inventory/cost-adjustments/:id` | `inventory.cost.read` |
+| GET | `/api/v1/inventory/valuation` | `inventory.cost.read` |
+| GET | `/api/v1/inventory/cogs` | `inventory.cost.read` |
+| GET | `/api/v1/inventory/reconciliation` | `inventory.cost.read` |
+
+- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。
+- 读取按租户和数据范围过滤；成本调整写入要求当前租户、可访问组织，并写审计。
+- 编码规则：`cost_adjustment` -> `CA`，日期 `yyyyMMdd`，4 位日重置；GL 凭证继续使用 `gl_voucher`。
+
+## 测试
+
+- 单元测试覆盖成本调整计算、行校验、对账差额/容差/负余额、采购退货负价值边界。
+- `pnpm test:api:stage4c` 使用专用库 `mlf_erp_stage4c_test`，每次 DROP/CREATE + migrate/seed/demo，API 端口 18097，运行 `TestStage4C` 15 个子测试。
+- 子测试覆盖估值基线、成本上调/下调、多行净额 0、校验、期间关闭回滚、权限、幂等、估值/COGS 筛选、负库存、销售/采购退货、租户/数据范围、列表/详情契约。
+
+## 已知限制
+
+- 月结成本冻结、COGS 重算、成本差异结转和历史成本修复在 4C-2；当前只有当前日期对账，无历史期间快照。
+- 成本调整不接审批；通过权限、原因、审计和不可变单据控制。
+- GL 库存科目为租户+组织级，不能按仓库/物料直接对账；差异只能定位到组织，再通过估值明细分析。
+- 未来日期的库存流水会使当前日期口径的库存估值与 GL 余额不一致；需要在 4C-2 或数据修复中处理。
+- 调拨、盘点、预留、批次/序列号/保质期在 Stage 4D；当前没有这些库存作业。
+- 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户断言覆盖，不是双租户端到端测试。
+- 成本调整不提供编辑/删除/草稿；更正需要反向调整。

@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4C-1 成本调整与存货对账。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -303,6 +303,10 @@ pnpm test:api:stage4a
 # Resets its dedicated mlf_erp_stage4b_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4b
 
+# Stage 4C API integration test (cost adjustments, valuation, COGS, reconciliation)
+# Resets its dedicated mlf_erp_stage4c_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4c
+
 # Docker
 docker build -f deploy/docker/api.Dockerfile -t mlf-erp/api:dev .
 docker build -f deploy/docker/worker.Dockerfile -t mlf-erp/worker:dev .
@@ -497,12 +501,31 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - API 测试命令：`pnpm test:api:stage4b`。脚本会先 DROP/CREATE 专用库 `mlf_erp_stage4b_test` 并执行 migrate/seed/demo，因此可重复运行；不要与开发库混用，完整干净库回归请使用独立的干净数据库。
 - 已知限制：首期仅订单；跨模块提交/审批/拒绝不是单事务，使用补偿和错误日志，极端情况需人工核对；不支持并行/会签/委托/升级/通知/流程版本；角色步骤可能无人可批；无审批 SLA。
 
+### Stage 4C-1 成本调整与存货对账
+
+- 成本调整单：按仓库/物料调整移动平均成本，更新 `avg_cost`，写库存流水（`direction=adjust`、`biz_type=cost_adjustment`、数量 0），并在同一事务生成 GL 凭证。
+- 调整单创建即过账，不提供编辑/删除/草稿；错误通过反向调整更正。调整日期不能晚于当天，原因必填，最多 100 行；库存为 0、负均价、无变化、重复仓库/物料返回 400 `ADJUSTMENT_INVALID`。
+- 成本调整合计非零时生成平衡凭证：调增借 `inventory` 1405、贷 `cost_adjustment` 6402；调减反向。凭证类型/来源均为 `cost_adjustment`，来源为调整单。
+- 合计为 0 的重分类不生成凭证，但仍校验调整日期所在期间；期间关闭返回 409 `PERIOD_CLOSED`，库存、流水、调整单和凭证整体回滚。
+- `POST /api/v1/inventory/cost-adjustments` 支持 `Idempotency-Key`；重复提交回放首次响应，不重复调整或过账。创建写审计 `inventory.cost_adjustment.create`。
+- 新增权限：`inventory.cost.read`（调整单/成本报表/对账）、`inventory.cost.write`（创建调整单）；迁移和 seed 为 admin 授权。
+- 端点：
+  - `GET/POST /api/v1/inventory/cost-adjustments`、`GET /api/v1/inventory/cost-adjustments/:id`
+  - `GET /api/v1/inventory/valuation`：存货估值，金额 4 位、数量/均价 6 位，`total_value` 为筛选后全部行合计。
+  - `GET /api/v1/inventory/cogs`：发货 COGS 明细，来源销售发货行，`total_cost` 为筛选后合计。
+  - `GET /api/v1/inventory/reconciliation`：按组织返回库存估值、GL 1405 余额、差额和平衡状态，并返回总计。
+- 对账口径：库存估值 = `Σ round(on_hand * avg_cost, 4)`；GL 余额 = 科目映射 `inventory` 的借-贷，统计 `posted`/`reversed` 且凭证日期不晚于今天；按调用者数据范围过滤。容差 0.01；存在负余额（`on_hand/reserved/available/avg_cost < 0`）时标记不平衡。
+- 负库存策略：禁止负库存；`inventory_balances_non_negative` 约束保留，销售发货/采购退货可用量不足返回 409 `INSUFFICIENT_STOCK`，不提供“允许负库存”模式。
+- 退货成本：销售退货按原发货行成本回库；采购退货按原收货成本出库。采购退货会使库存价值为负时返回 409 `COST_VALUATION_NEGATIVE`，不再把 `avg_cost` 静默截断为 0。
+- 接口测试：`pnpm test:api:stage4c`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4c_test` 并执行 migrate/seed/demo，可重复运行；不要与开发库混用，完整干净库回归请使用独立数据库。
+- 已知限制：月结成本冻结/重算/差异结转和历史成本修复在 4C-2；成本调整不接审批；GL 库存科目为租户+组织级，差异只能定位到组织；对账为当前日期口径，不支持历史期间快照；库存侧取当前全部余额而 GL 侧只取不晚于今天，存在未来日期库存流水/凭证时会产生差异；测试库为单租户，租户隔离通过 `tenant_id` 和部门用户断言覆盖。
+
 ### 工程与交付
 
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4C 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步
