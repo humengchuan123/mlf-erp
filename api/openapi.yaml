@@ -1343,6 +1343,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CostAdjustmentListResponse'
+        '400':
+          description: BAD_REQUEST for a malformed date_from or date_to query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '403':
           description: Missing inventory.cost.read permission
           content:
@@ -1532,7 +1538,8 @@ paths:
       description: >-
         Requires inventory.cost.read. Compares current inventory value with the inventory account
         GL balance (posted and reversed vouchers up to today), grouped by organization within the
-        caller's data scope. balanced is true when abs(difference) <= tolerance (0.01).
+        caller's data scope. balanced is true only when every organization item is balanced, the
+        total difference is within tolerance (0.01), and negative_balances is 0.
       responses:
         '200':
           description: OK
@@ -1540,12 +1547,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InventoryReconciliationResponse'
-        '400':
-          description: BAD_REQUEST for malformed query parameters
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiResponse'
         '403':
           description: Missing inventory.cost.read permission
           content:
