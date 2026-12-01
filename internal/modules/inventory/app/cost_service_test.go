@@ -249,6 +249,19 @@ func TestCostServiceCreateValidation(t *testing.T) {
 			wantErr: domain.ErrAdjustmentInvalid,
 		},
 		{
+			name: "new average cost exceeds six decimals",
+			input: domain.CostAdjustmentInput{
+				AdjustmentDate: costTestDate(),
+				Reason:         "fix cost",
+				Lines: []domain.CostAdjustmentLineInput{{
+					WarehouseID: "wh-1",
+					MaterialID:  "mat-1",
+					NewAvgCost:  decimal.RequireFromString("1.1234567"),
+				}},
+			},
+			wantErr: domain.ErrAdjustmentInvalid,
+		},
+		{
 			name: "duplicate warehouse and material",
 			input: domain.CostAdjustmentInput{
 				AdjustmentDate: costTestDate(),
@@ -275,6 +288,50 @@ func TestCostServiceCreateValidation(t *testing.T) {
 			adjustment, err := service.Create(costTestContext(), tt.input)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Create() error = %v, want %v", err, tt.wantErr)
+			}
+			if adjustment != nil {
+				t.Fatalf("Create() adjustment = %+v, want nil", adjustment)
+			}
+			if repo.createCalls != 0 {
+				t.Fatalf("CreateCostAdjustment() calls = %d, want 0", repo.createCalls)
+			}
+			if len(codes.entities) != 0 {
+				t.Fatalf("code generator calls = %v, want none", codes.entities)
+			}
+		})
+	}
+}
+
+func TestCostServiceCreateRequiresActor(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  context.Context
+	}{
+		{name: "no tenant or actor", ctx: context.Background()},
+		{name: "tenant without actor", ctx: tenant.With(context.Background(), tenant.Info{ID: "tenant-1", OrgID: "org-1"})},
+		{name: "actor without tenant", ctx: auth.WithActor(context.Background(), auth.Actor{UserID: "user-1", TenantID: "tenant-1", OrgID: "org-1"})},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeCostRepository{}
+			codes := &fakeCodeSequence{codes: map[string]string{
+				"cost_adjustment": "CA-1",
+				"gl_voucher":      "GL-1",
+			}}
+			service := NewCostService(repo, codes)
+
+			adjustment, err := service.Create(tt.ctx, domain.CostAdjustmentInput{
+				AdjustmentDate: costTestDate(),
+				Reason:         "fix cost",
+				Lines: []domain.CostAdjustmentLineInput{{
+					WarehouseID: "wh-1",
+					MaterialID:  "mat-1",
+					NewAvgCost:  decimal.RequireFromString("1.123456"),
+				}},
+			})
+			if !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatalf("Create() error = %v, want ErrInvalidInput", err)
 			}
 			if adjustment != nil {
 				t.Fatalf("Create() adjustment = %+v, want nil", adjustment)

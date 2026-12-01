@@ -28,6 +28,9 @@ func NewCostService(repo domain.CostRepository, codes CodeGenerator) *CostServic
 
 func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInput) (*domain.CostAdjustment, error) {
 	tenantID, _, userID := tenantActor(ctx)
+	if tenantID == "" || userID == "" {
+		return nil, domain.ErrInvalidInput
+	}
 	reason := strings.TrimSpace(input.Reason)
 	if reason == "" {
 		return nil, domain.ErrReasonRequired
@@ -40,6 +43,9 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 	lines := make([]*domain.CostAdjustmentLine, 0, len(input.Lines))
 	for i, item := range input.Lines {
 		if item.WarehouseID == "" || item.MaterialID == "" || item.NewAvgCost.IsNegative() {
+			return nil, domain.ErrAdjustmentInvalid
+		}
+		if !item.NewAvgCost.Equal(item.NewAvgCost.Round(6)) {
 			return nil, domain.ErrAdjustmentInvalid
 		}
 		key := item.WarehouseID + ":" + item.MaterialID
