@@ -152,13 +152,13 @@
 `GET /api/v1/inventory/reconciliation`：
 
 - `inventory_value = Σ round(on_hand * avg_cost, 4)`（当前全部余额）。
-- `gl_balance = Σ(debit - credit)`，取科目映射 `inventory`（1405），统计 `posted` / `reversed` 凭证且 `voucher_date <= today`。
+- `gl_balance = Σ(debit - credit)`，取科目映射 `inventory`（1405），统计 `posted` / `reversed` 的当前已过账总账（含未来日期凭证）。
 - `difference = inventory_value - gl_balance`；`balanced = abs(difference) <= 0.01` 且不存在负余额。
-- 返回 `as_of`（今天）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`、`negative_balances`、`scope`。
+- 返回 `as_of`（报表时间戳，不作为凭证日期截止）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`、`negative_balances`、`scope`。
 - 按 `org_id` 分组返回 `items`（组织、库存估值、GL 余额、差额、平衡状态）和总计，差异可定位到组织。
 - 按调用者数据范围过滤库存余额和 GL 凭证；`all` 为全租户。
 - 负余额检查包含 `on_hand < 0`、`reserved < 0`、`available < 0`、`avg_cost < 0`；存在时 `negative_balances > 0` 且总体不平衡。
-- 当前只做当前日期口径，不支持历史期间快照；库存侧取当前全部余额，GL 侧只取不晚于今天，存在未来日期库存流水/凭证时会产生差异。
+- `as_of` 只是报表时间戳，不支持历史期间快照；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较。
 
 ## 负库存策略
 
@@ -195,7 +195,7 @@
 - 月结成本冻结、COGS 重算、成本差异结转和历史成本修复在 4C-2；当前只有当前日期对账，无历史期间快照。
 - 成本调整不接审批；通过权限、原因、审计和不可变单据控制。
 - GL 库存科目为租户+组织级，不能按仓库/物料直接对账；差异只能定位到组织，再通过估值明细分析。
-- 未来日期的库存流水会使当前日期口径的库存估值与 GL 余额不一致；需要在 4C-2 或数据修复中处理。
+- 对账不支持按历史日期重建库存估值/GL；`as_of` 只是报表时间戳，当前库存和当前已过账总账（含未来日期凭证）均纳入比较。
 - 调拨、盘点、预留、批次/序列号/保质期在 Stage 4D；当前没有这些库存作业。
 - 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户断言覆盖，不是双租户端到端测试。
 - 成本调整不提供编辑/删除/草稿；更正需要反向调整。

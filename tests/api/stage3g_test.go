@@ -332,6 +332,16 @@ func TestStage3G(t *testing.T) {
 	if got := number(t, deptReport, "net_increase"); !nearlyEqual(got, 0) {
 		t.Fatalf("demo_dept net increase = %v, want 0, payload = %v", got, deptReport)
 	}
+
+	// The March manual purchase-on-credit voucher is GL-only and deliberately
+	// exercises the indirect cash-flow inventory/payable changes. Offset it after
+	// all assertions so later inventory-to-GL reconciliation sees a clean
+	// subledger; a manual inventory entry without stock would be a real
+	// reconciliation difference.
+	postCashFlowVoucher(t, admin, mar, []map[string]any{
+		{"account_id": accountIDs["2202"], "debit": "20.00", "credit": "0"},
+		{"account_id": accountIDs["1405"], "debit": "0", "credit": "20.00"},
+	})
 }
 
 func ensureCashFlowYear(t *testing.T, admin *client) int {

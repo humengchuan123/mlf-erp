@@ -585,9 +585,12 @@ func (r *CostRepository) Reconciliation(
 	}
 	inventoryRows.Close()
 
+	// Compare the current posted ledger, including future-dated vouchers, with
+	// the current inventory balances. asOf is only the report timestamp and is
+	// not a voucher-date cutoff.
 	glValues := make(map[string]decimal.Decimal)
-	glArgs := []any{tenantID, asOf}
-	glWhere := "v.tenant_id = $1 AND v.status IN ('posted', 'reversed') AND v.voucher_date <= $2::date"
+	glArgs := []any{tenantID}
+	glWhere := "v.tenant_id = $1 AND v.status IN ('posted', 'reversed')"
 	glWhere, glArgs = appendOrgScope(glWhere, glArgs, "v", filter)
 	glRows, err := tx.Query(ctx, `
 		SELECT v.org_id::text, COALESCE(o.name, ''),

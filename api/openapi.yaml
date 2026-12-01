@@ -1537,9 +1537,10 @@ paths:
       summary: Reconcile inventory valuation against the GL inventory account
       description: >-
         Requires inventory.cost.read. Compares current inventory value with the inventory account
-        GL balance (posted and reversed vouchers up to today), grouped by organization within the
-        caller's data scope. balanced is true only when every organization item is balanced, the
-        total difference is within tolerance (0.01), and negative_balances is 0.
+        GL balance in the current posted ledger (all posted and reversed vouchers, including
+        future-dated vouchers), grouped by organization within the caller's data scope. as_of is the
+        report timestamp, not a voucher-date cutoff. balanced is true only when every organization
+        item is balanced, the total difference is within tolerance (0.01), and negative_balances is 0.
       responses:
         '200':
           description: OK
@@ -4020,12 +4021,15 @@ components:
         as_of:
           type: string
           format: date
+          description: Report timestamp; the GL balance is the current posted ledger, not limited to this date.
         inventory_value:
           type: string
           description: Total current inventory value, 4 decimal places.
         gl_balance:
           type: string
-          description: Total GL inventory account balance, 4 decimal places.
+          description: >-
+            Total GL inventory account balance in the current posted ledger (all posted and
+            reversed vouchers, including future-dated vouchers), 4 decimal places.
         difference:
           type: string
           description: inventory_value - gl_balance, 4 decimal places.

@@ -201,15 +201,15 @@
 
 ### 6.4 存货-总账对账 `GET /api/v1/inventory/reconciliation`
 
-当前日期口径：
+当前已过账总账口径：
 
 - `inventory_value = Σ round(on_hand * avg_cost, 4)`（全部余额）。
-- `gl_balance = Σ(debit - credit)`，科目映射 `inventory`，凭证 `status IN ('posted','reversed')`，`voucher_date <= today`。
+- `gl_balance = Σ(debit - credit)`，科目映射 `inventory`，统计 `status IN ('posted','reversed')` 的当前已过账总账，包含未来日期凭证。
 - `difference = inventory_value - gl_balance`。
 - `balanced = abs(difference) <= 0.01`。
-- 返回 `as_of`（今天）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`。
+- 返回 `as_of`（报表时间戳，不作为凭证日期截止）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`。
 - 数据范围：租户内合计；若调用者数据范围不是 all，是否按组织过滤？GL 凭证有 org_id，库存余额有 org_id。首期对账按当前用户数据范围过滤双方；`all` 为全租户。响应附加 `scope` 说明。为避免跨组织抵消，可按 `org_id` 分组返回 `items`，并给出合计。首期实现：按 `org_id` 分组返回 `items`（org_id/name、inventory_value、gl_balance、difference、balanced），并返回总计。这样差异可以定位到组织。
-- 历史期间快照留到 4C-2；本接口只做当前日期。
+- 历史期间快照留到 4C-2；本接口比较当前库存余额和当前已过账总账。
 
 ## 7. 负库存策略
 
@@ -357,7 +357,7 @@
 
 ## 15. 已知限制
 
-- 月结成本冻结/重算/差异结转在 4C-2；当前对账为当前日期口径，不支持历史期间快照。
+- 月结成本冻结/重算/差异结转在 4C-2；当前对账为当前已过账总账口径（含未来日期凭证），不支持历史期间快照。
 - 成本调整不接审批；通过权限、原因、审计和不可变单据控制。
 - 不提供允许负库存模式。
 - 历史库若已有账实差异，需要用成本调整修复；迁移不做自动重算。

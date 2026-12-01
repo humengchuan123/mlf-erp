@@ -19,7 +19,7 @@
 - 成本调整一次创建即过账，不提供编辑/删除；错误用反向调整修正。
 - 调整输入为 `new_avg_cost`；系统计算 `old_value/new_value/amount`。
 - 多行合计为 0 时允许（仅物料间成本重分类），不生成 GL 凭证。
-- 对账为当前日期口径，按组织分组；历史期间快照留到 4C-2。
+- 对账为当前已过账总账口径（含未来日期凭证），按组织分组；`as_of` 仅作报表时间戳，历史期间快照留到 4C-2。
 - 负库存保持禁止；采购退货若会把库存价值冲成负数，返回 409 `COST_VALUATION_NEGATIVE`。
 - `POST /inventory/cost-adjustments` 接入现有幂等中间件。
 
@@ -646,7 +646,7 @@ INSERT INTO erp.inventory_cost_adjustment_lines (
 - `ListCOGS`：join `sales_shipment_lines l`、`sales_shipments s`、`sales_orders o`、`warehouses`、`materials`；日期范围按 `s.shipment_date`；应用 scope 到 `s.org_id`。
 - `Reconciliation`：
   - inventory 按 `b.org_id` 分组求和 `round(on_hand*avg_cost,4)`，join organizations 取名称；应用 scope。
-  - GL 按 `v.org_id` 分组求和 `l.debit-l.credit`，条件 `v.status IN ('posted','reversed')`、`v.voucher_date <= $asOf`、join 映射 `key='inventory'`；应用 scope。
+  - GL 按 `v.org_id` 分组求和 `l.debit-l.credit`，条件 `v.status IN ('posted','reversed')`、join 映射 `key='inventory'`；当前已过账总账包含未来日期凭证，`asOf` 只用于响应时间戳；应用 scope。
   - 负余额计数：`on_hand<0 OR reserved<0 OR available<0 OR avg_cost<0`。
   - 合并组织，计算 `difference`、`balanced = abs(difference) <= 0.01`，总计同样规则。
 - 错误映射：`pgx.ErrNoRows` -> `ErrNotFound`；唯一/外键错误 -> `ErrAdjustmentInvalid`。
@@ -1160,7 +1160,7 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - API/SDK/前端；
 - 测试结果（单测、15 个子测试、干净库、静态检查）；
 - 审核结论；
-- 已知限制（月结 4C-2、无审批、当前日期对账、GL 只到组织级等）；
+- 已知限制（月结 4C-2、无审批、`as_of` 仅报表时间戳、当前已过账总账对账、GL 只到组织级等）；
 - 验收清单。
 
 - [ ] **Step 7: 静态检查/提交/推送**
@@ -1198,7 +1198,7 @@ git push origin stage-4c-cost-accounting
 
 ## 11. 已知限制
 
-- 月结成本冻结/重算/差异结转在 4C-2；当前对账为当前日期口径。
+- 月结成本冻结/重算/差异结转在 4C-2；当前对账为当前已过账总账口径（含未来日期凭证）。
 - 成本调整不接审批；权限 + 原因 + 审计 + 不可变单据控制。
 - 不提供允许负库存模式。
 - 历史库差异需通过成本调整修复，迁移不自动重算。

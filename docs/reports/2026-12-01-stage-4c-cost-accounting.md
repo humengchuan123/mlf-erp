@@ -2,10 +2,10 @@
 
 > 日期：2026-12-01
 > 分支：`stage-4c-cost-accounting`
-> 功能/测试 HEAD：`b20a927`（报告提交前）
+> 功能/测试 HEAD：本次回归修复提交（与报告同批）
 > 设计：`docs/superpowers/specs/2026-12-01-stage-4c-cost-accounting-design.md`
 > 计划：`docs/superpowers/plans/2026-12-01-stage-4c-cost-accounting.md`
-> 状态：开发、15 个专项接口子测试（专用库两次）、数据核对和静态检查完成；干净库单命令 Stage 3B–4C 回归发现 Stage 4C 顺序依赖失败（6 个 FAIL、4 个 PASS、5 个未执行），详见 §6.3；最终规格/质量审核 **pending**。
+> 状态：开发、15 个专项接口子测试（专用库两次）、干净库 Stage 3B–4C 全链路、数据核对和静态检查全部通过；最终规格/质量审核 **pending**。
 
 ---
 
@@ -40,6 +40,7 @@
 | SDK/OpenAPI/契约 | `f07c8b7`、`175e245`、`b652e1e`、`f53d922` |
 | 前端成本调整/报表 | `5bcbdaf`、`9b16b0e` |
 | 接口测试/脚本/测试隔离 | `f3b594a`、`6f453a5`、`b20a927` |
+| 回归修复：对账当前总账、Stage 4C 审批夹具、Stage 3G 手工库存凭证清理 | 本次提交（与报告同批） |
 
 ## 2. 数据模型与迁移 29
 
@@ -143,12 +144,12 @@ GL 凭证：
 `GET /api/v1/inventory/reconciliation`：
 
 - 库存估值 = `Σ round(on_hand * avg_cost, 4)`（当前全部余额）。
-- GL 余额 = 科目映射 `inventory`（1405）的 `Σ(debit - credit)`，凭证 `status IN ('posted','reversed')` 且 `voucher_date <= today`。
+- GL 余额 = 科目映射 `inventory`（1405）的 `Σ(debit - credit)`，统计 `status IN ('posted','reversed')` 的当前已过账总账，包含未来日期凭证。
 - `difference = inventory_value - gl_balance`；`balanced = abs(difference) <= 0.01` 且不存在负余额。
-- 返回 `as_of`（今天）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`、`negative_balances`、`scope`。
+- 返回 `as_of`（报表时间戳，不作为凭证日期截止）、`inventory_value`、`gl_balance`、`difference`、`tolerance=0.01`、`balanced`、`negative_balances`、`scope`。
 - 按 `org_id` 分组返回 `items`（组织、库存估值、GL 余额、差额、平衡状态）和总计，差异可定位到组织。
 - 按调用者数据范围过滤库存余额和 GL 凭证；`all` 为全租户。
-- 当前只做当前日期口径，不支持历史期间快照。
+- `as_of` 只是报表时间戳，不支持历史期间快照；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较。
 
 ### 4.5 负库存
 
@@ -199,8 +200,8 @@ GL 凭证：
 
 `pnpm test:api:stage4c`（专用库 `mlf_erp_stage4c_test`，每次 DROP/CREATE + migrate/seed/demo，API 端口 18097）连续两次运行均 **15/15 PASS**：
 
-- 第一次：`TestStage4C` 3.26s，包 `3.324s`，脚本总耗时约 23.2s。
-- 第二次：`TestStage4C` 3.29s，包 `3.358s`，脚本总耗时约 21.9s。
+- 第一次：`TestStage4C` 3.26s，包 `4.251s`，脚本总耗时约 26.0s。
+- 第二次：`TestStage4C` 3.39s，包 `3.452s`，脚本总耗时约 21.3s。
 
 15 个子测试：
 
@@ -220,60 +221,29 @@ GL 凭证：
 14. `tenant and scope isolation`
 15. `adjustment list and detail contract`
 
-### 6.2 干净库 Stage 4C 专项
+### 6.2 干净库 Stage 3B–4C 全链路
 
-数据库 `mlf_erp_stage4c_clean`；迁移 29、seed、demo、最终代码 API（端口 18098）。
-
-```bash
-go test -tags=integration ./tests/api -run 'TestStage4C' -count=1 -v
-```
-
-结果：**15/15 PASS**，`TestStage4C` 3.27s，包 `3.338s`，总耗时约 4.9s。数据核对见 §6.4。
-
-> 说明：`TestStage4C` 假定数据库是刚重置的；在同一数据库上连续运行第二次而不重置时，`tenant and scope isolation` 会因上一轮遗留的 demo_dept 调整单使列表 `total` 为 2（期望 1）而失败。专用脚本每次重置数据库，因此两次运行均通过。
-
-### 6.3 干净库 Stage 3B–4C 单命令回归（发现问题）
-
-数据库 `mlf_erp_stage4c_clean`（迁移 29、seed、demo），API 端口 18098，使用最终代码 `b20a927`：
+数据库 `mlf_erp_stage4c_clean`；迁移 29、seed、demo、最终修复代码 API（端口 18098）。
 
 ```bash
 go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 ```
 
-结果：**FAIL**，包耗时 `39.532s`，总耗时约 41.3s。
+结果：**PASS**，包耗时 `42.291s`，总耗时约 44.8s。
 
-- Stage 3B、3BAnonymous、3C、3D、3E、3F、3G、3H、3I、3J、3K、4A、4B 全部通过。
-- Stage 4C 在 `TestStage4C` 1.45s 后失败：
-  - FAIL：`baseline valuation reconciles to GL`
-  - FAIL：`increase avg cost posts balanced voucher`
-  - FAIL：`decrease avg cost posts reverse voucher`
-  - FAIL：`multi-line adjustment`
-  - PASS：`adjustment validation`
-  - PASS：`closed period rolls back`
-  - PASS：`cost permissions`
-  - FAIL：`idempotent create`
-  - PASS：`valuation report filters`
-  - FAIL：`cogs report matches shipment`
-  - 未执行（父测试被 `FailNow` 中止）：`negative stock rejected`、`sales return restores original cost`、`purchase return cost guard`、`tenant and scope isolation`、`adjustment list and detail contract`
-- 该单命令与 CI 的 `api-integration` job 完全一致；在问题修复前 CI 会失败。
+- Stage 3B、3BAnonymous、3C、3D、3E、3F、3G、3H、3I、3J、3K、4A、4B、4C 全部通过。
+- Stage 4C 15/15 子测试通过，`TestStage4C` 3.36s。
+- 该命令与 CI 的 `api-integration` job 一致。
 
-根因一：当前日期对账口径与既有未来日期测试数据冲突。
+跨阶段修复：
 
-- 前面的 Stage 3D/3F/3J/3K 测试会创建 2080–2089 年的未来凭证和库存流水（含 2082 年手工凭证借记 1405 20.00）。
-- 对账的库存侧汇总当前全部余额，GL 侧只统计 `voucher_date <= today`；因此 `inventory_value = 11576.0722`、`gl_balance = 10744.1439`、`difference = 831.9283`。
-- 这不是成本调整数据损坏：该失败库中成本调整的 6402 映射、零净额/非零凭证、重复来源、负余额、流水/行数一致性均通过；只是当前日期对账口径在未来日期数据下不成立。Stage 4C 专项库没有这些未来数据，所以 15/15 通过。
-- 影响：对账 API 的当前日期语义需要与库存估值 as-of 口径统一，或在 4C-2/数据修复中明确排除未来日期流水；否则生产环境存在未来日期单据时对账会显示差异。
+- 对账 GL 余额改为当前已过账总账（`posted` / `reversed`），不再按 `voucher_date <= today` 截断；`as_of` 仅作为报表时间戳。未来日期凭证（本次全链路 16 张，1405 影响 831.9290）现在与库存余额同口径比较。
+- `TestStage4C` 启动时列出并停用所有 active 审批流，避免 Stage 4B 遗留流程把 admin 自建订单变成自批；停用后 `cogs report matches shipment` 及其后续子测试通过。
+- Stage 3G 的 March 手工“采购挂账”凭证是 GL-only、会借记 1405 20.00 的测试夹具；在所有断言完成后补一张反向手工凭证抵消，避免给后续库存-总账对账留下真实差异（生产中的手工 1405 凭证仍会被对账识别）。
 
-根因二：跨测试审批流残留。
+### 6.3 数据核对
 
-- Stage 4B 测试创建并保留了租户级销售/采购审批流，未在结束时停用。
-- Stage 4C 的 `cogs report matches shipment` 复用 Stage 3H 的 `createShippedOrder` 辅助函数，由 admin 提交并审批销售订单；匹配到 4B 留下的审批流后，服务端按禁止自批返回 403 `SELF_APPROVAL`。
-- 辅助函数使用父测试 `t` 调用 `t.Fatalf`，导致父测试 `Goexit`，后续 5 个 Stage 4C 子测试未执行。
-- 这是测试夹具隔离问题：Stage 4B 结束后应停用流程，或 Stage 4C 使用独立租户/订单并避免父测试 FailNow；不是成本调整业务逻辑回归。
-
-### 6.4 数据核对
-
-干净库 Stage 4C 专项（`mlf_erp_stage4c_clean`，15/15 PASS 后）：
+干净库全链路（`mlf_erp_stage4c_clean`，Stage 3B–4C 全部 PASS 后）：
 
 | 指标 | 结果 |
 |---|---|
@@ -281,46 +251,48 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 | `6402` 科目 | `存货成本调整`，expense / debit / level 2 / leaf / active |
 | `cost_adjustment` 映射 | `6402` |
 | 成本调整单 / 行 / 成本调整库存流水 | 9 / 10 / 10 |
-| 零净额但 `voucher_code <> ''` | 0（零净额 1 张，均无凭证） |
+| 零净额但 `voucher_code <> ''` | 0（零净额 1 张，无凭证） |
 | 非零净额但 `voucher_code = ''` | 0（非零 8 张，均有凭证） |
 | 负库存余额 | 0 |
-| 库存估值 vs GL 1405 | 7880.0000 vs 7880.0000，差额 0.0000 |
+| 库存估值 vs GL 1405 | 12714.9957 vs 12714.9964，差额 `-0.0007`（在 0.01 容差内） |
 | 重复 `cost_adjustment` 凭证来源 | 0 |
 | 成本调整库存流水数 == 调整行数 | 10 == 10 |
+| active 审批流（Stage 4C 清理后） | 0 |
 
-同一批检查在 Stage 3B–4C 单命令失败库中：迁移 29、6402/映射、零净额/非零凭证、负余额、重复来源、流水/行数（6 == 6）全部通过；仅库存估值 vs GL 1405 差额为 `831.9283`，原因见 §6.3 根因一。
+对账差额包含 Stage 3D/3F/3J/3K 遗留的 2080–2089 未来日期库存流水与凭证；`-0.0007` 为累计舍入差，不超过 0.01。
 
-### 6.5 静态检查
+### 6.4 静态检查
 
 | 命令 | 结果 |
 |---|---|
 | `gofmt -l ./cmd ./internal ./db ./tests` | 无输出 |
-| `go test ./... -count=1` | 全部包通过（约 6.5s） |
-| `go vet ./...` | 通过（约 3.8s） |
+| `go test ./... -count=1` | 全部包通过（约 6.2s） |
+| `go vet ./...` | 通过（约 3.7s） |
 | `go vet -tags=integration ./tests/api` | 通过（约 1.3s） |
-| `npx -y yaml@2 valid api/openapi.yaml` | 通过（约 3.2s） |
-| `pnpm typecheck:web` | 通过（约 10.6s） |
+| `npx -y yaml@2 valid api/openapi.yaml` | 通过（约 2.8s） |
+| `pnpm typecheck:web` | 通过（约 10.4s） |
 | `pnpm test:frontend` | `Frontend completeness check passed.` |
-| `pnpm build:web` | 通过（约 20.4s，仅既有 chunk-size 警告） |
+| `pnpm build:web` | 通过（约 19.7s，仅既有 chunk-size 警告） |
 | `git diff --check` | 通过（提交前复核） |
 
 ## 7. 代码审核
 
-- 本报告由 Task 8B 文档任务生成，不代替最终代码审核。
+- 本报告由 Task 8B 文档任务和跨阶段回归修复生成，不代替最终代码审核。
 - 最终规格审核：**pending**。
 - 最终质量审核：**pending**。
 - 建议审核重点：
-  - 当前日期对账与未来日期库存流水的口径（§6.3 根因一）。
-  - Stage 4B 审批流残留与 Stage 4C 测试夹具隔离（§6.3 根因二）。
+  - 对账采用当前已过账总账（含未来日期凭证），`as_of` 仅作报表时间戳的语义。
+  - Stage 4C 启动时停用 active 审批流的测试夹具，以及 Stage 3G 手工库存凭证的清理方式。
   - 成本调整零净额仍校验期间、幂等和审计。
-  - 对账按组织分组、数据范围和负余额语义。
+  - 对账按组织分组、数据范围、负余额和 0.01 容差。
 
 ## 8. 已知限制
 
-- 月结成本冻结、COGS 重算、成本差异结转、历史成本修复在 4C-2；当前对账只做当前日期，无历史期间快照。
+- 月结成本冻结、COGS 重算、成本差异结转、历史成本修复在 4C-2；当前对账使用当前已过账总账，无历史期间快照。
+- `as_of` 只是报表时间戳，不是凭证日期截止；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较。
 - 成本调整不接审批；通过权限、原因、审计和不可变单据控制。
 - GL 库存科目是租户+组织级，不能按仓库/物料直接对账；差异只能定位到组织。
-- 库存侧取当前全部余额，GL 侧只取不晚于今天；存在未来日期库存流水/凭证时会对账不平（已在 §6.3 复现）。
+- 手工 1405 凭证如果没有对应库存流水，会形成真实的对账差异；本次只清理了 Stage 3G 测试夹具。
 - 成本调整不提供编辑/删除/草稿；更正需要反向调整。
 - 多行净额为 0 时不生成凭证，但会改变物料间成本分布；这是有意行为。
 - 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户断言覆盖，不是双租户端到端测试。
@@ -334,20 +306,19 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - [x] 零净额调整不生成凭证，但仍校验期间。
 - [x] 存货估值报表按仓库/物料/关键字正确合计。
 - [x] 发货 COGS 明细与发货行成本一致。
-- [x] 存货估值合计与 GL 库存科目余额在 0.01 容差内对账，按组织分组（当前日期口径、无未来日期数据时）。
+- [x] 存货估值合计与 GL 库存科目余额在 0.01 容差内对账，按组织分组；当前已过账总账包含未来日期凭证。
 - [x] 负库存被拒绝且无副作用；策略文档化。
 - [x] 销售退货按原成本回库；采购退货正常场景对账平衡，负价值场景拒绝。
 - [x] 权限/审计/租户与数据范围正确。
 - [x] SDK/OpenAPI/前端/模块文档完整。
-- [ ] Stage 3B–4C 单命令干净库回归通过：当前 **FAIL**（6 个 Stage4C 子测试失败、5 个未执行），原因见 §6.3；专项库 15/15 通过。
+- [x] Stage 3B–4C 单命令干净库回归通过（14 个顶层测试、Stage 4C 15/15，42.291s）。
 - [ ] 最终规格审核 / 质量审核（pending）。
 - [ ] 用户审阅通过。
 
 ## 10. 后续
 
-1. 修复干净库/CI 回归：
-   - 统一对账的库存 as-of 口径（排除未来日期流水，或按 as-of 从流水重算），并补充未来日期数据测试；或明确在存在未来数据时对账不平并调整测试基线。
-   - Stage 4B 结束时停用其审批流，或让 Stage 4C 使用独立夹具；避免辅助函数用父测试 `t` 触发父级 `FailNow`。
-2. 4C-2：月结成本冻结、COGS 重算、成本差异结转、历史期间快照和历史成本修复工具。
-3. 评估成本调整审批（4B-2）和 GL 组织/仓库维度对账。
-4. 用户审阅本报告和验收清单。
+1. 4C-2：月结成本冻结、COGS 重算、成本差异结转、历史期间快照和历史成本修复工具。
+2. 评估成本调整审批（4B-2）和 GL 组织/仓库维度对账。
+3. 对账口径固定为当前已过账总账（含未来日期凭证）；后续如引入历史 as-of 报表，单独设计库存/GL 同口径重建。
+4. 手工 1405 凭证必须配套库存流水或反向调整；测试夹具已清理，生产差异应通过成本调整修复。
+5. 用户审阅本报告和验收清单。

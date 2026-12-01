@@ -33,6 +33,11 @@ func TestStage4C(t *testing.T) {
 	)
 	demoDept := newClient(t).login("demo_dept", env("TEST_DEMO_PASSWORD", "Demo@123456"))
 
+	// Stage 4B leaves tenant-wide approval flows behind. Deactivate every active
+	// flow so Stage 4C can create and approve its own orders when it runs after
+	// Stage 4B in the full clean-database chain.
+	stage4CDeactivateApprovalFlows(t, admin)
+
 	now := time.Now().UTC()
 	today := now.Format("2006-01-02")
 
@@ -1761,6 +1766,21 @@ func stage4CExpectBalanced(t *testing.T, c *client) {
 	glBalance := number(t, reconciliation, "gl_balance")
 	if math.Abs(inventoryValue-glBalance) > 0.01 {
 		t.Fatalf("reconciliation inventory_value = %v, gl_balance = %v", inventoryValue, glBalance)
+	}
+}
+
+func stage4CDeactivateApprovalFlows(t *testing.T, c *client) {
+	t.Helper()
+	flows := listItems(c, "/system/approval-flows?active=true", http.StatusOK)
+	for _, flow := range flows {
+		id := text(flow, "id")
+		if id == "" {
+			t.Fatalf("active approval flow has empty id: %v", flow)
+		}
+		updated := c.mustPost("/system/approval-flows/"+id+"/active", map[string]any{"active": false}, http.StatusOK)
+		if active, ok := updated["active"].(bool); ok && active {
+			t.Fatalf("approval flow %s is still active after deactivation", id)
+		}
 	}
 }
 
