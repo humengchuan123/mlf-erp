@@ -61,13 +61,18 @@ assertFile('apps/web/src/router/index.ts', [
   "path: 'finance/exchange-rates'",
   'ExchangeRateListView.vue',
   'finance.exchange_rate.read',
-  "path: 'inventory/cost-adjustments'",
-  'inventory-cost-adjustments',
-  'CostAdjustmentListView.vue',
-  "path: 'inventory/cost-reports'",
-  'inventory-cost-reports',
-  'CostReportView.vue',
-  'inventory.cost.read',
+  `      {
+        path: 'inventory/cost-adjustments',
+        name: 'inventory-cost-adjustments',
+        component: () => import('@/views/inventory/CostAdjustmentListView.vue'),
+        meta: { title: '成本调整', permission: 'inventory.cost.read' }
+      }`,
+  `      {
+        path: 'inventory/cost-reports',
+        name: 'inventory-cost-reports',
+        component: () => import('@/views/inventory/CostReportView.vue'),
+        meta: { title: '成本报表', permission: 'inventory.cost.read' }
+      }`,
   "path: 'system/approval-flows'",
   'system-approval-flows',
   'ApprovalFlowListView.vue',
@@ -324,26 +329,47 @@ assertFile('apps/web/src/views/finance/PaymentListView.vue', [
 
 assertFile('apps/web/src/views/inventory/CostAdjustmentListView.vue', [
   'PageHeader',
-  'el-table',
-  'el-drawer',
-  'el-dialog',
+  '<el-table ',
+  '<el-drawer ',
+  '<el-dialog',
   'inventoryApi.costAdjustments',
   'inventoryApi.costAdjustment(',
   'createCostAdjustment',
   'inventoryApi.valuation',
   'newIdempotencyKey',
   'shouldRetainIdempotencyKey',
-  'inventory.cost.write'
+  "const canWrite = computed(() => authStore.hasPermission('inventory.cost.write'))",
+  '<el-button v-if="canWrite" type="primary" @click="openCreate">新建成本调整</el-button>',
+  ':show-close="!saving"',
+  ':close-on-press-escape="false"',
+  ':before-close="handleCreateBeforeClose"',
+  'if (saving.value) return',
+  'isFutureDate',
+  'toISOString().slice(0, 10)',
+  'ElMessageBox.confirm',
+  'const key = createIdempotencyKey.value',
+  'createIdempotencyKey.value === key',
+  '库存为 0，不能调整成本',
+  '最多添加 100 行调整明细'
 ])
 
 assertFile('apps/web/src/views/inventory/CostReportView.vue', [
   'PageHeader',
-  'el-tabs',
+  '<el-tabs',
   'inventoryApi.valuation',
   'inventoryApi.cogs',
   'inventoryApi.reconciliation',
+  'valuationRequest',
+  'cogsRequest',
+  'reconciliationRequest',
   'total_value',
-  'total_cost'
+  'total_cost',
+  'reconciliation',
+  'negative_balances',
+  '负库存记录数',
+  '即使总差额为 0，对账结果仍视为不平衡',
+  'const cogsDateRange = ref<[string, string] | null>',
+  '重试加载主数据'
 ])
 
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])

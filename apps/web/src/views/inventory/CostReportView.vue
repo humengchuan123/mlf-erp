@@ -3,14 +3,12 @@
     <PageHeader title="成本报表" description="查看存货估值、发货 COGS 明细以及存货与总账的对账结果。" />
 
     <el-card shadow="never">
-      <el-alert
-        v-if="optionsError"
-        type="warning"
-        :title="optionsError"
-        :closable="false"
-        show-icon
-        class="report-alert"
-      />
+      <el-alert v-if="optionsError" type="warning" :closable="false" show-icon class="report-alert">
+        <span>{{ optionsError }}</span>
+        <el-button link type="primary" :disabled="optionsLoading" @click="retryOptions">
+          重试加载主数据
+        </el-button>
+      </el-alert>
 
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
         <el-tab-pane label="存货估值" name="valuation">
@@ -52,18 +50,18 @@
               class="toolbar__search"
               @keyup.enter="searchValuation"
             />
-            <el-button type="primary" plain @click="searchValuation">查询</el-button>
-            <el-button @click="resetValuation">重置</el-button>
+            <el-button type="primary" plain :disabled="valuationLoading" @click="searchValuation">
+              查询
+            </el-button>
+            <el-button :disabled="valuationLoading" @click="resetValuation">重置</el-button>
           </div>
 
-          <el-alert
-            v-if="valuationError"
-            type="error"
-            :title="`存货估值加载失败：${valuationError}`"
-            :closable="false"
-            show-icon
-            class="report-alert"
-          />
+          <el-alert v-if="valuationError" type="error" :closable="false" show-icon class="report-alert">
+            <span>存货估值加载失败：{{ valuationError }}</span>
+            <el-button link type="primary" :disabled="valuationLoading" @click="loadValuation">
+              重试
+            </el-button>
+          </el-alert>
 
           <template v-else>
             <div class="summary">
@@ -158,18 +156,14 @@
               class="toolbar__search"
               @keyup.enter="searchCogs"
             />
-            <el-button type="primary" plain @click="searchCogs">查询</el-button>
-            <el-button @click="resetCogs">重置</el-button>
+            <el-button type="primary" plain :disabled="cogsLoading" @click="searchCogs">查询</el-button>
+            <el-button :disabled="cogsLoading" @click="resetCogs">重置</el-button>
           </div>
 
-          <el-alert
-            v-if="cogsError"
-            type="error"
-            :title="`发货 COGS 加载失败：${cogsError}`"
-            :closable="false"
-            show-icon
-            class="report-alert"
-          />
+          <el-alert v-if="cogsError" type="error" :closable="false" show-icon class="report-alert">
+            <span>发货 COGS 加载失败：{{ cogsError }}</span>
+            <el-button link type="primary" :disabled="cogsLoading" @click="loadCogs">重试</el-button>
+          </el-alert>
 
           <template v-else>
             <div class="summary">
@@ -221,7 +215,13 @@
 
         <el-tab-pane label="存货-GL 对账" name="reconciliation">
           <div class="toolbar">
-            <el-button type="primary" plain :loading="reconciliationLoading" @click="loadReconciliation">
+            <el-button
+              type="primary"
+              plain
+              :loading="reconciliationLoading"
+              :disabled="reconciliationLoading"
+              @click="loadReconciliation"
+            >
               刷新对账
             </el-button>
           </div>
@@ -229,11 +229,15 @@
           <el-alert
             v-if="reconciliationError"
             type="error"
-            :title="`存货-GL 对账加载失败：${reconciliationError}`"
             :closable="false"
             show-icon
             class="report-alert"
-          />
+          >
+            <span>存货-GL 对账加载失败：{{ reconciliationError }}</span>
+            <el-button link type="primary" :disabled="reconciliationLoading" @click="loadReconciliation">
+              重试
+            </el-button>
+          </el-alert>
 
           <div v-loading="reconciliationLoading" class="reconciliation-body">
             <template v-if="reconciliation">
@@ -256,7 +260,7 @@
                     {{ reconciliation.balanced ? '平衡' : '不平衡' }}
                   </el-tag>
                 </el-descriptions-item>
-                <el-descriptions-item label="负库存余额">
+                <el-descriptions-item label="负库存记录数">
                   <el-tag :type="reconciliation.negative_balances > 0 ? 'danger' : 'success'" size="small">
                     {{ reconciliation.negative_balances }} 条
                   </el-tag>
@@ -265,6 +269,9 @@
                   {{ scopeLabel(reconciliation.scope) }}
                 </el-descriptions-item>
               </el-descriptions>
+              <div class="reconciliation-note">
+                存在负库存记录时，即使总差额为 0，对账结果仍视为不平衡。
+              </div>
 
               <el-table :data="reconciliation.items ?? []" border stripe>
                 <el-table-column prop="org_name" label="组织" min-width="220" />
@@ -292,7 +299,7 @@
               />
             </template>
             <el-empty
-              v-else-if="!reconciliationLoading"
+              v-else-if="!reconciliationLoading && !reconciliationError"
               description="暂无对账数据"
               :image-size="80"
             />
@@ -307,6 +314,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { PageHeader } from '@mlf-erp/ui'
 import {
+  ApiError,
   inventoryApi,
   masterDataApi,
   type InventoryCOGS,
@@ -349,13 +357,14 @@ const valuationPage = ref(1)
 const valuationPageSize = ref(20)
 const valuationTotal = ref(0)
 const valuationTotalValue = ref('0')
+let valuationRequest = 0
 
 const cogsFilters = reactive<CogsFilters>({
   warehouse_id: '',
   material_id: '',
   keyword: ''
 })
-const cogsDateRange = ref<[string, string]>(currentMonthRange())
+const cogsDateRange = ref<[string, string] | null>(currentMonthRange())
 const cogsRows = ref<InventoryCOGS[]>([])
 const cogsLoading = ref(false)
 const cogsLoaded = ref(false)
@@ -364,11 +373,13 @@ const cogsPage = ref(1)
 const cogsPageSize = ref(20)
 const cogsTotal = ref(0)
 const cogsTotalCost = ref('0')
+let cogsRequest = 0
 
 const reconciliation = ref<InventoryReconciliation | null>(null)
 const reconciliationLoading = ref(false)
 const reconciliationLoaded = ref(false)
 const reconciliationError = ref('')
+let reconciliationRequest = 0
 
 function currentMonthRange(): [string, string] {
   const now = new Date()
@@ -408,10 +419,18 @@ function scopeLabel(scope: string) {
   return labels[scope] ?? (scope || '-')
 }
 
+function optionsFailureMessage(reason: unknown) {
+  if (reason instanceof ApiError && reason.status === 403) {
+    return '无法加载仓库/物料选项：缺少主数据读取权限（masterdata.warehouse.read / masterdata.material.read）。'
+  }
+  return reason instanceof Error ? reason.message : '加载仓库或物料选项失败'
+}
+
 async function loadOptions() {
   if (optionsRequested) return
   optionsRequested = true
   optionsLoading.value = true
+  optionsError.value = ''
   try {
     const [warehouseResult, materialResult] = await Promise.allSettled([
       masterDataApi.warehouses.list({ page_size: 200 }),
@@ -430,14 +449,25 @@ async function loadOptions() {
           : materialResult.status === 'rejected'
             ? materialResult.reason
             : null
-      optionsError.value = reason instanceof Error ? reason.message : '加载仓库或物料选项失败'
+      optionsRequested = false
+      optionsError.value = optionsFailureMessage(reason)
     }
+  } catch (error) {
+    optionsRequested = false
+    optionsError.value = optionsFailureMessage(error)
   } finally {
     optionsLoading.value = false
   }
 }
 
+function retryOptions() {
+  optionsRequested = false
+  optionsError.value = ''
+  loadOptions()
+}
+
 async function loadValuation() {
+  const request = ++valuationRequest
   valuationLoading.value = true
   valuationError.value = ''
   try {
@@ -448,14 +478,18 @@ async function loadValuation() {
       page: valuationPage.value,
       page_size: valuationPageSize.value
     })
+    if (request !== valuationRequest) return
     valuationRows.value = result.items
     valuationTotal.value = result.total
     valuationTotalValue.value = result.total_value
     valuationLoaded.value = true
   } catch (error) {
+    if (request !== valuationRequest) return
     valuationError.value = error instanceof Error ? error.message : '加载存货估值失败'
   } finally {
-    valuationLoading.value = false
+    if (request === valuationRequest) {
+      valuationLoading.value = false
+    }
   }
 }
 
@@ -478,6 +512,7 @@ function handleValuationSizeChange() {
 }
 
 async function loadCogs() {
+  const request = ++cogsRequest
   cogsLoading.value = true
   cogsError.value = ''
   try {
@@ -490,14 +525,18 @@ async function loadCogs() {
       page: cogsPage.value,
       page_size: cogsPageSize.value
     })
+    if (request !== cogsRequest) return
     cogsRows.value = result.items
     cogsTotal.value = result.total
     cogsTotalCost.value = result.total_cost
     cogsLoaded.value = true
   } catch (error) {
+    if (request !== cogsRequest) return
     cogsError.value = error instanceof Error ? error.message : '加载发货 COGS 失败'
   } finally {
-    cogsLoading.value = false
+    if (request === cogsRequest) {
+      cogsLoading.value = false
+    }
   }
 }
 
@@ -521,15 +560,22 @@ function handleCogsSizeChange() {
 }
 
 async function loadReconciliation() {
+  const request = ++reconciliationRequest
   reconciliationLoading.value = true
   reconciliationError.value = ''
   try {
-    reconciliation.value = await inventoryApi.reconciliation()
+    const result = await inventoryApi.reconciliation()
+    if (request !== reconciliationRequest) return
+    reconciliation.value = result
     reconciliationLoaded.value = true
   } catch (error) {
+    if (request !== reconciliationRequest) return
+    reconciliation.value = null
     reconciliationError.value = error instanceof Error ? error.message : '加载存货-GL 对账失败'
   } finally {
-    reconciliationLoading.value = false
+    if (request === reconciliationRequest) {
+      reconciliationLoading.value = false
+    }
   }
 }
 
@@ -598,6 +644,12 @@ onMounted(() => {
 }
 
 .reconciliation-summary {
+  margin-bottom: 8px;
+}
+
+.reconciliation-note {
   margin-bottom: 16px;
+  color: #b45309;
+  font-size: 13px;
 }
 </style>
