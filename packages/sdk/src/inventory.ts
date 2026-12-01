@@ -67,10 +67,17 @@ export interface CostAdjustment {
   lines?: CostAdjustmentLine[]
 }
 
+export interface CreateCostAdjustmentLineInput {
+  warehouse_id: string
+  material_id: string
+  new_avg_cost: string
+  remark?: string
+}
+
 export interface CreateCostAdjustmentInput {
   adjustment_date: string
   reason: string
-  lines: Array<{ warehouse_id: string; material_id: string; new_avg_cost: string; remark?: string }>
+  lines: CreateCostAdjustmentLineInput[]
 }
 
 export interface InventoryValuation {

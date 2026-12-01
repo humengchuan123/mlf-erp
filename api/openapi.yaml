@@ -3,7 +3,7 @@ info:
   title: MLF ERP API
   version: 1.4.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4C-1 API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -807,7 +807,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'OVER_RETURN when return quantity exceeds remaining receipt quantity; INSUFFICIENT_STOCK when inventory is insufficient; COST_VALUATION_NEGATIVE when returning at original cost would make inventory valuation negative (cost adjustment required before this return); INVALID_STATUS when the status does not allow the return; PERIOD_CLOSED when the accounting period is closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
+          description: 'OVER_RETURN when return quantity exceeds remaining receipt quantity; INSUFFICIENT_STOCK when inventory is insufficient; COST_VALUATION_NEGATIVE when returning at original cost would make inventory valuation negative (cost adjustment required before this return); INVALID_STATUS when the status does not allow the return; PERIOD_CLOSED when the accounting period is closed; CONFLICT for concurrent data changes; GL_CONFLICT when general ledger posting conflicts; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
@@ -1107,7 +1107,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'OVER_SHIPMENT when shipped quantity exceeds remaining quantity; INSUFFICIENT_STOCK when inventory is insufficient; INVALID_STATUS when the status does not allow shipment; PERIOD_CLOSED when the accounting period is closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
+          description: 'OVER_SHIPMENT when shipped quantity exceeds remaining quantity; INSUFFICIENT_STOCK when inventory is insufficient; INVALID_STATUS when the status does not allow shipment; PERIOD_CLOSED when the accounting period is closed; CONFLICT for concurrent data changes; GL_CONFLICT when general ledger posting conflicts; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
@@ -1394,7 +1394,7 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
           description: >-
-            PERIOD_CLOSED when the GL period is closed or missing; GL_CONFLICT on voucher posting
+            PERIOD_CLOSED when the GL period is closed; GL_CONFLICT on voucher posting
             conflict; CONFLICT on inventory balance conflict; also IDEMPOTENCY_CONFLICT,
             IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.
           content:
@@ -1414,6 +1414,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CostAdjustmentResponse'
+        '400':
+          description: BAD_REQUEST when the id path parameter is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '403':
           description: Missing inventory.cost.read permission
           content:
@@ -1455,6 +1461,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InventoryValuationListResponse'
+        '400':
+          description: BAD_REQUEST for a malformed warehouse_id or material_id query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '403':
           description: Missing inventory.cost.read permission
           content:
@@ -1502,6 +1514,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InventoryCOGSListResponse'
+        '400':
+          description: BAD_REQUEST for a malformed date_from, date_to, warehouse_id or material_id query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '403':
           description: Missing inventory.cost.read permission
           content:
@@ -1522,6 +1540,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InventoryReconciliationResponse'
+        '400':
+          description: BAD_REQUEST for malformed query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '403':
           description: Missing inventory.cost.read permission
           content:
@@ -4009,6 +4033,9 @@ components:
           description: Balance tolerance, currently 0.01.
         balanced:
           type: boolean
+          description: >-
+            True only when every organization item is balanced, the total difference is within
+            tolerance (0.01), and negative_balances is 0.
         negative_balances:
           type: integer
           description: Number of inventory balances with negative quantity, reserved, available or average cost.
