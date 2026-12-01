@@ -16,6 +16,7 @@ var DefaultProtectedPaths = map[string]struct{}{
 	"/api/v1/finance/payments":                     {},
 	"/api/v1/finance/payments/:id/allocate":        {},
 	"/api/v1/finance/payments/:id/unallocate":      {},
+	"/api/v1/inventory/cost-adjustments":           {},
 	"/api/v1/sales/orders/:id/ship":                {},
 	"/api/v1/purchase/orders/:id/receive":          {},
 	"/api/v1/sales/shipments/:id/returns":          {},
