@@ -34,6 +34,94 @@ export interface InventoryTransaction {
   created_by: string
 }
 
+export interface CostAdjustmentLine {
+  id: string
+  line_no: number
+  warehouse_id: string
+  warehouse_name: string
+  material_id: string
+  material_code: string
+  material_name: string
+  on_hand: string
+  old_avg_cost: string
+  new_avg_cost: string
+  old_value: string
+  new_value: string
+  amount: string
+  remark: string
+  created_at: string
+}
+
+export interface CostAdjustment {
+  id: string
+  tenant_id: string
+  org_id: string
+  code: string
+  adjustment_date: string
+  reason: string
+  total_amount: string
+  voucher_code: string
+  created_by: string
+  created_at: string
+  line_count: number
+  lines?: CostAdjustmentLine[]
+}
+
+export interface CreateCostAdjustmentInput {
+  adjustment_date: string
+  reason: string
+  lines: Array<{ warehouse_id: string; material_id: string; new_avg_cost: string; remark?: string }>
+}
+
+export interface InventoryValuation {
+  warehouse_id: string
+  warehouse_name: string
+  material_id: string
+  material_code: string
+  material_name: string
+  on_hand: string
+  avg_cost: string
+  value: string
+  updated_at: string
+}
+
+export interface InventoryCOGS {
+  shipment_id: string
+  shipment_code: string
+  shipment_date: string
+  warehouse_id: string
+  warehouse_name: string
+  material_id: string
+  material_code: string
+  material_name: string
+  quantity: string
+  unit_cost: string
+  cost_amount: string
+  order_id: string
+  order_code: string
+}
+
+export interface OrganizationReconciliation {
+  org_id: string
+  org_name: string
+  inventory_value: string
+  gl_balance: string
+  difference: string
+  balanced: boolean
+}
+
+export interface InventoryReconciliation {
+  as_of: string
+  inventory_value: string
+  gl_balance: string
+  difference: string
+  tolerance: string
+  balanced: boolean
+  negative_balances: number
+  scope: string
+  items: OrganizationReconciliation[]
+}
+
 function queryString(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -51,5 +139,23 @@ export const inventoryApi = {
   },
   transactions(params: { warehouse_id?: string; material_id?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryTransaction>> {
     return api.get<Paged<InventoryTransaction>>(`/inventory/transactions${queryString(params)}`)
+  },
+  costAdjustments(params: { date_from?: string; date_to?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<CostAdjustment>> {
+    return api.get<Paged<CostAdjustment>>(`/inventory/cost-adjustments${queryString(params)}`)
+  },
+  costAdjustment(id: string): Promise<CostAdjustment> {
+    return api.get<CostAdjustment>(`/inventory/cost-adjustments/${id}`)
+  },
+  createCostAdjustment(input: CreateCostAdjustmentInput, idempotencyKey?: string): Promise<CostAdjustment> {
+    return api.post<CostAdjustment>('/inventory/cost-adjustments', input, { idempotencyKey })
+  },
+  valuation(params: { warehouse_id?: string; material_id?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryValuation> & { total_value: string }> {
+    return api.get<Paged<InventoryValuation> & { total_value: string }>(`/inventory/valuation${queryString(params)}`)
+  },
+  cogs(params: { date_from?: string; date_to?: string; warehouse_id?: string; material_id?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryCOGS> & { total_cost: string }> {
+    return api.get<Paged<InventoryCOGS> & { total_cost: string }>(`/inventory/cogs${queryString(params)}`)
+  },
+  reconciliation(): Promise<InventoryReconciliation> {
+    return api.get<InventoryReconciliation>('/inventory/reconciliation')
   }
 }

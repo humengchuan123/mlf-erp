@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.3.0
+  version: 1.4.0
   description: |
     MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
@@ -11,6 +11,8 @@ info:
     Stage 3K adds payment allocation reversals and FX settlement reversal postings.
     Stage 4B adds configurable sales/purchase order approval flows, pending approval inbox,
     approval history, and order approve/reject actions with approval comments and rejection reasons.
+    Stage 4C-1 adds inventory cost adjustments, inventory valuation, COGS detail, and
+    inventory-to-GL reconciliation report endpoints under /inventory.
 servers:
   - url: /api/v1
 security:
@@ -1314,6 +1316,218 @@ paths:
                               $ref: '#/components/schemas/InventoryTransaction'
                           total:
                             type: integer
+  /inventory/cost-adjustments:
+    get:
+      summary: List inventory cost adjustments
+      description: Requires inventory.cost.read.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: date_from
+          required: false
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: date_to
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAdjustmentListResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Create and post an inventory cost adjustment
+      description: >-
+        Requires inventory.cost.write. Creates an immutable cost adjustment, updates inventory
+        average costs, writes inventory transactions, and posts a balanced GL voucher. Total
+        amount of zero (reclassification only) does not create a voucher.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCostAdjustmentInput'
+      responses:
+        '201':
+          description: Cost adjustment posted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAdjustmentResponse'
+        '400':
+          description: >-
+            BAD_REQUEST for malformed dates or amounts; REASON_REQUIRED when the reason is empty;
+            ADJUSTMENT_INVALID for empty or duplicate lines, negative new_avg_cost, no change, or
+            zero on-hand; also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency
+            key validation failures.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.cost.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Warehouse or material not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: >-
+            PERIOD_CLOSED when the GL period is closed or missing; GL_CONFLICT on voucher posting
+            conflict; CONFLICT on inventory balance conflict; also IDEMPOTENCY_CONFLICT,
+            IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/cost-adjustments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get an inventory cost adjustment with lines
+      description: Requires inventory.cost.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAdjustmentResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Cost adjustment not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/valuation:
+    get:
+      summary: List inventory valuation
+      description: >-
+        Requires inventory.cost.read. Returns paginated valuation rows (value = round(on_hand *
+        avg_cost, 4)) plus total_value for all rows matching the filters.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: warehouse_id
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryValuationListResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/cogs:
+    get:
+      summary: List shipment COGS detail
+      description: >-
+        Requires inventory.cost.read. Returns paginated shipment-line cost rows plus total_cost
+        for all rows matching the filters.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: date_from
+          required: false
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: date_to
+          required: false
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: warehouse_id
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryCOGSListResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/reconciliation:
+    get:
+      summary: Reconcile inventory valuation against the GL inventory account
+      description: >-
+        Requires inventory.cost.read. Compares current inventory value with the inventory account
+        GL balance (posted and reversed vouchers up to today), grouped by organization within the
+        caller's data scope. balanced is true when abs(difference) <= tolerance (0.01).
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReconciliationResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
   /finance/exchange-rates:
     get:
       summary: List exchange rates
@@ -3583,6 +3797,290 @@ components:
           format: date-time
         created_by:
           type: string
+    CostAdjustmentLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        line_no:
+          type: integer
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        on_hand:
+          type: string
+          description: Quantity snapshot at adjustment time, 6 decimal places.
+        old_avg_cost:
+          type: string
+          description: Average cost before adjustment, 6 decimal places.
+        new_avg_cost:
+          type: string
+          description: Average cost after adjustment, 6 decimal places.
+        old_value:
+          type: string
+          description: Inventory value before adjustment, 4 decimal places.
+        new_value:
+          type: string
+          description: Inventory value after adjustment, 4 decimal places.
+        amount:
+          type: string
+          description: new_value - old_value, 4 decimal places.
+        remark:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    CostAdjustment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        adjustment_date:
+          type: string
+          format: date
+        reason:
+          type: string
+        total_amount:
+          type: string
+          description: Sum of line amounts, 4 decimal places; may be zero.
+        voucher_code:
+          type: string
+          description: Empty when total_amount is zero.
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        line_count:
+          type: integer
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/CostAdjustmentLine'
+    CreateCostAdjustmentLineInput:
+      type: object
+      required: [warehouse_id, material_id, new_avg_cost]
+      properties:
+        warehouse_id:
+          type: string
+          format: uuid
+        material_id:
+          type: string
+          format: uuid
+        new_avg_cost:
+          type: string
+          description: New average cost, at most 6 decimal places; must be >= 0.
+        remark:
+          type: string
+    CreateCostAdjustmentInput:
+      type: object
+      required: [adjustment_date, reason, lines]
+      properties:
+        adjustment_date:
+          type: string
+          format: date
+        reason:
+          type: string
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CreateCostAdjustmentLineInput'
+    InventoryValuation:
+      type: object
+      properties:
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        on_hand:
+          type: string
+          description: 6 decimal places.
+        avg_cost:
+          type: string
+          description: 6 decimal places.
+        value:
+          type: string
+          description: round(on_hand * avg_cost, 4).
+        updated_at:
+          type: string
+          format: date-time
+    InventoryCOGS:
+      type: object
+      properties:
+        shipment_id:
+          type: string
+          format: uuid
+        shipment_code:
+          type: string
+        shipment_date:
+          type: string
+          format: date
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        quantity:
+          type: string
+          description: 6 decimal places.
+        unit_cost:
+          type: string
+          description: 6 decimal places.
+        cost_amount:
+          type: string
+          description: 4 decimal places.
+        order_id:
+          type: string
+          format: uuid
+        order_code:
+          type: string
+    OrganizationReconciliation:
+      type: object
+      properties:
+        org_id:
+          type: string
+          format: uuid
+        org_name:
+          type: string
+        inventory_value:
+          type: string
+          description: 4 decimal places.
+        gl_balance:
+          type: string
+          description: 4 decimal places.
+        difference:
+          type: string
+          description: inventory_value - gl_balance, 4 decimal places.
+        balanced:
+          type: boolean
+    InventoryReconciliation:
+      type: object
+      properties:
+        as_of:
+          type: string
+          format: date
+        inventory_value:
+          type: string
+          description: Total current inventory value, 4 decimal places.
+        gl_balance:
+          type: string
+          description: Total GL inventory account balance, 4 decimal places.
+        difference:
+          type: string
+          description: inventory_value - gl_balance, 4 decimal places.
+        tolerance:
+          type: string
+          description: Balance tolerance, currently 0.01.
+        balanced:
+          type: boolean
+        negative_balances:
+          type: integer
+          description: Number of inventory balances with negative quantity, reserved, available or average cost.
+        scope:
+          type: string
+          description: Data scope applied to both inventory and GL (all, company, dept or self).
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationReconciliation'
+    CostAdjustmentResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CostAdjustment'
+    CostAdjustmentListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/CostAdjustment'
+                total:
+                  type: integer
+    InventoryValuationListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryValuation'
+                total:
+                  type: integer
+                total_value:
+                  type: string
+                  description: Total value for all rows matching the filters, 4 decimal places.
+    InventoryCOGSListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryCOGS'
+                total:
+                  type: integer
+                total_cost:
+                  type: string
+                  description: Total cost for all rows matching the filters, 4 decimal places.
+    InventoryReconciliationResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InventoryReconciliation'
     ExchangeRate:
       type: object
       properties:

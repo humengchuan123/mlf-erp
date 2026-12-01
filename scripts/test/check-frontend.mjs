@@ -486,6 +486,27 @@ assertFile('packages/sdk/src/purchase.ts', [
   'idempotencyKey'
 ])
 
+assertFile('packages/sdk/src/inventory.ts', [
+  'CostAdjustment',
+  'CostAdjustmentLine',
+  'CreateCostAdjustmentInput',
+  'InventoryValuation',
+  'InventoryCOGS',
+  'InventoryReconciliation',
+  'OrganizationReconciliation',
+  'costAdjustments',
+  'costAdjustment(',
+  'createCostAdjustment',
+  'valuation(',
+  'cogs(',
+  'reconciliation(',
+  '/inventory/cost-adjustments',
+  '/inventory/valuation',
+  '/inventory/cogs',
+  '/inventory/reconciliation',
+  'idempotencyKey'
+])
+
 assertFile('api/openapi.yaml', [
   '/system/approval-flows:',
   '/system/approval-flows/{id}/active:',
@@ -530,9 +551,26 @@ assertFile('api/openapi.yaml', [
   'payment_allocation_reversals',
   'fx_reversal_voucher_codes',
   'IdempotencyKey',
+  'Idempotency-Key',
   'IDEMPOTENCY_CONFLICT',
   'IDEMPOTENCY_IN_PROGRESS',
-  'enum: [approve, reject, cancel, skip]'
+  'enum: [approve, reject, cancel, skip]',
+  '/inventory/cost-adjustments:',
+  '/inventory/cost-adjustments/{id}:',
+  '/inventory/valuation:',
+  '/inventory/cogs:',
+  '/inventory/reconciliation:',
+  'CostAdjustment:',
+  'CostAdjustmentLine:',
+  'CreateCostAdjustmentInput:',
+  'InventoryValuation:',
+  'InventoryCOGS:',
+  'OrganizationReconciliation:',
+  'InventoryReconciliation:',
+  'REASON_REQUIRED',
+  'ADJUSTMENT_INVALID',
+  'PERIOD_CLOSED',
+  'GL_CONFLICT'
 ])
 
 assertFile('packages/sdk/src/gl.ts', [
