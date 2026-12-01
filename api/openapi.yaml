@@ -807,7 +807,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: Over return, insufficient stock, invalid status or closed accounting period; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse
+          description: 'OVER_RETURN when return quantity exceeds remaining receipt quantity; INSUFFICIENT_STOCK when inventory is insufficient; COST_VALUATION_NEGATIVE when returning at original cost would make inventory valuation negative (cost adjustment required before this return); INVALID_STATUS when the status does not allow the return; PERIOD_CLOSED when the accounting period is closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
@@ -1107,7 +1107,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: Over shipment or insufficient stock; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse
+          description: 'OVER_SHIPMENT when shipped quantity exceeds remaining quantity; INSUFFICIENT_STOCK when inventory is insufficient; INVALID_STATUS when the status does not allow shipment; PERIOD_CLOSED when the accounting period is closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
