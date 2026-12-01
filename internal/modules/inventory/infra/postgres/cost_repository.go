@@ -62,12 +62,14 @@ func (r *CostRepository) CreateCostAdjustment(
 	orgSet := false
 	for _, line := range lines {
 		var orgID, warehouseName, materialCode, materialName string
+		lookupArgs := []any{tenantID, line.WarehouseID, line.MaterialID}
+		lookupWhere := "w.tenant_id = $1 AND w.id = $2"
+		lookupWhere, lookupArgs = appendOrgScope(lookupWhere, lookupArgs, "w", filter)
 		err := tx.QueryRow(ctx, `
 			SELECT w.org_id::text, w.name, m.code, m.name
 			FROM erp.warehouses w
 			JOIN erp.materials m ON m.tenant_id = w.tenant_id AND m.id = $3
-			WHERE w.tenant_id = $1 AND w.id = $2`,
-			tenantID, line.WarehouseID, line.MaterialID,
+			WHERE `+lookupWhere, lookupArgs...,
 		).Scan(&orgID, &warehouseName, &materialCode, &materialName)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrNotFound
@@ -262,12 +264,12 @@ func (r *CostRepository) loadCostAdjustmentLines(
 ) ([]*domain.CostAdjustmentLine, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT l.id::text, l.tenant_id::text, l.adjustment_id::text, l.line_no,
-		       l.warehouse_id::text, w.name, l.material_id::text, m.code, m.name,
+		       l.warehouse_id::text, COALESCE(w.name, ''), l.material_id::text, COALESCE(m.code, ''), COALESCE(m.name, ''),
 		       l.on_hand::text, l.old_avg_cost::text, l.new_avg_cost::text,
 		       l.old_value::text, l.new_value::text, l.amount::text, l.remark, l.created_at
 		FROM erp.inventory_cost_adjustment_lines l
-		JOIN erp.warehouses w ON w.tenant_id = l.tenant_id AND w.id = l.warehouse_id
-		JOIN erp.materials m ON m.tenant_id = l.tenant_id AND m.id = l.material_id
+		LEFT JOIN erp.warehouses w ON w.tenant_id = l.tenant_id AND w.id = l.warehouse_id
+		LEFT JOIN erp.materials m ON m.tenant_id = l.tenant_id AND m.id = l.material_id
 		WHERE l.tenant_id = $1 AND l.adjustment_id = $2
 		ORDER BY l.line_no`, tenantID, adjustmentID)
 	if err != nil {
@@ -313,11 +315,11 @@ func (r *CostRepository) ListCostAdjustments(
 	where := "a.tenant_id = $1"
 	if !dateFrom.IsZero() {
 		args = append(args, dateFrom)
-		where += fmt.Sprintf(" AND a.adjustment_date >= $%d", len(args))
+		where += fmt.Sprintf(" AND a.adjustment_date >= $%d::date", len(args))
 	}
 	if !dateTo.IsZero() {
 		args = append(args, dateTo)
-		where += fmt.Sprintf(" AND a.adjustment_date <= $%d", len(args))
+		where += fmt.Sprintf(" AND a.adjustment_date <= $%d::date", len(args))
 	}
 	if keyword != "" {
 		args = append(args, "%"+keyword+"%")
@@ -371,8 +373,8 @@ func (r *CostRepository) ListCostAdjustments(
 
 const valuationFromSQL = `
 	FROM erp.inventory_balances b
-	JOIN erp.warehouses w ON w.tenant_id = b.tenant_id AND w.id = b.warehouse_id
-	JOIN erp.materials m ON m.tenant_id = b.tenant_id AND m.id = b.material_id`
+	LEFT JOIN erp.warehouses w ON w.tenant_id = b.tenant_id AND w.id = b.warehouse_id
+	LEFT JOIN erp.materials m ON m.tenant_id = b.tenant_id AND m.id = b.material_id`
 
 func (r *CostRepository) ListValuation(
 	ctx context.Context,
@@ -399,8 +401,8 @@ func (r *CostRepository) ListValuation(
 	totalValue := decimal.RequireFromString(totalValueRaw)
 
 	query := `
-		SELECT b.tenant_id::text, b.org_id::text, b.warehouse_id::text, w.name,
-		       b.material_id::text, m.code, m.name, b.on_hand::text, b.avg_cost::text,
+		SELECT b.tenant_id::text, b.org_id::text, b.warehouse_id::text, COALESCE(w.name, ''),
+		       b.material_id::text, COALESCE(m.code, ''), COALESCE(m.name, ''), b.on_hand::text, b.avg_cost::text,
 		       round(b.on_hand * b.avg_cost, 4)::text, b.updated_at` + valuationFromSQL + `
 		WHERE ` + where +
 		fmt.Sprintf(` ORDER BY w.code, m.code LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
@@ -439,8 +441,8 @@ const cogsFromSQL = `
 	JOIN erp.sales_shipments s ON s.tenant_id = l.tenant_id AND s.id = l.shipment_id
 	JOIN erp.sales_orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id
 	JOIN erp.sales_order_lines ol ON ol.tenant_id = l.tenant_id AND ol.id = l.order_line_id
-	JOIN erp.warehouses w ON w.tenant_id = s.tenant_id AND w.id = s.warehouse_id
-	JOIN erp.materials m ON m.tenant_id = l.tenant_id AND m.id = l.material_id`
+	LEFT JOIN erp.warehouses w ON w.tenant_id = s.tenant_id AND w.id = s.warehouse_id
+	LEFT JOIN erp.materials m ON m.tenant_id = l.tenant_id AND m.id = l.material_id`
 
 func (r *CostRepository) ListCOGS(
 	ctx context.Context,
@@ -454,11 +456,11 @@ func (r *CostRepository) ListCOGS(
 	where := "s.tenant_id = $1"
 	if !dateFrom.IsZero() {
 		args = append(args, dateFrom)
-		where += fmt.Sprintf(" AND s.shipment_date >= $%d", len(args))
+		where += fmt.Sprintf(" AND s.shipment_date >= $%d::date", len(args))
 	}
 	if !dateTo.IsZero() {
 		args = append(args, dateTo)
-		where += fmt.Sprintf(" AND s.shipment_date <= $%d", len(args))
+		where += fmt.Sprintf(" AND s.shipment_date <= $%d::date", len(args))
 	}
 	if warehouseID != "" {
 		args = append(args, warehouseID)
@@ -493,8 +495,8 @@ func (r *CostRepository) ListCOGS(
 
 	query := `
 		SELECT s.id::text, s.code, s.shipment_date,
-		       s.warehouse_id::text, w.name,
-		       l.material_id::text, m.code, m.name,
+		       s.warehouse_id::text, COALESCE(w.name, ''),
+		       l.material_id::text, COALESCE(m.code, ''), COALESCE(m.name, ''),
 		       l.quantity::text, l.unit_cost::text, l.cost_amount::text,
 		       o.id::text, o.code` + cogsFromSQL + `
 		WHERE ` + where +
@@ -537,13 +539,22 @@ func (r *CostRepository) Reconciliation(
 	tenantID string,
 	asOf time.Time,
 ) (*domain.Reconciliation, error) {
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin reconciliation: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
 	inventoryValues := make(map[string]decimal.Decimal)
 	orgNames := make(map[string]string)
 
 	inventoryArgs := []any{tenantID}
 	inventoryWhere := "b.tenant_id = $1"
 	inventoryWhere, inventoryArgs = appendOrgScope(inventoryWhere, inventoryArgs, "b", filter)
-	inventoryRows, err := r.db.Query(ctx, `
+	inventoryRows, err := tx.Query(ctx, `
 		SELECT b.org_id::text, o.name,
 		       COALESCE(SUM(round(b.on_hand * b.avg_cost, 4)), 0)::text
 		FROM erp.inventory_balances b
@@ -564,14 +575,16 @@ func (r *CostRepository) Reconciliation(
 		orgNames[orgID] = name
 	}
 	if err := inventoryRows.Err(); err != nil {
+		inventoryRows.Close()
 		return nil, fmt.Errorf("iterate inventory reconciliation: %w", err)
 	}
+	inventoryRows.Close()
 
 	glValues := make(map[string]decimal.Decimal)
 	glArgs := []any{tenantID, asOf}
 	glWhere := "v.tenant_id = $1 AND v.status IN ('posted', 'reversed') AND v.voucher_date <= $2::date"
 	glWhere, glArgs = appendOrgScope(glWhere, glArgs, "v", filter)
-	glRows, err := r.db.Query(ctx, `
+	glRows, err := tx.Query(ctx, `
 		SELECT v.org_id::text, COALESCE(o.name, ''),
 		       COALESCE(SUM(l.debit - l.credit), 0)::text
 		FROM erp.gl_vouchers v
@@ -597,14 +610,16 @@ func (r *CostRepository) Reconciliation(
 		}
 	}
 	if err := glRows.Err(); err != nil {
+		glRows.Close()
 		return nil, fmt.Errorf("iterate GL reconciliation: %w", err)
 	}
+	glRows.Close()
 
 	negativeArgs := []any{tenantID}
 	negativeWhere := "b.tenant_id = $1 AND (b.on_hand < 0 OR b.reserved < 0 OR b.available < 0 OR b.avg_cost < 0)"
 	negativeWhere, negativeArgs = appendOrgScope(negativeWhere, negativeArgs, "b", filter)
 	var negativeBalances int
-	if err := r.db.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT count(*) FROM erp.inventory_balances b
 		WHERE `+negativeWhere, negativeArgs...).Scan(&negativeBalances); err != nil {
 		return nil, fmt.Errorf("count negative inventory balances: %w", err)
@@ -616,6 +631,10 @@ func (r *CostRepository) Reconciliation(
 	}
 	result := buildReconciliation(asOf, inventoryValues, glValues, orgNames, negativeBalances)
 	result.Scope = dataScope
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit reconciliation: %w", err)
+	}
 	return result, nil
 }
 
@@ -648,17 +667,22 @@ func buildReconciliation(
 	items := make([]*domain.OrganizationReconciliation, 0, len(ids))
 	totalInventory := decimal.Zero
 	totalGL := decimal.Zero
+	allOrgsBalanced := true
 	for _, orgID := range ids {
 		inventoryValue := inventory[orgID]
 		glBalance := gl[orgID]
 		difference := inventoryValue.Sub(glBalance).Round(4)
+		orgBalanced := difference.Abs().LessThanOrEqual(reconciliationTolerance)
+		if !orgBalanced {
+			allOrgsBalanced = false
+		}
 		items = append(items, &domain.OrganizationReconciliation{
 			OrgID:          orgID,
 			OrgName:        orgNames[orgID],
 			InventoryValue: inventoryValue,
 			GLBalance:      glBalance,
 			Difference:     difference,
-			Balanced:       difference.Abs().LessThanOrEqual(reconciliationTolerance),
+			Balanced:       orgBalanced,
 		})
 		totalInventory = totalInventory.Add(inventoryValue)
 		totalGL = totalGL.Add(glBalance)
@@ -673,7 +697,7 @@ func buildReconciliation(
 		GLBalance:        totalGL,
 		Difference:       difference,
 		Tolerance:        reconciliationTolerance,
-		Balanced:         difference.Abs().LessThanOrEqual(reconciliationTolerance) && negativeBalances == 0,
+		Balanced:         allOrgsBalanced && difference.Abs().LessThanOrEqual(reconciliationTolerance) && negativeBalances == 0,
 		NegativeBalances: negativeBalances,
 		Items:            items,
 	}
@@ -720,7 +744,14 @@ func mapCostDBError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
-		case "23505", "23503", "23514", "22P02", "22003", "23502":
+		case "23505":
+			switch pgErr.ConstraintName {
+			case "inventory_cost_adjustments_code_key", "inventory_cost_adjustments_tenant_id_key":
+				return domain.ErrConflict
+			default:
+				return domain.ErrAdjustmentInvalid
+			}
+		case "23503", "23514", "22P02", "22003", "23502":
 			return domain.ErrAdjustmentInvalid
 		}
 	}

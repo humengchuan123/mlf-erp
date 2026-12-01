@@ -12,6 +12,7 @@ import (
 var (
 	ErrNotFound          = errors.New("not found")
 	ErrInvalidInput      = errors.New("invalid input")
+	ErrConflict          = errors.New("conflict")
 	ErrReasonRequired    = errors.New("adjustment reason is required")
 	ErrAdjustmentInvalid = errors.New("invalid cost adjustment")
 	ErrDuplicateLine     = errors.New("duplicate cost adjustment line")

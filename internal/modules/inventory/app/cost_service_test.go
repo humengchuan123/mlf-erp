@@ -527,6 +527,86 @@ func TestCostServiceCreate(t *testing.T) {
 	}
 }
 
+func TestCostServiceCreateEnforcesAdjustmentDateNotFuture(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	tomorrow := today.AddDate(0, 0, 1)
+	past := today.AddDate(0, 0, -1)
+
+	newService := func(repo *fakeCostRepository, codes *fakeCodeSequence) *CostService {
+		service := NewCostService(repo, codes)
+		service.now = func() time.Time { return fixedNow }
+		return service
+	}
+
+	t.Run("future date rejected", func(t *testing.T) {
+		repo := &fakeCostRepository{}
+		codes := &fakeCodeSequence{codes: map[string]string{
+			"cost_adjustment": "CA-1",
+			"gl_voucher":      "GL-1",
+		}}
+		service := newService(repo, codes)
+
+		adjustment, err := service.Create(costTestContext(), domain.CostAdjustmentInput{
+			AdjustmentDate: tomorrow.Add(15 * time.Hour),
+			Reason:         "fix cost",
+			Lines:          []domain.CostAdjustmentLineInput{validCostLine()},
+		})
+		if !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("Create() error = %v, want ErrInvalidInput", err)
+		}
+		if adjustment != nil {
+			t.Fatalf("Create() adjustment = %+v, want nil", adjustment)
+		}
+		if repo.createCalls != 0 {
+			t.Fatalf("CreateCostAdjustment() calls = %d, want 0", repo.createCalls)
+		}
+		if len(codes.entities) != 0 {
+			t.Fatalf("code generator calls = %v, want none", codes.entities)
+		}
+	})
+
+	tests := []struct {
+		name      string
+		inputDate time.Time
+		wantDate  time.Time
+	}{
+		{name: "today accepted", inputDate: today.Add(15 * time.Hour), wantDate: today},
+		{name: "past accepted", inputDate: past.Add(9 * time.Hour), wantDate: past},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeCostRepository{}
+			codes := &fakeCodeSequence{codes: map[string]string{
+				"cost_adjustment": "CA-1",
+				"gl_voucher":      "GL-1",
+			}}
+			service := newService(repo, codes)
+
+			adjustment, err := service.Create(costTestContext(), domain.CostAdjustmentInput{
+				AdjustmentDate: tt.inputDate,
+				Reason:         "fix cost",
+				Lines:          []domain.CostAdjustmentLineInput{validCostLine()},
+			})
+			if err != nil {
+				t.Fatalf("Create() error = %v", err)
+			}
+			if adjustment == nil || repo.createAdjustment == nil {
+				t.Fatal("Create() adjustment is nil")
+			}
+			if repo.createCalls != 1 {
+				t.Fatalf("CreateCostAdjustment() calls = %d, want 1", repo.createCalls)
+			}
+			if !adjustment.AdjustmentDate.Equal(tt.wantDate) {
+				t.Fatalf("AdjustmentDate = %v, want %v", adjustment.AdjustmentDate, tt.wantDate)
+			}
+			if len(codes.entities) != 2 {
+				t.Fatalf("code generator calls = %v, want 2", codes.entities)
+			}
+		})
+	}
+}
+
 func TestCostServiceCreateCodeGeneratorError(t *testing.T) {
 	boom := errors.New("code generator failed")
 	tests := []struct {

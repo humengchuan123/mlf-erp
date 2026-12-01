@@ -26,10 +26,11 @@ type CodeGenerator interface {
 type CostService struct {
 	repo  domain.CostRepository
 	codes CodeGenerator
+	now   func() time.Time
 }
 
 func NewCostService(repo domain.CostRepository, codes CodeGenerator) *CostService {
-	return &CostService{repo: repo, codes: codes}
+	return &CostService{repo: repo, codes: codes, now: time.Now}
 }
 
 func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInput) (*domain.CostAdjustment, error) {
@@ -48,6 +49,18 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 		return nil, domain.ErrAdjustmentInvalid
 	}
 	if len(input.Lines) > maxLineCount {
+		return nil, domain.ErrInvalidInput
+	}
+
+	date := input.AdjustmentDate
+	adjustmentDate := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC)
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if adjustmentDate.After(today) {
 		return nil, domain.ErrInvalidInput
 	}
 
@@ -85,8 +98,6 @@ func (s *CostService) Create(ctx context.Context, input domain.CostAdjustmentInp
 		return nil, err
 	}
 
-	date := input.AdjustmentDate
-	adjustmentDate := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC)
 	adjustment := &domain.CostAdjustment{
 		ID:             uuid.NewString(),
 		TenantID:       tenantID,

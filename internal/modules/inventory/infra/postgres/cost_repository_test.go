@@ -1,10 +1,14 @@
 package postgres
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
 
@@ -265,6 +269,158 @@ func TestBuildReconciliationEmpty(t *testing.T) {
 	}
 	if !got.Balanced {
 		t.Fatal("Balanced = false, want true")
+	}
+}
+
+func TestAppendOrgScope(t *testing.T) {
+	const baseWhere = "w.tenant_id = $1"
+	baseArgs := []any{"tenant-1"}
+
+	tests := []struct {
+		name      string
+		filter    scope.Filter
+		wantWhere string
+		wantArgs  []any
+	}{
+		{
+			name:      "all",
+			filter:    scope.Filter{DataScope: "all"},
+			wantWhere: baseWhere,
+			wantArgs:  []any{"tenant-1"},
+		},
+		{
+			name:      "self",
+			filter:    scope.Filter{DataScope: "self", OrgID: "org-1"},
+			wantWhere: baseWhere + " AND w.org_id = $2",
+			wantArgs:  []any{"tenant-1", "org-1"},
+		},
+		{
+			name:      "self without org",
+			filter:    scope.Filter{DataScope: "self"},
+			wantWhere: baseWhere + " AND 1 = 0",
+			wantArgs:  []any{"tenant-1"},
+		},
+		{
+			name:      "empty scope defaults to self",
+			filter:    scope.Filter{OrgID: "org-1"},
+			wantWhere: baseWhere + " AND w.org_id = $2",
+			wantArgs:  []any{"tenant-1", "org-1"},
+		},
+		{
+			name:   "dept",
+			filter: scope.Filter{DataScope: "dept", OrgPath: "/hq/east"},
+			wantWhere: baseWhere +
+				" AND EXISTS (SELECT 1 FROM erp.organizations so WHERE so.tenant_id = w.tenant_id AND so.id = w.org_id AND (so.path = $2 OR so.path LIKE $2 || '/%'))",
+			wantArgs: []any{"tenant-1", "/hq/east"},
+		},
+		{
+			name:   "company",
+			filter: scope.Filter{DataScope: "company", CompanyPath: "/hq"},
+			wantWhere: baseWhere +
+				" AND EXISTS (SELECT 1 FROM erp.organizations so WHERE so.tenant_id = w.tenant_id AND so.id = w.org_id AND (so.path = $2 OR so.path LIKE $2 || '/%'))",
+			wantArgs: []any{"tenant-1", "/hq"},
+		},
+		{
+			name:      "unknown scope denies",
+			filter:    scope.Filter{DataScope: "team", OrgID: "org-1"},
+			wantWhere: baseWhere + " AND 1 = 0",
+			wantArgs:  []any{"tenant-1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotWhere, gotArgs := appendOrgScope(baseWhere, append([]any{}, baseArgs...), "w", tt.filter)
+			if gotWhere != tt.wantWhere {
+				t.Fatalf("where = %q, want %q", gotWhere, tt.wantWhere)
+			}
+			if !reflect.DeepEqual(gotArgs, tt.wantArgs) {
+				t.Fatalf("args = %#v, want %#v", gotArgs, tt.wantArgs)
+			}
+		})
+	}
+}
+
+func TestBuildReconciliationOffsettingOrganizationsRemainUnbalanced(t *testing.T) {
+	got := buildReconciliation(
+		time.Time{},
+		map[string]decimal.Decimal{
+			"org-a": costDecimal("110.0000"),
+			"org-b": costDecimal("90.0000"),
+		},
+		map[string]decimal.Decimal{
+			"org-a": costDecimal("100.0000"),
+			"org-b": costDecimal("100.0000"),
+		},
+		map[string]string{"org-a": "组织甲", "org-b": "组织乙"},
+		0,
+	)
+
+	if !got.Difference.IsZero() {
+		t.Fatalf("Difference = %s, want 0 from offsetting orgs", got.Difference)
+	}
+	if got.Balanced {
+		t.Fatal("Balanced = true, want false when individual organizations are unbalanced")
+	}
+	if len(got.Items) != 2 {
+		t.Fatalf("item count = %d, want 2", len(got.Items))
+	}
+	for _, item := range got.Items {
+		if item.Balanced {
+			t.Fatalf("item %s Balanced = true, want false", item.OrgID)
+		}
+		if !item.Difference.Abs().Equal(costDecimal("10")) {
+			t.Fatalf("item %s Difference = %s, want +/-10", item.OrgID, item.Difference)
+		}
+	}
+}
+
+func TestMapCostDBError(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{
+			name: "header code unique",
+			err:  &pgconn.PgError{Code: "23505", ConstraintName: "inventory_cost_adjustments_code_key"},
+			want: domain.ErrConflict,
+		},
+		{
+			name: "header tenant id unique",
+			err:  &pgconn.PgError{Code: "23505", ConstraintName: "inventory_cost_adjustments_tenant_id_key"},
+			want: domain.ErrConflict,
+		},
+		{
+			name: "line unique",
+			err:  &pgconn.PgError{Code: "23505", ConstraintName: "inventory_cost_adjustment_lines_line_key"},
+			want: domain.ErrAdjustmentInvalid,
+		},
+		{
+			name: "foreign key",
+			err:  &pgconn.PgError{Code: "23503"},
+			want: domain.ErrAdjustmentInvalid,
+		},
+		{
+			name: "invalid uuid",
+			err:  &pgconn.PgError{Code: "22P02"},
+			want: domain.ErrAdjustmentInvalid,
+		},
+		{
+			name: "other error",
+			err:  boom,
+			want: boom,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mapCostDBError(tt.err)
+			if !errors.Is(got, tt.want) {
+				t.Fatalf("mapCostDBError() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
