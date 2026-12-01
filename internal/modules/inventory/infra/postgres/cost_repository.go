@@ -190,7 +190,12 @@ func (r *CostRepository) CreateCostAdjustment(
 		line.CreatedAt = lineCreatedAt
 	}
 
-	if !total.IsZero() {
+	if total.IsZero() {
+		if err := glpost.CheckPeriodOpen(ctx, tx, tenantID, adjustment.AdjustmentDate); err != nil {
+			return fmt.Errorf("check cost adjustment period: %w", err)
+		}
+		adjustment.VoucherCode = ""
+	} else {
 		if err := glpost.PostCostAdjustment(ctx, tx, glpost.CostAdjustmentPosting{
 			TenantID:    tenantID,
 			OrgID:       adjustment.OrgID,

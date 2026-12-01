@@ -3,11 +3,13 @@
 package api_test
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,23 +32,28 @@ func TestStage4C(t *testing.T) {
 	customer := findItem(listItems(admin, "/masterdata/partners?keyword=CUS-DEMO-001&page_size=20", http.StatusOK), "code", "CUS-DEMO-001")
 	supplier := findItem(listItems(admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", http.StatusOK), "code", "SUP-DEMO-001")
 	warehouse := findItem(listItems(admin, "/masterdata/warehouses?keyword=WH-SH&page_size=20", http.StatusOK), "code", "WH-SH")
+	eastWarehouse := findItem(listItems(admin, "/masterdata/warehouses?keyword=WH-EAST&page_size=20", http.StatusOK), "code", "WH-EAST")
 	material := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-004&page_size=20", http.StatusOK), "code", "MAT-DEMO-004")
 	materialAlt := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-001&page_size=20", http.StatusOK), "code", "MAT-DEMO-001")
 	materialThird := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-003&page_size=20", http.StatusOK), "code", "MAT-DEMO-003")
+	materialEast := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-011&page_size=20", http.StatusOK), "code", "MAT-DEMO-011")
 	materialEmpty := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-005&page_size=20", http.StatusOK), "code", "MAT-DEMO-005")
 	unit := findItem(listItems(admin, "/masterdata/units?keyword=PCS&page_size=20", http.StatusOK), "code", "PCS")
 	vat0 := findItem(listItems(admin, "/masterdata/tax-rates?keyword=VAT0&page_size=20", http.StatusOK), "code", "VAT0")
 	vat13 := findItem(listItems(admin, "/masterdata/tax-rates?keyword=VAT13&page_size=20", http.StatusOK), "code", "VAT13")
-	if customer == nil || supplier == nil || warehouse == nil || material == nil || materialAlt == nil ||
-		materialThird == nil || materialEmpty == nil || unit == nil || vat0 == nil || vat13 == nil {
+	if customer == nil || supplier == nil || warehouse == nil || eastWarehouse == nil || material == nil ||
+		materialAlt == nil || materialThird == nil || materialEast == nil || materialEmpty == nil ||
+		unit == nil || vat0 == nil || vat13 == nil {
 		t.Fatal("demo master data missing")
 	}
 	customerID := text(customer, "id")
 	supplierID := text(supplier, "id")
 	warehouseID := text(warehouse, "id")
+	eastWarehouseID := text(eastWarehouse, "id")
 	materialID := text(material, "id")
 	materialAltID := text(materialAlt, "id")
 	materialThirdID := text(materialThird, "id")
+	materialEastID := text(materialEast, "id")
 	materialEmptyID := text(materialEmpty, "id")
 	unitID := text(unit, "id")
 	vat0ID := text(vat0, "id")
@@ -77,8 +84,12 @@ func TestStage4C(t *testing.T) {
 	}
 
 	ensureStage3HStock(t, admin, supplierID, warehouseID, materialID, today)
-
-	var firstAdjustmentID string
+	if balance := stage3IBalanceMaybe(t, admin, eastWarehouseID, materialEastID); balance == nil || number(t, balance, "on_hand") <= 0 {
+		stage3ICreatePurchaseReceipt(
+			t, admin, supplierID, eastWarehouseID, materialEastID, vat0ID,
+			"10", "60.00", false, "CNY", "", today, today, "stage4c-east-stock",
+		)
+	}
 
 	// 1. Baseline: inventory valuation equals the inventory GL balance.
 	t.Run("baseline valuation reconciles to GL", func(t *testing.T) {
@@ -147,10 +158,10 @@ func TestStage4C(t *testing.T) {
 		newAvgCost := stage4COffset(t, text(before, "avg_cost"), 10)
 		reason := stage4BUnique("stage4c-increase")
 		adjustment := stage4CPostAdjustment(t, admin,
-			stage4CAdjustmentBody(warehouseID, materialID, stage4CDate(10), reason, newAvgCost), "")
+			stage4CAdjustmentBody(warehouseID, materialID, today, reason, newAvgCost), "")
 
-		firstAdjustmentID = text(adjustment, "id")
-		if firstAdjustmentID == "" {
+		adjustmentID := text(adjustment, "id")
+		if adjustmentID == "" {
 			t.Fatal("created adjustment id is empty")
 		}
 		if got := text(adjustment, "tenant_id"); got != tenantID {
@@ -162,8 +173,8 @@ func TestStage4C(t *testing.T) {
 		if got := text(adjustment, "code"); !regexp.MustCompile(stage4CCodePattern).MatchString(got) {
 			t.Fatalf("adjustment code = %q, want %s", got, stage4CCodePattern)
 		}
-		if got := text(adjustment, "adjustment_date"); got != stage4CDate(10) {
-			t.Fatalf("adjustment date = %q, want %q", got, stage4CDate(10))
+		if got := text(adjustment, "adjustment_date"); got != today {
+			t.Fatalf("adjustment date = %q, want %q", got, today)
 		}
 		if got := text(adjustment, "reason"); got != reason {
 			t.Fatalf("adjustment reason = %q, want %q", got, reason)
@@ -240,13 +251,13 @@ func TestStage4C(t *testing.T) {
 		), "items")
 		var adjustTransaction map[string]any
 		for _, item := range transactions {
-			if text(item, "biz_id") == firstAdjustmentID {
+			if text(item, "biz_id") == adjustmentID {
 				adjustTransaction = item
 				break
 			}
 		}
 		if adjustTransaction == nil {
-			t.Fatalf("cost adjustment transaction for %s not found", firstAdjustmentID)
+			t.Fatalf("cost adjustment transaction for %s not found", adjustmentID)
 		}
 		if got := text(adjustTransaction, "direction"); got != "adjust" {
 			t.Fatalf("transaction direction = %q, want adjust", got)
@@ -294,7 +305,7 @@ func TestStage4C(t *testing.T) {
 		newAvgCost := stage4COffset(t, text(before, "avg_cost"), -5)
 		reason := stage4BUnique("stage4c-decrease")
 		adjustment := stage4CPostAdjustment(t, admin,
-			stage4CAdjustmentBody(warehouseID, materialID, stage4CDate(9), reason, newAvgCost), "")
+			stage4CAdjustmentBody(warehouseID, materialID, today, reason, newAvgCost), "")
 
 		totalAmount := number(t, adjustment, "total_amount")
 		if totalAmount >= 0 {
@@ -354,7 +365,7 @@ func TestStage4C(t *testing.T) {
 			t.Fatalf("multi-line second new avg cost = %q, want >= 0", secondNewAvg)
 		}
 		reason := stage4BUnique("stage4c-multiline")
-		date := stage4CDate(8)
+		date := today
 		adjustment := stage4CPostAdjustment(t, admin, map[string]any{
 			"adjustment_date": date,
 			"reason":          reason,
@@ -421,7 +432,7 @@ func TestStage4C(t *testing.T) {
 		countBefore := stage4BInt(t, admin.mustGet("/inventory/cost-adjustments?page_size=1", http.StatusOK), "total")
 		balance := stage4CBalance(t, admin, warehouseID, materialID)
 		currentAvg := text(balance, "avg_cost")
-		date := stage4CDate(7)
+		date := today
 		future := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
 		reason := stage4BUnique("stage4c-validation")
 
@@ -455,6 +466,35 @@ func TestStage4C(t *testing.T) {
 		admin.expectError(http.MethodPost, "/inventory/cost-adjustments",
 			map[string]any{"adjustment_date": date, "reason": reason, "lines": []map[string]any{}},
 			http.StatusBadRequest, "ADJUSTMENT_INVALID")
+		admin.expectError(http.MethodPost, "/inventory/cost-adjustments",
+			stage4CAdjustmentBody(warehouseID, materialID, "not-a-date", reason, stage4COffset(t, currentAvg, 5)),
+			http.StatusBadRequest, "BAD_REQUEST")
+		admin.expectError(http.MethodPost, "/inventory/cost-adjustments",
+			stage4CAdjustmentBody(warehouseID, materialID, date, reason, "1.1234567"),
+			http.StatusBadRequest, "ADJUSTMENT_INVALID")
+
+		const missingID = "00000000-0000-0000-0000-000000000099"
+		admin.expectError(http.MethodPost, "/inventory/cost-adjustments",
+			stage4CAdjustmentBody(missingID, materialID, date, reason, "1.000000"),
+			http.StatusNotFound, "NOT_FOUND")
+		admin.expectError(http.MethodPost, "/inventory/cost-adjustments",
+			stage4CAdjustmentBody(warehouseID, missingID, date, reason, "1.000000"),
+			http.StatusNotFound, "NOT_FOUND")
+		admin.expectError(http.MethodGet, "/inventory/cost-adjustments/"+missingID, nil, http.StatusNotFound, "NOT_FOUND")
+
+		eastBalance := stage4CBalance(t, admin, eastWarehouseID, materialEastID)
+		if number(t, eastBalance, "on_hand") <= 0 {
+			t.Fatalf("east warehouse stock on_hand = %v, want > 0", number(t, eastBalance, "on_hand"))
+		}
+		admin.expectError(http.MethodPost, "/inventory/cost-adjustments",
+			map[string]any{
+				"adjustment_date": date,
+				"reason":          reason,
+				"lines": []map[string]any{
+					{"warehouse_id": warehouseID, "material_id": materialID, "new_avg_cost": stage4COffset(t, currentAvg, 1)},
+					{"warehouse_id": eastWarehouseID, "material_id": materialEastID, "new_avg_cost": stage4COffset(t, text(eastBalance, "avg_cost"), 1)},
+				},
+			}, http.StatusBadRequest, "ADJUSTMENT_INVALID")
 
 		countAfter := stage4BInt(t, admin.mustGet("/inventory/cost-adjustments?page_size=1", http.StatusOK), "total")
 		if countAfter != countBefore {
@@ -469,12 +509,37 @@ func TestStage4C(t *testing.T) {
 		}
 	})
 
-	// 6. A closed GL period rejects the adjustment and rolls everything back.
+	// 6. A closed GL period rejects both ordinary and zero-net adjustments and
+	// rolls back every side effect, including the zero-net period check.
 	t.Run("closed period rolls back", func(t *testing.T) {
+		anchorBalance := stage4CBalance(t, admin, warehouseID, materialID)
+		anchor := stage4CPostAdjustment(t, admin,
+			stage4CAdjustmentBody(warehouseID, materialID, today,
+				stage4BUnique("stage4c-period-anchor"), stage4COffset(t, text(anchorBalance, "avg_cost"), 1)), "")
+		attemptedCode := stage4CNextCode(t, text(anchor, "code"))
+
 		countBefore := stage4BInt(t, admin.mustGet("/inventory/cost-adjustments?page_size=1", http.StatusOK), "total")
+		transactionTotalBefore := stage4CTransactionTotal(t, admin, warehouseID, materialID)
+		voucherTotalBefore := stage4CCostAdjustmentVoucherTotal(t, admin)
 		balanceBefore := stage4CBalance(t, admin, warehouseID, materialID)
 		reason := stage4BUnique("stage4c-period-closed")
 		body := stage4CAdjustmentBody(warehouseID, materialID, today, reason, stage4COffset(t, text(balanceBefore, "avg_cost"), 3))
+
+		firstZeroNetBalance := stage4CBalance(t, admin, warehouseID, materialAltID)
+		secondZeroNetBalance := stage4CBalance(t, admin, warehouseID, materialThirdID)
+		if !nearlyEqual(number(t, firstZeroNetBalance, "on_hand"), number(t, secondZeroNetBalance, "on_hand")) {
+			t.Fatalf("zero-net closed-period precondition on_hand = %v/%v, want equal",
+				number(t, firstZeroNetBalance, "on_hand"), number(t, secondZeroNetBalance, "on_hand"))
+		}
+		zeroNetReason := stage4BUnique("stage4c-period-zero-net")
+		zeroNetBody := map[string]any{
+			"adjustment_date": today,
+			"reason":          zeroNetReason,
+			"lines": []map[string]any{
+				{"warehouse_id": warehouseID, "material_id": materialAltID, "new_avg_cost": stage4COffset(t, text(firstZeroNetBalance, "avg_cost"), 10)},
+				{"warehouse_id": warehouseID, "material_id": materialThirdID, "new_avg_cost": stage4COffset(t, text(secondZeroNetBalance, "avg_cost"), -10)},
+			},
+		}
 
 		admin.mustPost("/finance/periods/"+text(currentPeriod, "id")+"/close", nil, http.StatusOK)
 		reopened := false
@@ -485,6 +550,7 @@ func TestStage4C(t *testing.T) {
 		}()
 
 		admin.expectError(http.MethodPost, "/inventory/cost-adjustments", body, http.StatusConflict, "PERIOD_CLOSED")
+		admin.expectError(http.MethodPost, "/inventory/cost-adjustments", zeroNetBody, http.StatusConflict, "PERIOD_CLOSED")
 
 		balanceAfter := stage4CBalance(t, admin, warehouseID, materialID)
 		if got := text(balanceAfter, "on_hand"); got != text(balanceBefore, "on_hand") {
@@ -493,13 +559,37 @@ func TestStage4C(t *testing.T) {
 		if got := text(balanceAfter, "avg_cost"); got != text(balanceBefore, "avg_cost") {
 			t.Fatalf("avg_cost after closed-period rejection = %s, want %s", got, text(balanceBefore, "avg_cost"))
 		}
+		zeroNetFirstAfter := stage4CBalance(t, admin, warehouseID, materialAltID)
+		zeroNetSecondAfter := stage4CBalance(t, admin, warehouseID, materialThirdID)
+		if got := text(zeroNetFirstAfter, "avg_cost"); got != text(firstZeroNetBalance, "avg_cost") {
+			t.Fatalf("zero-net first avg_cost after closed-period rejection = %s, want %s", got, text(firstZeroNetBalance, "avg_cost"))
+		}
+		if got := text(zeroNetSecondAfter, "avg_cost"); got != text(secondZeroNetBalance, "avg_cost") {
+			t.Fatalf("zero-net second avg_cost after closed-period rejection = %s, want %s", got, text(secondZeroNetBalance, "avg_cost"))
+		}
 		countAfter := stage4BInt(t, admin.mustGet("/inventory/cost-adjustments?page_size=1", http.StatusOK), "total")
 		if countAfter != countBefore {
 			t.Fatalf("adjustment count after closed-period rejection = %d, want %d", countAfter, countBefore)
 		}
+		transactionTotalAfter := stage4CTransactionTotal(t, admin, warehouseID, materialID)
+		if transactionTotalAfter != transactionTotalBefore {
+			t.Fatalf("inventory transaction count after closed-period rejection = %d, want %d", transactionTotalAfter, transactionTotalBefore)
+		}
+		voucherTotalAfter := stage4CCostAdjustmentVoucherTotal(t, admin)
+		if voucherTotalAfter != voucherTotalBefore {
+			t.Fatalf("cost adjustment voucher count after closed-period rejection = %d, want %d", voucherTotalAfter, voucherTotalBefore)
+		}
+		if voucher := findVoucherBySource(admin, attemptedCode); voucher != nil {
+			t.Fatalf("closed-period attempt %s unexpectedly created voucher %v", attemptedCode, voucher)
+		}
+
 		matches := admin.mustGet("/inventory/cost-adjustments?keyword="+url.QueryEscape(reason)+"&page_size=20", http.StatusOK)
 		if got := stage4BInt(t, matches, "total"); got != 0 {
 			t.Fatalf("closed-period adjustment records = %d, want 0", got)
+		}
+		zeroNetMatches := admin.mustGet("/inventory/cost-adjustments?keyword="+url.QueryEscape(zeroNetReason)+"&page_size=20", http.StatusOK)
+		if got := stage4BInt(t, zeroNetMatches, "total"); got != 0 {
+			t.Fatalf("closed-period zero-net adjustment records = %d, want 0", got)
 		}
 
 		admin.mustPost("/finance/periods/"+text(currentPeriod, "id")+"/reopen", nil, http.StatusOK)
@@ -526,7 +616,7 @@ func TestStage4C(t *testing.T) {
 		}
 		balance := stage4CBalance(t, admin, warehouseID, materialID)
 		demoDept.expectError(http.MethodPost, "/inventory/cost-adjustments",
-			stage4CAdjustmentBody(warehouseID, materialID, stage4CDate(7), "stage4c denied", stage4COffset(t, text(balance, "avg_cost"), 1)),
+			stage4CAdjustmentBody(warehouseID, materialID, today, "stage4c denied", stage4COffset(t, text(balance, "avg_cost"), 1)),
 			http.StatusForbidden, "FORBIDDEN")
 
 		if got := stage4BInt(t, admin.mustGet("/inventory/cost-adjustments?page_size=1", http.StatusOK), "total"); got < 3 {
@@ -543,7 +633,7 @@ func TestStage4C(t *testing.T) {
 		onHand := number(t, before, "on_hand")
 		newAvgCost := stage4COffset(t, text(before, "avg_cost"), 2)
 		reason := stage4BUnique("stage4c-idempotent")
-		date := stage4CDate(7)
+		date := today
 		body := stage4CAdjustmentBody(warehouseID, materialID, date, reason, newAvgCost)
 		key := stage4BUnique("stage4c-key")
 		countBefore := stage4BInt(t, admin.mustGet("/inventory/cost-adjustments?page_size=1", http.StatusOK), "total")
@@ -717,6 +807,25 @@ func TestStage4C(t *testing.T) {
 		if totalCost+0.0001 < lineCost {
 			t.Fatalf("COGS total_cost = %v, want >= %v", totalCost, lineCost)
 		}
+		sumCost := 0.0
+		for _, item := range items {
+			if got := text(item, "shipment_date"); got != today {
+				t.Fatalf("COGS row shipment_date = %q, want %q (filter date_from/date_to)", got, today)
+			}
+			if got := text(item, "warehouse_id"); got != warehouseID {
+				t.Fatalf("COGS row warehouse_id = %q, want %q", got, warehouseID)
+			}
+			if got := text(item, "material_id"); got != materialID {
+				t.Fatalf("COGS row material_id = %q, want %q", got, materialID)
+			}
+			sumCost += number(t, item, "cost_amount")
+		}
+		if !nearlyEqual(sumCost, totalCost) {
+			t.Fatalf("COGS items cost sum = %v, total_cost = %v, want equal within rounding", sumCost, totalCost)
+		}
+		if got := stage4BInt(t, data, "total"); got < len(items) {
+			t.Fatalf("COGS total = %d, want >= returned items %d", got, len(items))
+		}
 	})
 
 	// 11. Overselling a material without stock is rejected without negative
@@ -759,6 +868,33 @@ func TestStage4C(t *testing.T) {
 				}
 			}
 		}
+
+		_, returnShipmentID, returnShipmentLineID, _, _ := createShippedOrder(
+			t, admin, customerID, warehouseID, materialID, vat13ID, "2", "300.00", false,
+			stage4BUnique("stage4c-over-return"),
+		)
+		postReturn(t, admin, returnShipmentID, returnShipmentLineID, "1", today, stage4BUnique("stage4c-over-return-first"))
+		transactionsBefore := stage4CTransactionTotal(t, admin, warehouseID, materialID)
+		overReturnBody := map[string]any{
+			"return_date": today,
+			"reason":      "stage4c over return",
+			"remark":      stage4BUnique("stage4c-over-return-second"),
+			"lines": []map[string]any{
+				{"shipment_line_id": returnShipmentLineID, "quantity": "2"},
+			},
+		}
+		admin.expectError(http.MethodPost, "/sales/shipments/"+returnShipmentID+"/returns",
+			overReturnBody, http.StatusConflict, "OVER_RETURN")
+		transactionsAfter := stage4CTransactionTotal(t, admin, warehouseID, materialID)
+		if transactionsAfter != transactionsBefore {
+			t.Fatalf("inventory transactions after rejected over-return = %d, want %d", transactionsAfter, transactionsBefore)
+		}
+		balanceAfterOverReturn := stage4CBalance(t, admin, warehouseID, materialID)
+		for _, key := range []string{"on_hand", "reserved", "available"} {
+			if got := number(t, balanceAfterOverReturn, key); got < -0.000001 {
+				t.Fatalf("balance %s after rejected over-return = %v, want >= 0", key, got)
+			}
+		}
 	})
 
 	// 12. A sales return restores the original shipment cost.
@@ -767,8 +903,17 @@ func TestStage4C(t *testing.T) {
 			t, admin, customerID, warehouseID, materialID, vat13ID, "2", "300.00", false,
 			stage4BUnique("stage4c-return"),
 		)
+		stage3ICreatePurchaseReceipt(
+			t, admin, supplierID, warehouseID, materialID, vat0ID,
+			"10", "80.00", false, "CNY", "", today, today, stage4BUnique("stage4c-return-reprice"),
+		)
 		before := stage4CBalance(t, admin, warehouseID, materialID)
 		onHandBefore := number(t, before, "on_hand")
+		avgBefore := number(t, before, "avg_cost")
+		originalUnitCost := lineCost / 2
+		if nearlyEqual(avgBefore, originalUnitCost) {
+			t.Fatalf("avg_cost before return = %v, want different from original shipment unit cost %v", avgBefore, originalUnitCost)
+		}
 
 		returned := postReturn(t, admin, shipmentID, shipmentLineID, "1", today, stage4BUnique("stage4c-return-doc"))
 		returnID := text(returned, "id")
@@ -776,13 +921,30 @@ func TestStage4C(t *testing.T) {
 			t.Fatal("sales return id is empty")
 		}
 		returnCost := number(t, returned, "cost_amount")
-		if !nearlyEqual(returnCost, lineCost/2) {
-			t.Fatalf("sales return cost_amount = %v, want %v", returnCost, lineCost/2)
+		if !nearlyEqual(returnCost, originalUnitCost) {
+			t.Fatalf("sales return cost_amount = %v, want original shipment unit cost %v (not current avg %v)", returnCost, originalUnitCost, avgBefore)
 		}
 
 		after := stage4CBalance(t, admin, warehouseID, materialID)
-		if got := number(t, after, "on_hand"); !nearlyEqual(got, onHandBefore+1) {
-			t.Fatalf("on_hand after sales return = %v, want %v", got, onHandBefore+1)
+		onHandAfter := number(t, after, "on_hand")
+		if !nearlyEqual(onHandAfter, onHandBefore+1) {
+			t.Fatalf("on_hand after sales return = %v, want %v", onHandAfter, onHandBefore+1)
+		}
+		expectedAvg := (onHandBefore*avgBefore + returnCost) / (onHandBefore + 1)
+		avgAfter := number(t, after, "avg_cost")
+		if !nearlyEqual(avgAfter, expectedAvg) {
+			t.Fatalf("avg_cost after sales return = %v, want %v", avgAfter, expectedAvg)
+		}
+		valuation := stage4CValuation(t, admin, "warehouse_id="+warehouseID+"&material_id="+materialID+"&page_size=20")
+		valuationItems := stage4CItems(t, valuation, "items")
+		if len(valuationItems) != 1 {
+			t.Fatalf("valuation items after sales return = %d, want 1", len(valuationItems))
+		}
+		if got := number(t, valuationItems[0], "value"); !nearlyEqual(got, onHandAfter*avgAfter) {
+			t.Fatalf("valuation value after sales return = %v, want %v", got, onHandAfter*avgAfter)
+		}
+		if got := number(t, valuationItems[0], "avg_cost"); !nearlyEqual(got, avgAfter) {
+			t.Fatalf("valuation avg_cost after sales return = %v, want %v", got, avgAfter)
 		}
 		voucherLines := returnVoucherLines(t, admin, returnID, text(returned, "code"))
 		assertVoucherBalanced(t, voucherLines)
@@ -798,15 +960,30 @@ func TestStage4C(t *testing.T) {
 	// 13. Purchase returns: a normal return keeps the ledger balanced; a
 	// return that would drive inventory value negative is rejected.
 	t.Run("purchase return cost guard", func(t *testing.T) {
-		receiptID, receiptLineID, _, _, _ := stage3ICreatePurchaseReceipt(
+		receiptID, receiptLineID, _, _, receiptUnitCost := stage3ICreatePurchaseReceipt(
 			t, admin, supplierID, warehouseID, materialID, vat0ID,
 			"5", "10.00", false, "CNY", "", today, today, stage4BUnique("stage4c-purchase-normal"),
 		)
+		valuationBefore := stage4CValuation(t, admin, "warehouse_id="+warehouseID+"&material_id="+materialID+"&page_size=20")
 		normalReturn := stage3IPostPurchaseReturn(
 			t, admin, receiptID, receiptLineID, "1", today, "stage4c normal return", stage4BUnique("stage4c-purchase-normal-return"),
 		)
-		if text(normalReturn, "id") == "" {
+		normalReturnID := text(normalReturn, "id")
+		if normalReturnID == "" {
 			t.Fatal("normal purchase return id is empty")
+		}
+		normalReturnCost := number(t, normalReturn, "cost_amount")
+		if !nearlyEqual(normalReturnCost, receiptUnitCost) {
+			t.Fatalf("normal purchase return cost_amount = %v, want original receipt unit cost %v", normalReturnCost, receiptUnitCost)
+		}
+		valuationAfter := stage4CValuation(t, admin, "warehouse_id="+warehouseID+"&material_id="+materialID+"&page_size=20")
+		if got := number(t, valuationBefore, "total_value") - number(t, valuationAfter, "total_value"); !nearlyEqual(got, normalReturnCost) {
+			t.Fatalf("inventory value decrease after normal purchase return = %v, want %v", got, normalReturnCost)
+		}
+		normalReturnVoucherLines := stage3IPurchaseReturnVoucherLines(t, admin, normalReturnID, text(normalReturn, "code"))
+		assertVoucherBalanced(t, normalReturnVoucherLines)
+		if got := number(t, findLineByAccount(t, normalReturnVoucherLines, "1405"), "credit"); !nearlyEqual(got, normalReturnCost) {
+			t.Fatalf("normal purchase return inventory credit = %v, want %v", got, normalReturnCost)
 		}
 		stage4CExpectBalanced(t, admin)
 
@@ -824,7 +1001,7 @@ func TestStage4C(t *testing.T) {
 		}
 
 		adjustment := stage4CPostAdjustment(t, admin,
-			stage4CAdjustmentBody(warehouseID, negativeMaterialID, stage4CDate(6),
+			stage4CAdjustmentBody(warehouseID, negativeMaterialID, today,
 				stage4BUnique("stage4c-negative-adjust"), "1.000000"), "")
 		if got := number(t, adjustment, "total_amount"); !nearlyEqual(got, -198) {
 			t.Fatalf("negative scenario adjustment total = %v, want -198", got)
@@ -899,7 +1076,11 @@ func TestStage4C(t *testing.T) {
 			}
 		}
 
-		detail := admin.mustGet("/inventory/cost-adjustments/"+firstAdjustmentID, http.StatusOK)
+		detailID := text(items[0], "id")
+		if detailID == "" {
+			t.Fatalf("adjustment list first item has empty id: %v", items[0])
+		}
+		detail := admin.mustGet("/inventory/cost-adjustments/"+detailID, http.StatusOK)
 		if got := text(detail, "tenant_id"); got != tenantID {
 			t.Fatalf("adjustment detail tenant_id = %q, want %q", got, tenantID)
 		}
@@ -926,6 +1107,75 @@ func TestStage4C(t *testing.T) {
 		demoDept.expectError(http.MethodGet, "/inventory/cost-adjustments", nil, http.StatusForbidden, "FORBIDDEN")
 		demoDept.expectError(http.MethodGet, "/inventory/valuation", nil, http.StatusForbidden, "FORBIDDEN")
 		demoDept.expectError(http.MethodGet, "/inventory/reconciliation", nil, http.StatusForbidden, "FORBIDDEN")
+
+		roles := getArray(admin, "/system/roles", http.StatusOK)
+		viewerRole := findItem(roles, "code", "demo_viewer")
+		if viewerRole == nil {
+			t.Fatal("demo_viewer role not found")
+		}
+		roleID := text(viewerRole, "id")
+		originalPermissions := stage4CStringArray(t, viewerRole, "permissions")
+		updatedPermissions := append([]string{}, originalPermissions...)
+		hasCostRead := false
+		for _, code := range updatedPermissions {
+			if code == "inventory.cost.read" {
+				hasCostRead = true
+				break
+			}
+		}
+		if !hasCostRead {
+			updatedPermissions = append(updatedPermissions, "inventory.cost.read")
+		}
+		status, payload := admin.put("/system/roles/"+roleID+"/permissions", map[string]any{
+			"permission_codes": updatedPermissions,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("grant inventory.cost.read to demo_viewer status = %d, payload = %v", status, payload)
+		}
+		defer func() {
+			status, payload := admin.put("/system/roles/"+roleID+"/permissions", map[string]any{
+				"permission_codes": originalPermissions,
+			})
+			if status != http.StatusOK {
+				t.Errorf("restore demo_viewer permissions status = %d, payload = %v", status, payload)
+			}
+		}()
+
+		company := newClient(t).login("demo_company", env("TEST_DEMO_PASSWORD", "Demo@123456"))
+		eastBalance := stage4CBalance(t, admin, eastWarehouseID, materialEastID)
+		westBalance := stage4CBalance(t, admin, warehouseID, materialID)
+		eastReason := stage4BUnique("stage4c-scope-east")
+		westReason := stage4BUnique("stage4c-scope-west")
+		eastAdjustment := stage4CPostAdjustment(t, admin,
+			stage4CAdjustmentBody(eastWarehouseID, materialEastID, today, eastReason, stage4COffset(t, text(eastBalance, "avg_cost"), 5)), "")
+		westAdjustment := stage4CPostAdjustment(t, admin,
+			stage4CAdjustmentBody(warehouseID, materialID, today, westReason, stage4COffset(t, text(westBalance, "avg_cost"), 1)), "")
+
+		companyListing := company.mustGet("/inventory/cost-adjustments?page_size=200", http.StatusOK)
+		companyItems := stage4CItems(t, companyListing, "items")
+		if findItem(companyItems, "id", text(eastAdjustment, "id")) == nil {
+			t.Fatalf("demo_company cannot see WH-EAST adjustment %s: %v", text(eastAdjustment, "id"), companyItems)
+		}
+		if got := company.mustGet("/inventory/cost-adjustments/"+text(eastAdjustment, "id"), http.StatusOK); text(got, "id") != text(eastAdjustment, "id") {
+			t.Fatalf("demo_company WH-EAST detail id = %q, want %q", text(got, "id"), text(eastAdjustment, "id"))
+		}
+
+		// demo_company's data_scope=company resolves to the HQ company root,
+		// which contains both WH-SH (HQ) and WH-EAST (DEPT-EAST). The demo_dept
+		// user has data_scope=dept rooted at DEPT-EAST, so it exercises the
+		// organization boundary that the company scope intentionally spans.
+		deptListing := demoDept.mustGet("/inventory/cost-adjustments?page_size=200", http.StatusOK)
+		deptItems := stage4CItems(t, deptListing, "items")
+		if got := stage4BInt(t, deptListing, "total"); got != 1 {
+			t.Fatalf("demo_dept adjustment list total = %d, want 1, items = %v", got, deptItems)
+		}
+		if got := text(deptItems[0], "id"); got != text(eastAdjustment, "id") {
+			t.Fatalf("demo_dept adjustment id = %q, want WH-EAST adjustment %q", got, text(eastAdjustment, "id"))
+		}
+		if findItem(deptItems, "id", text(westAdjustment, "id")) != nil {
+			t.Fatalf("demo_dept can see WH-SH adjustment %s", text(westAdjustment, "id"))
+		}
+		demoDept.expectError(http.MethodGet, "/inventory/cost-adjustments/"+text(westAdjustment, "id"), nil, http.StatusNotFound, "NOT_FOUND")
 	})
 
 	// 15. Adjustment list/detail contract, amount precision, empty arrays and
@@ -933,7 +1183,7 @@ func TestStage4C(t *testing.T) {
 	t.Run("adjustment list and detail contract", func(t *testing.T) {
 		balance := stage4CBalance(t, admin, warehouseID, materialID)
 		reason := stage4BUnique("stage4c-contract")
-		date := stage4CDate(5)
+		date := today
 		newAvgCost := stage4COffset(t, text(balance, "avg_cost"), 1)
 		adjustment := stage4CPostAdjustment(t, admin,
 			stage4CAdjustmentBody(warehouseID, materialID, date, reason, newAvgCost), "")
@@ -1047,10 +1297,6 @@ func TestStage4C(t *testing.T) {
 	})
 }
 
-func stage4CDate(daysAgo int) string {
-	return time.Now().AddDate(0, 0, -daysAgo).Format("2006-01-02")
-}
-
 func stage4CAdjustmentBody(warehouseID, materialID, date, reason, newAvgCost string) map[string]any {
 	return map[string]any{
 		"adjustment_date": date,
@@ -1161,6 +1407,48 @@ func stage4COffset(t *testing.T, value string, delta float64) string {
 	t.Helper()
 	base := numberFromText(t, value)
 	return strconv.FormatFloat(base+delta, 'f', 6, 64)
+}
+
+func stage4CNextCode(t *testing.T, code string) string {
+	t.Helper()
+	parts := strings.Split(code, "-")
+	if len(parts) != 3 {
+		t.Fatalf("code %q is not in PREFIX-YYYYMMDD-NNNN format", code)
+	}
+	sequence, err := strconv.Atoi(parts[2])
+	if err != nil || sequence < 0 {
+		t.Fatalf("code %q has invalid sequence: %v", code, err)
+	}
+	return fmt.Sprintf("%s-%s-%04d", parts[0], parts[1], sequence+1)
+}
+
+func stage4CTransactionTotal(t *testing.T, c *client, warehouseID, materialID string) int {
+	t.Helper()
+	data := c.mustGet(
+		"/inventory/transactions?warehouse_id="+warehouseID+"&material_id="+materialID+"&page_size=1",
+		http.StatusOK,
+	)
+	return stage4BInt(t, data, "total")
+}
+
+func stage4CCostAdjustmentVoucherTotal(t *testing.T, c *client) int {
+	t.Helper()
+	data := c.mustGet("/finance/vouchers?voucher_type=cost_adjustment&page_size=1", http.StatusOK)
+	return stage4BInt(t, data, "total")
+}
+
+func stage4CStringArray(t *testing.T, m map[string]any, key string) []string {
+	t.Helper()
+	raw := stage4BArray(t, m, key)
+	values := make([]string, 0, len(raw))
+	for _, item := range raw {
+		value, ok := item.(string)
+		if !ok {
+			t.Fatalf("field %s item = %v, want string", key, item)
+		}
+		values = append(values, value)
+	}
+	return values
 }
 
 func numberFromText(t *testing.T, value string) float64 {
