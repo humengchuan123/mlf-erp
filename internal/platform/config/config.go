@@ -78,7 +78,7 @@ func Load() (*Config, error) {
 		HTTP: HTTPConfig{
 			Addr:               getString("HTTP_ADDR", ":8080"),
 			ShutdownTimeout:    getDuration("HTTP_SHUTDOWN_TIMEOUT", 10*time.Second),
-			CORSAllowedOrigins: getCSV("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
+			CORSAllowedOrigins: getCSV("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5273"}),
 			TrustedProxies:     getCSV("HTTP_TRUSTED_PROXIES", nil),
 		},
 		DB: DBConfig{

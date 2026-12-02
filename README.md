@@ -140,7 +140,7 @@ pnpm dev
 `pnpm dev` 使用 `concurrently` 同时启动：
 
 - Go API：`http://localhost:8080`
-- Vite 前端：`http://localhost:5173`
+- Vite 前端：`http://localhost:5273`
 
 按 `Ctrl+C` 会同时停止两个进程。
 
