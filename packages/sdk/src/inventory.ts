@@ -175,7 +175,7 @@ export interface CostPeriod {
   reopen_reason: string
   created_at: string
   updated_at: string
-  lines?: CostPeriodLine[]
+  lines: CostPeriodLine[]
 }
 
 export interface CloseCostPeriodInput {

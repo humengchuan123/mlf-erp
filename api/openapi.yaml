@@ -4335,6 +4335,7 @@ components:
           description: Net COGS for the warehouse/material in the period, 4 decimal places.
     CostPeriod:
       type: object
+      required: [lines]
       properties:
         id:
           type: string
@@ -4407,7 +4408,7 @@ components:
           format: date-time
         lines:
           type: array
-          description: Present on detail, close and reopen responses; omitted from list items.
+          description: "Always present; `[]` when the period has no snapshot lines."
           items:
             $ref: '#/components/schemas/CostPeriodLine'
     CloseCostPeriodInput:
