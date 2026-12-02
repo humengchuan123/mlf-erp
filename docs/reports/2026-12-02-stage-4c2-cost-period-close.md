@@ -2,10 +2,10 @@
 
 > 日期：2026-12-02
 > 分支：`stage-4c2-cost-period-close`
-> 功能/测试 HEAD：`1a07ab7`（SDK/OpenAPI/前端）；测试与文档为本次 `test(stage-4c2): add cost period close tests and docs` 提交
+> 功能/测试 HEAD：`bab9728`（报告与最终审核提交前）
 > 设计：`docs/superpowers/specs/2026-12-02-stage-4c2-cost-period-close-design.md`
 > 计划：`docs/superpowers/plans/2026-12-02-stage-4c2-cost-period-close.md`
-> 状态：开发完成；10 个专项接口子测试、Stage 4C + 4C2 专用库脚本、干净库 Stage 3B–4C2 全链路、数据核对和静态检查通过；最终规格/质量审阅待进行。
+> 状态：开发完成；10 个专项接口子测试、Stage 4C + 4C2 专用库脚本、干净库 Stage 3B–4C2 全链路、数据核对和静态检查全部通过；最终规格审核 **SPEC COMPLIANT**、质量审核 **APPROVED**。
 
 ---
 
@@ -210,10 +210,9 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 
 ## 7. 代码审核
 
-- 最终规格审阅：**待进行**。
-- 最终质量审阅：**待进行**。
-- 本任务未修改 SDK、OpenAPI 或前端；修改期间 HTTP 响应使 `lines` 始终序列化为数组，并更新接口测试与文档。
-- 审阅重点建议：期间关闭锁顺序、重开后再关闭的覆盖语义、GL 期间检查、日期口径、权限/审计、测试对共享夹具的状态恢复。
+- 最终规格审核：**SPEC COMPLIANT**。审核确认迁移 30、库存流水单据日期口径、5 条写路径的期间锁、幂等关闭/重开、快照数学、GL 1405/6401 对照、API/SDK/前端和测试均符合设计。
+- 最终质量审核：**APPROVED**，无阻塞问题。审核确认：期间快照 SQL、锁顺序、日期边界、重开覆盖语义和测试数据核对均正确；遗留项仅为已文档化的并发窗口和前月回填限制。
+- 审核中补齐：所有期间响应 `lines` 始终为 `[]`（含空月份）；GL 差异用 trial balance 独立对照；报告补充“后期关闭不冻结前期 open 月份”和关闭并发窗口限制。
 
 ## 8. 已知限制
 
