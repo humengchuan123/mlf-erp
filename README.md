@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4C-1 成本调整与存货对账。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -307,6 +307,10 @@ pnpm test:api:stage4b
 # Resets its dedicated mlf_erp_stage4c_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4c
 
+# Stage 4C-2A API integration test (monthly cost close, period lock, reopen)
+# Resets its dedicated mlf_erp_stage4c2_test database and runs Stage 4C + 4C2 in one pass.
+pnpm test:api:stage4c2
+
 # Docker
 docker build -f deploy/docker/api.Dockerfile -t mlf-erp/api:dev .
 docker build -f deploy/docker/worker.Dockerfile -t mlf-erp/worker:dev .
@@ -518,14 +522,31 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 负库存策略：禁止负库存；`inventory_balances_non_negative` 约束保留，销售发货/采购退货可用量不足返回 409 `INSUFFICIENT_STOCK`，不提供“允许负库存”模式。
 - 退货成本：销售退货按原发货行成本回库；采购退货按原收货成本出库。采购退货会使库存价值为负时返回 409 `COST_VALUATION_NEGATIVE`，不再把 `avg_cost` 静默截断为 0。全部退回后仍有正成本残差时返回 409 `COST_VARIANCE_RESIDUAL`，需先把剩余单位成本调整到原收货成本；否则库存数量为 0 但 GL 1405 保留残差。
 - 接口测试：`pnpm test:api:stage4c`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4c_test` 并执行 migrate/seed/demo，可重复运行；不要与开发库混用，完整干净库回归请使用独立数据库。
-- 已知限制：月结成本冻结/重算/差异结转和历史成本修复在 4C-2；成本调整不接审批；GL 库存科目为租户+组织级，差异只能定位到组织；对账 `as_of` 只是报表时间戳，不支持历史期间快照；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较；测试库为单租户，租户隔离通过 `tenant_id` 和部门用户断言覆盖。
+- 已知限制：月结成本快照/期间锁账在 4C-2A，COGS 重算、差异结转和历史成本修复在 4C-2B；成本调整不接审批；GL 库存科目为租户+组织级，差异只能定位到组织；对账 `as_of` 只是报表时间戳，不支持历史期间快照；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较；测试库为单租户，租户隔离通过 `tenant_id` 和部门用户断言覆盖。
+
+### Stage 4C-2A 月结成本快照与期间锁账
+
+- 新增 `erp.inventory_cost_periods` / `inventory_cost_period_lines`（迁移 30），按月冻结租户级库存成本快照：期初、入库、出库、成本调整、期末数量/价值、净 COGS、GL 1405 期末余额、GL 6401 期间净发生额和存货/COGS 差异。
+- `POST /api/v1/inventory/cost-periods/close` 幂等关闭当前或历史月份；同一期间重复关闭返回同一快照和明细，不重复写入。关闭前校验 GL 期间未关闭，GL 关闭返回 409 `PERIOD_CLOSED`；未来月份返回 400。
+- 关闭后期间锁账：销售发货、采购收货、销售退货、采购退货、成本调整在事务内先检查成本期间，命中已关闭期间返回 409 `COST_PERIOD_CLOSED`，库存余额、流水、退货单、调整单和凭证均无副作用。
+- `POST /api/v1/inventory/cost-periods/:id/reopen` 带原因重开（空原因 400 `REASON_REQUIRED`），重开后恢复库存反写；再次关闭按最新流水重建快照，不保留历史版本，不生成差异结转凭证。
+- 库存流水日期口径统一为单据日期当天 12:00：销售发货 `shipment_date`、采购收货 `receipt_date`、销售/采购退货 `return_date`、成本调整 `adjustment_date`；历史 `now()` 流水不重算。
+- 成本期间按 `occurred_at` 重建；行金额 4 位、数量 6 位；快照行满足 `closing_qty = opening_qty + inbound_qty - outbound_qty`、`closing_value = opening_value + inbound_value - outbound_value + adjustment_value`，表头为行合计。
+- 新增权限 `inventory.cost.close`（关闭/重开）；读取期间快照沿用 `inventory.cost.read`。关闭/重开写审计 `inventory.cost_period.close/reopen`。
+- 端点：
+  - `GET /api/v1/inventory/cost-periods`：按年/状态列出期间，返回 `{items,total}`。
+  - `GET /api/v1/inventory/cost-periods/:id`：表头 + 明细行。
+  - `POST /api/v1/inventory/cost-periods/close`、`POST /api/v1/inventory/cost-periods/:id/reopen`。
+- SDK `inventoryApi`、OpenAPI 1.5.0 和成本报表页“月结成本”页签同步；页面支持关闭、查看详情/明细、带原因重开和锁账提示。
+- 接口测试：`pnpm test:api:stage4c2`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4c2_test`，端口 18099，一次重置后运行 Stage 4C + 4C2 两个套件。
+- 已知限制：差异自动结转、COGS 历史重算、历史成本修复和期间快照版本历史在 4C-2B；关闭期间不与库存写入并发；GL 库存科目仍为租户/组织级，期间明细按仓库/物料。
 
 ### 工程与交付
 
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4C 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4C/4C2 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步
@@ -537,6 +558,6 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 数据范围管理 API/UI。
 - 登录限流、token version、httpOnly Cookie 评估。
 - Redis、MinIO、RabbitMQ 适配器。
-- Outbox Worker、MRP/成本/月结计算服务。
+- Outbox Worker、MRP/成本差异结转/COGS 重算服务。
 - 报表引擎、离线 License/安装器。
 - OpenAPI 生成 SDK、前端 ESLint/Prettier、单元/E2E 测试。

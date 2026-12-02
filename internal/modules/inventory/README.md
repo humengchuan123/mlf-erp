@@ -1,6 +1,6 @@
 # inventory 模块
 
-库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整和成本报表。
+库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账，在 Stage 4C-2A 增加月结成本快照和期间锁账。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整和成本报表。
 
 ## 分层
 
@@ -35,6 +35,13 @@
 - `erp.inventory_cost_adjustment_lines`：`line_no`、仓库/物料、`on_hand`、`old_avg_cost`、`new_avg_cost`、`old_value`、`new_value`、`amount`、`remark`。
 - 同一调整单内 `(warehouse_id, material_id)` 唯一，`line_no` 从 1 连续；明细随表头级联删除。
 - 调整单创建即过账，不提供草稿、编辑或删除。
+
+### 月结成本期间（Stage 4C-2A）
+
+- `erp.inventory_cost_periods`：租户级期间表头，`year/month/period_start/period_end/status`，期初/入库/出库/调整/期末价值、净 COGS、GL 1405 期末余额、GL 6401 期间净发生额、存货/COGS 差异，以及 `closed_at/by`、`reopened_at/by`、`reopen_reason`。
+- `erp.inventory_cost_period_lines`：按仓库/物料的快照行，期初/入库/出库数量与价值、调整价值、期末数量/价值、净 COGS；随表头级联删除。
+- 约束：`UNIQUE (tenant_id, year, month)`、`UNIQUE (tenant_id, id)`、`UNIQUE (tenant_id, period_id, warehouse_id, material_id)`；月份 1–12，状态 `open/closed`。
+- 关闭成功后写 `closed`；重开保留快照行并置 `open`，下次关闭删除旧行后按库存流水重建。
 
 ## 余额与流水查询
 
@@ -161,6 +168,38 @@
 - 负余额检查包含 `on_hand < 0`、`reserved < 0`、`available < 0`、`avg_cost < 0`；存在时 `negative_balances > 0` 且总体不平衡。
 - `as_of` 只是报表时间戳，不支持历史期间快照；库存余额和 GL 当前已过账总账（含未来日期凭证）均纳入比较。
 
+## 月结成本与期间锁账（Stage 4C-2A）
+
+### 关闭
+
+`POST /api/v1/inventory/cost-periods/close`，body `{ "year": 2026, "month": 12 }`，权限 `inventory.cost.close`。
+
+- 期间不能晚于当前 UTC 月份；非法 year/month 返回 400 `BAD_REQUEST`。
+- 同一租户/年月插入或锁定期间行；已 `closed` 直接返回现有快照，幂等且不重复写明细。
+- GL 期间（期间月末）必须存在且未关闭；GL 已关闭返回 409 `PERIOD_CLOSED`。
+- 按库存流水 `occurred_at` 重建明细：期初取 `period_start` 之前的 `in/out/adjust`；期间入库 `direction=in`、出库 `direction=out`、调整 `direction=adjust`；期末数量 = 期初 + 入库 - 出库，期末价值 = 期初 + 入库 - 出库 + 调整。
+- 净 COGS = 期间 `sales_shipment` 出库金额 - `sales_return` 入库金额；表头为行合计。
+- GL 1405 期末余额取 `voucher_date <= period_end` 的 `posted/reversed` 凭证；GL 6401 期间净发生额取 `period_start..period_end`，排除 `period_close/year_close` 类型。
+- 写入 `inventory_difference = closing_value - gl_inventory_value`、`cogs_difference = cogs_amount - gl_cogs_amount`，状态 `closed` 并记录审计。
+
+### 重开
+
+`POST /api/v1/inventory/cost-periods/:id/reopen`，body `{ "reason": "..." }`，权限 `inventory.cost.close`。
+
+- 仅 `closed` 可重开；原因 trim 后必填，空原因 400 `REASON_REQUIRED`，非 closed 返回 409 `CONFLICT`。
+- 重开置 `open`，记录 `reopened_at/by/reason`；保留旧快照行，下次关闭覆盖。
+- 重开和关闭均不生成 GL 凭证；快照覆盖，不保留历史版本。
+
+### 期间锁账
+
+- 平台检查 `internal/platform/costperiod.EnsureOpen` 按单据日期年月查询 `status='closed'` 的成本期间。
+- 销售发货、采购收货、销售退货、采购退货、成本调整在事务内写入库存前调用；命中返回 409 `COST_PERIOD_CLOSED`，整单回滚，无库存/单据/凭证副作用。
+- 库存流水日期口径统一为单据日期当天 12:00；历史 `now()` 流水不迁移、不重算。
+
+### 期间报表
+
+`GET /api/v1/inventory/cost-periods` 按年/状态列出 `{items,total}`；`GET /api/v1/inventory/cost-periods/:id` 返回表头 + 明细行。金额 4 位、数量 6 位字符串，日期 `YYYY-MM-DD`，空明细数组为 `[]`。
+
 ## 负库存策略
 
 - **禁止负库存**：`on_hand`、`reserved`、`available` 均不得为负；数据库约束保留。
@@ -180,8 +219,12 @@
 | GET | `/api/v1/inventory/valuation` | `inventory.cost.read` |
 | GET | `/api/v1/inventory/cogs` | `inventory.cost.read` |
 | GET | `/api/v1/inventory/reconciliation` | `inventory.cost.read` |
+| GET | `/api/v1/inventory/cost-periods` | `inventory.cost.read` |
+| GET | `/api/v1/inventory/cost-periods/:id` | `inventory.cost.read` |
+| POST | `/api/v1/inventory/cost-periods/close` | `inventory.cost.close` |
+| POST | `/api/v1/inventory/cost-periods/:id/reopen` | `inventory.cost.close` |
 
-- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。
+- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。迁移 30 新增 `inventory.cost.close`，用于关闭/重开成本期间。
 - 读取按租户和数据范围过滤；成本调整写入要求当前租户、可访问组织，并写审计。
 - 编码规则：`cost_adjustment` -> `CA`，日期 `yyyyMMdd`，4 位日重置；GL 凭证继续使用 `gl_voucher`。
 
@@ -190,10 +233,11 @@
 - 单元测试覆盖成本调整计算、行校验、对账差额/容差/负余额、采购退货负价值边界和全退正残差边界。
 - `pnpm test:api:stage4c` 使用专用库 `mlf_erp_stage4c_test`，每次 DROP/CREATE + migrate/seed/demo，API 端口 18097，运行 `TestStage4C` 15 个子测试。
 - 子测试覆盖估值基线、成本上调/下调、多行净额 0、校验、期间关闭回滚、权限、幂等、估值/COGS 筛选、负库存、销售/采购退货、租户/数据范围、列表/详情契约。
+- `pnpm test:api:stage4c2` 使用专用库 `mlf_erp_stage4c2_test`，API 端口 18099，一次重置后运行 Stage 4C + 4C2：`TestStage4C2` 9 个子测试覆盖关闭快照数学、幂等、期间锁账、重开原因、列表/详情、权限、未来月份/GL 关闭、COGS 来源和重开重算。
 
 ## 已知限制
 
-- 月结成本冻结、COGS 重算、成本差异结转和历史成本修复在 4C-2；当前只有当前日期对账，无历史期间快照。
+- 月结成本冻结/期间锁账和期间报表已在 4C-2A 完成；COGS 重算、成本差异结转、历史成本修复和期间快照版本历史在 4C-2B。当前只有当前日期对账，历史期间使用月结快照。
 - 成本调整不接审批；通过权限、原因、审计和不可变单据控制。
 - GL 库存科目为租户+组织级，不能按仓库/物料直接对账；差异只能定位到组织，再通过估值明细分析。
 - 对账不支持按历史日期重建库存估值/GL；`as_of` 只是报表时间戳，当前库存和当前已过账总账（含未来日期凭证）均纳入比较。
