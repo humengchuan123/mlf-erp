@@ -305,24 +305,323 @@
             />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="月结成本" name="periods">
+          <div class="toolbar">
+            <el-select v-model="costPeriodYear" class="toolbar__filter" @change="loadCostPeriods">
+              <el-option
+                v-for="year in costPeriodYears"
+                :key="year"
+                :label="`${year} 年`"
+                :value="year"
+              />
+            </el-select>
+            <el-button type="primary" plain :disabled="costPeriodsLoading" @click="loadCostPeriods">
+              刷新期间
+            </el-button>
+            <template v-if="canCloseCostPeriod">
+              <el-select v-model="closeMonth" class="toolbar__filter" placeholder="选择月份">
+                <el-option v-for="month in 12" :key="month" :label="`${month} 月`" :value="month" />
+              </el-select>
+              <el-button type="warning" :loading="closing" :disabled="closing" @click="closeCostPeriod()">
+                关闭 {{ costPeriodYear }} 年 {{ closeMonth }} 月
+              </el-button>
+            </template>
+          </div>
+
+          <el-alert type="info" :closable="false" show-icon class="report-alert">
+            <span>
+              月结成本按库存流水重建；已关闭期间将锁账，期间内发货、收货、退货和成本调整会被拒绝，需先重开。
+            </span>
+          </el-alert>
+
+          <el-alert v-if="costPeriodsError" type="error" :closable="false" show-icon class="report-alert">
+            <span>月结成本加载失败：{{ costPeriodsError }}</span>
+            <el-button link type="primary" :disabled="costPeriodsLoading" @click="loadCostPeriods">
+              重试
+            </el-button>
+          </el-alert>
+
+          <template v-else>
+            <div class="summary">
+              <span>期间数：{{ costPeriodRows.length }}</span>
+              <span>已关闭：{{ closedPeriodCount }}</span>
+            </div>
+
+            <el-table
+              v-if="costPeriodsLoading || costPeriodRows.length > 0"
+              v-loading="costPeriodsLoading"
+              :data="costPeriodRows"
+              border
+              stripe
+            >
+              <el-table-column label="月份" width="90">
+                <template #default="{ row }">
+                  {{ row.year }}-{{ String(row.month).padStart(2, '0') }}
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="row.status === 'closed' ? 'success' : 'warning'" size="small">
+                    {{ row.status === 'closed' ? '已关闭' : '开放' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="期初" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.opening_value) }}</template>
+              </el-table-column>
+              <el-table-column label="入库" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.inbound_value) }}</template>
+              </el-table-column>
+              <el-table-column label="出库" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.outbound_value) }}</template>
+              </el-table-column>
+              <el-table-column label="调整" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.adjustment_value) }}</template>
+              </el-table-column>
+              <el-table-column label="期末" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.closing_value) }}</template>
+              </el-table-column>
+              <el-table-column label="COGS" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.cogs_amount) }}</template>
+              </el-table-column>
+              <el-table-column label="库存差异" width="130" align="right">
+                <template #default="{ row }">
+                  <el-tag :type="differenceTag(row.inventory_difference)" size="small">
+                    {{ formatMoney(row.inventory_difference) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="COGS 差异" width="130" align="right">
+                <template #default="{ row }">
+                  <el-tag :type="differenceTag(row.cogs_difference)" size="small">
+                    {{ formatMoney(row.cogs_difference) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="关闭时间" min-width="180">
+                <template #default="{ row }">{{ formatDateTime(row.closed_at) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="150" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="openCostPeriodDetail(row)">详情</el-button>
+                  <el-button
+                    v-if="canCloseCostPeriod && row.status === 'open'"
+                    link
+                    type="warning"
+                    @click="closeCostPeriod(row.year, row.month)"
+                  >
+                    关闭
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-empty v-else description="暂无月结成本数据" :image-size="80" />
+          </template>
+
+          <el-drawer v-model="costPeriodDetailVisible" title="月结成本详情" size="75%" destroy-on-close>
+            <div v-loading="costPeriodDetailLoading" class="period-detail">
+              <el-alert
+                v-if="costPeriodDetailError"
+                type="error"
+                :closable="false"
+                show-icon
+                class="report-alert"
+              >
+                <span>月结成本详情加载失败：{{ costPeriodDetailError }}</span>
+              </el-alert>
+
+              <template v-if="costPeriodDetail">
+                <div class="period-detail__header">
+                  <div class="period-detail__title">
+                    {{ costPeriodDetail.year }} 年 {{ costPeriodDetail.month }} 月
+                    <el-tag
+                      :type="costPeriodDetail.status === 'closed' ? 'success' : 'warning'"
+                      size="small"
+                    >
+                      {{ costPeriodDetail.status === 'closed' ? '已关闭' : '开放' }}
+                    </el-tag>
+                  </div>
+                  <el-button
+                    v-if="canCloseCostPeriod && costPeriodDetail.status === 'closed'"
+                    type="warning"
+                    plain
+                    @click="openReopenDialog(costPeriodDetail)"
+                  >
+                    重开期间
+                  </el-button>
+                </div>
+
+                <el-alert
+                  v-if="costPeriodDetail.status === 'closed'"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                  class="report-alert"
+                  title="该期间已锁账，库存反写（发货、收货、退货、成本调整）将被拒绝，需先重开。"
+                />
+
+                <el-descriptions :column="3" border class="period-detail__summary">
+                  <el-descriptions-item label="期间">
+                    {{ costPeriodDetail.period_start }} ~ {{ costPeriodDetail.period_end }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="关闭时间">
+                    {{ formatDateTime(costPeriodDetail.closed_at) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="关闭人">
+                    {{ costPeriodDetail.closed_by || '-' }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="期初价值">
+                    {{ formatMoney(costPeriodDetail.opening_value) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="入库价值">
+                    {{ formatMoney(costPeriodDetail.inbound_value) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="出库价值">
+                    {{ formatMoney(costPeriodDetail.outbound_value) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="调整价值">
+                    {{ formatMoney(costPeriodDetail.adjustment_value) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="期末价值">
+                    {{ formatMoney(costPeriodDetail.closing_value) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="COGS">
+                    {{ formatMoney(costPeriodDetail.cogs_amount) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="GL 库存余额">
+                    {{ formatMoney(costPeriodDetail.gl_inventory_value) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="GL COGS">
+                    {{ formatMoney(costPeriodDetail.gl_cogs_amount) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="库存差异">
+                    <el-tag :type="differenceTag(costPeriodDetail.inventory_difference)" size="small">
+                      {{ formatMoney(costPeriodDetail.inventory_difference) }}
+                    </el-tag>
+                  </el-descriptions-item>
+                  <el-descriptions-item label="COGS 差异">
+                    <el-tag :type="differenceTag(costPeriodDetail.cogs_difference)" size="small">
+                      {{ formatMoney(costPeriodDetail.cogs_difference) }}
+                    </el-tag>
+                  </el-descriptions-item>
+                  <el-descriptions-item
+                    v-if="costPeriodDetail.reopen_reason"
+                    label="重开原因"
+                    :span="2"
+                  >
+                    {{ costPeriodDetail.reopen_reason }}
+                  </el-descriptions-item>
+                </el-descriptions>
+
+                <el-table :data="costPeriodDetail.lines ?? []" border stripe show-overflow-tooltip>
+                  <el-table-column prop="warehouse_name" label="仓库" min-width="140" />
+                  <el-table-column label="物料" min-width="200">
+                    <template #default="{ row }">
+                      {{ row.material_code }} {{ row.material_name }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="期初数量" width="120" align="right">
+                    <template #default="{ row }">{{ formatQty(row.opening_qty) }}</template>
+                  </el-table-column>
+                  <el-table-column label="期初价值" width="120" align="right">
+                    <template #default="{ row }">{{ formatMoney(row.opening_value) }}</template>
+                  </el-table-column>
+                  <el-table-column label="入库数量" width="120" align="right">
+                    <template #default="{ row }">{{ formatQty(row.inbound_qty) }}</template>
+                  </el-table-column>
+                  <el-table-column label="入库价值" width="120" align="right">
+                    <template #default="{ row }">{{ formatMoney(row.inbound_value) }}</template>
+                  </el-table-column>
+                  <el-table-column label="出库数量" width="120" align="right">
+                    <template #default="{ row }">{{ formatQty(row.outbound_qty) }}</template>
+                  </el-table-column>
+                  <el-table-column label="出库价值" width="120" align="right">
+                    <template #default="{ row }">{{ formatMoney(row.outbound_value) }}</template>
+                  </el-table-column>
+                  <el-table-column label="调整" width="120" align="right">
+                    <template #default="{ row }">{{ formatMoney(row.adjustment_value) }}</template>
+                  </el-table-column>
+                  <el-table-column label="期末数量" width="120" align="right">
+                    <template #default="{ row }">{{ formatQty(row.closing_qty) }}</template>
+                  </el-table-column>
+                  <el-table-column label="期末价值" width="120" align="right">
+                    <template #default="{ row }">{{ formatMoney(row.closing_value) }}</template>
+                  </el-table-column>
+                  <el-table-column label="COGS" width="120" align="right">
+                    <template #default="{ row }">{{ formatMoney(row.cogs_amount) }}</template>
+                  </el-table-column>
+                </el-table>
+                <el-empty
+                  v-if="(costPeriodDetail.lines ?? []).length === 0"
+                  description="暂无期间明细"
+                  :image-size="80"
+                />
+              </template>
+              <el-empty
+                v-else-if="!costPeriodDetailLoading && !costPeriodDetailError"
+                description="暂无期间数据"
+                :image-size="80"
+              />
+            </div>
+          </el-drawer>
+
+          <el-dialog
+            v-model="reopenDialogVisible"
+            title="重开成本期间"
+            width="480px"
+            :show-close="!reopening"
+            :close-on-click-modal="!reopening"
+          >
+            <el-form label-width="90px">
+              <el-form-item label="期间">
+                {{ reopenTarget ? `${reopenTarget.year} 年 ${reopenTarget.month} 月` : '-' }}
+              </el-form-item>
+              <el-form-item label="重开原因" required>
+                <el-input
+                  v-model="reopenReason"
+                  type="textarea"
+                  :rows="4"
+                  maxlength="500"
+                  show-word-limit
+                  placeholder="请输入重开原因（必填）"
+                />
+              </el-form-item>
+            </el-form>
+            <template #footer>
+              <el-button :disabled="reopening" @click="reopenDialogVisible = false">取消</el-button>
+              <el-button
+                type="warning"
+                :loading="reopening"
+                :disabled="reopening || !reopenReason.trim()"
+                @click="submitReopen"
+              >
+                确认重开
+              </el-button>
+            </template>
+          </el-dialog>
+        </el-tab-pane>
       </el-tabs>
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
   ApiError,
   inventoryApi,
   masterDataApi,
+  type CostPeriod,
   type InventoryCOGS,
   type InventoryReconciliation,
   type InventoryValuation,
   type Material,
   type Warehouse
 } from '@mlf-erp/sdk'
+import { useAuthStore } from '@/stores/auth'
 
 interface ValuationFilters {
   warehouse_id: string
@@ -381,6 +680,37 @@ const reconciliationLoaded = ref(false)
 const reconciliationError = ref('')
 let reconciliationRequest = 0
 
+const authStore = useAuthStore()
+const canCloseCostPeriod = computed(() => authStore.hasPermission('inventory.cost.close'))
+
+const costPeriodNow = new Date()
+const costPeriodYear = ref(costPeriodNow.getUTCFullYear())
+const costPeriodYears = Array.from(
+  { length: 11 },
+  (_, index) => costPeriodNow.getUTCFullYear() - 5 + index
+)
+const closeMonth = ref(costPeriodNow.getUTCMonth() + 1)
+const costPeriodRows = ref<CostPeriod[]>([])
+const costPeriodsLoading = ref(false)
+const costPeriodsLoaded = ref(false)
+const costPeriodsError = ref('')
+const closedPeriodCount = computed(
+  () => costPeriodRows.value.filter((item) => item.status === 'closed').length
+)
+const closing = ref(false)
+let costPeriodsRequest = 0
+
+const costPeriodDetailVisible = ref(false)
+const costPeriodDetail = ref<CostPeriod | null>(null)
+const costPeriodDetailLoading = ref(false)
+const costPeriodDetailError = ref('')
+let costPeriodDetailRequest = 0
+
+const reopenDialogVisible = ref(false)
+const reopenTarget = ref<CostPeriod | null>(null)
+const reopenReason = ref('')
+const reopening = ref(false)
+
 function currentMonthRange(): [string, string] {
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
@@ -404,7 +734,7 @@ function formatQty(value: string | number | null | undefined) {
   return Number.isFinite(parsed) ? parsed.toFixed(6) : '-'
 }
 
-function formatDateTime(value: string) {
+function formatDateTime(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString() : '-'
 }
 
@@ -579,6 +909,128 @@ async function loadReconciliation() {
   }
 }
 
+function padMonth(value: number) {
+  return String(value).padStart(2, '0')
+}
+
+function costPeriodErrorMessage(reason: unknown, fallback: string) {
+  if (
+    reason instanceof ApiError &&
+    (reason.code === 'COST_PERIOD_CLOSED' || reason.code === 'PERIOD_CLOSED')
+  ) {
+    return `${reason.message || '期间已关闭'}（成本或 GL 期间已关闭，请先重开期间；库存反写已被拒绝）`
+  }
+  return reason instanceof Error ? reason.message : fallback
+}
+
+function differenceTag(value: string): 'success' | 'danger' {
+  return Number(value) === 0 ? 'success' : 'danger'
+}
+
+async function loadCostPeriods() {
+  const request = ++costPeriodsRequest
+  costPeriodsLoading.value = true
+  costPeriodsError.value = ''
+  try {
+    const result = await inventoryApi.costPeriods({ year: costPeriodYear.value })
+    if (request !== costPeriodsRequest) return
+    costPeriodRows.value = result.items
+    costPeriodsLoaded.value = true
+  } catch (error) {
+    if (request !== costPeriodsRequest) return
+    costPeriodsError.value = costPeriodErrorMessage(error, '加载月结成本失败')
+  } finally {
+    if (request === costPeriodsRequest) {
+      costPeriodsLoading.value = false
+    }
+  }
+}
+
+async function openCostPeriodDetail(period: CostPeriod) {
+  costPeriodDetailVisible.value = true
+  const request = ++costPeriodDetailRequest
+  costPeriodDetailLoading.value = true
+  costPeriodDetailError.value = ''
+  costPeriodDetail.value = null
+  try {
+    const result = await inventoryApi.costPeriod(period.id)
+    if (request !== costPeriodDetailRequest) return
+    costPeriodDetail.value = result
+  } catch (error) {
+    if (request !== costPeriodDetailRequest) return
+    costPeriodDetailError.value = costPeriodErrorMessage(error, '加载月结成本详情失败')
+  } finally {
+    if (request === costPeriodDetailRequest) {
+      costPeriodDetailLoading.value = false
+    }
+  }
+}
+
+async function closeCostPeriod(year = costPeriodYear.value, month = closeMonth.value) {
+  const existing = costPeriodRows.value.find(
+    (item) => item.year === year && item.month === month
+  )
+  const wasClosed = existing?.status === 'closed'
+  try {
+    await ElMessageBox.confirm(
+      `确认关闭 ${year}-${padMonth(month)} 成本期间？关闭后该期间库存反写将被拒绝；重复关闭会幂等返回现有快照。`,
+      '关闭成本期间',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  closing.value = true
+  try {
+    const result = await inventoryApi.closeCostPeriod({ year, month })
+    ElMessage.success(
+      wasClosed
+        ? `${year}-${padMonth(month)} 已关闭，已幂等返回现有成本快照`
+        : `${year}-${padMonth(month)} 成本期间已关闭，期间已锁账`
+    )
+    if (costPeriodDetail.value?.id === result.id) {
+      costPeriodDetail.value = result
+    }
+    await loadCostPeriods()
+  } catch (error) {
+    ElMessage.error(costPeriodErrorMessage(error, '关闭成本期间失败'))
+  } finally {
+    closing.value = false
+  }
+}
+
+function openReopenDialog(period: CostPeriod | null) {
+  if (!period) return
+  reopenTarget.value = period
+  reopenReason.value = ''
+  reopenDialogVisible.value = true
+}
+
+async function submitReopen() {
+  if (!reopenTarget.value) return
+  const reason = reopenReason.value.trim()
+  if (!reason) {
+    ElMessage.warning('重开原因必填')
+    return
+  }
+  reopening.value = true
+  try {
+    const result = await inventoryApi.reopenCostPeriod(reopenTarget.value.id, { reason })
+    if (costPeriodDetail.value?.id === result.id) {
+      costPeriodDetail.value = result
+    }
+    reopenDialogVisible.value = false
+    reopenTarget.value = null
+    reopenReason.value = ''
+    ElMessage.success('成本期间已重开，期间库存反写已恢复')
+    await loadCostPeriods()
+  } catch (error) {
+    ElMessage.error(costPeriodErrorMessage(error, '重开成本期间失败'))
+  } finally {
+    reopening.value = false
+  }
+}
+
 function onTabChange(tab: string | number) {
   const name = String(tab)
   if (name === 'valuation' && !valuationLoaded.value && !valuationLoading.value) {
@@ -589,6 +1041,9 @@ function onTabChange(tab: string | number) {
   }
   if (name === 'reconciliation' && !reconciliationLoaded.value && !reconciliationLoading.value) {
     loadReconciliation()
+  }
+  if (name === 'periods' && !costPeriodsLoaded.value && !costPeriodsLoading.value) {
+    loadCostPeriods()
   }
 }
 
@@ -651,5 +1106,29 @@ onMounted(() => {
   margin-bottom: 16px;
   color: #b45309;
   font-size: 13px;
+}
+
+.period-detail {
+  min-height: 140px;
+}
+
+.period-detail__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.period-detail__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.period-detail__summary {
+  margin-bottom: 16px;
 }
 </style>

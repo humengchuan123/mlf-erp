@@ -129,6 +129,64 @@ export interface InventoryReconciliation {
   items: OrganizationReconciliation[]
 }
 
+export type CostPeriodStatus = 'open' | 'closed'
+
+export interface CostPeriodLine {
+  id: string
+  warehouse_id: string
+  warehouse_name: string
+  material_id: string
+  material_code: string
+  material_name: string
+  opening_qty: string
+  opening_value: string
+  inbound_qty: string
+  inbound_value: string
+  outbound_qty: string
+  outbound_value: string
+  adjustment_value: string
+  closing_qty: string
+  closing_value: string
+  cogs_amount: string
+}
+
+export interface CostPeriod {
+  id: string
+  tenant_id: string
+  year: number
+  month: number
+  period_start: string
+  period_end: string
+  status: CostPeriodStatus
+  opening_value: string
+  inbound_value: string
+  outbound_value: string
+  adjustment_value: string
+  closing_value: string
+  cogs_amount: string
+  gl_inventory_value: string
+  gl_cogs_amount: string
+  inventory_difference: string
+  cogs_difference: string
+  closed_at: string | null
+  closed_by: string
+  reopened_at: string | null
+  reopened_by: string
+  reopen_reason: string
+  created_at: string
+  updated_at: string
+  lines?: CostPeriodLine[]
+}
+
+export interface CloseCostPeriodInput {
+  year: number
+  month: number
+}
+
+export interface ReopenCostPeriodInput {
+  reason: string
+}
+
 function queryString(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -164,5 +222,17 @@ export const inventoryApi = {
   },
   reconciliation(): Promise<InventoryReconciliation> {
     return api.get<InventoryReconciliation>('/inventory/reconciliation')
+  },
+  costPeriods(params: { year?: number; status?: string; page?: number; page_size?: number } = {}): Promise<Paged<CostPeriod>> {
+    return api.get<Paged<CostPeriod>>(`/inventory/cost-periods${queryString(params)}`)
+  },
+  costPeriod(id: string): Promise<CostPeriod> {
+    return api.get<CostPeriod>(`/inventory/cost-periods/${id}`)
+  },
+  closeCostPeriod(input: CloseCostPeriodInput): Promise<CostPeriod> {
+    return api.post<CostPeriod>('/inventory/cost-periods/close', input)
+  },
+  reopenCostPeriod(id: string, input: ReopenCostPeriodInput): Promise<CostPeriod> {
+    return api.post<CostPeriod>(`/inventory/cost-periods/${id}/reopen`, input)
   }
 }

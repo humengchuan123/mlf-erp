@@ -369,7 +369,20 @@ assertFile('apps/web/src/views/inventory/CostReportView.vue', [
   '负库存记录数',
   '即使总差额为 0，对账结果仍视为不平衡',
   'const cogsDateRange = ref<[string, string] | null>',
-  '重试加载主数据'
+  '重试加载主数据',
+  '月结成本',
+  'inventoryApi.costPeriods',
+  'inventoryApi.costPeriod(',
+  'inventoryApi.closeCostPeriod',
+  'inventoryApi.reopenCostPeriod',
+  'inventory.cost.close',
+  'costPeriodsRequest',
+  'closeMonth',
+  'reopenReason',
+  'COST_PERIOD_CLOSED',
+  'PERIOD_CLOSED',
+  '该期间已锁账',
+  '已幂等返回现有成本快照'
 ])
 
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])
@@ -557,16 +570,28 @@ assertFile('packages/sdk/src/inventory.ts', [
   'InventoryCOGS',
   'InventoryReconciliation',
   'OrganizationReconciliation',
+  'export interface CostPeriodLine {',
+  'export interface CostPeriod {',
+  'export interface CloseCostPeriodInput {',
+  'export interface ReopenCostPeriodInput {',
+  "export type CostPeriodStatus = 'open' | 'closed'",
   'costAdjustments',
   'costAdjustment(',
   'createCostAdjustment',
   'valuation(',
   'cogs(',
   'reconciliation(',
+  'costPeriods(',
+  'costPeriod(',
+  'closeCostPeriod(',
+  'reopenCostPeriod(',
   '/inventory/cost-adjustments',
   '/inventory/valuation',
   '/inventory/cogs',
   '/inventory/reconciliation',
+  '/inventory/cost-periods',
+  '/inventory/cost-periods/close',
+  '/inventory/cost-periods/${id}/reopen',
   'idempotencyKey'
 ])
 
@@ -631,7 +656,21 @@ assertFile('api/openapi.yaml', [
   'OrganizationReconciliation:',
   'InventoryReconciliation:',
   'ADJUSTMENT_INVALID',
-  'GL_CONFLICT'
+  'GL_CONFLICT',
+  'version: 1.5.0',
+  '/inventory/cost-periods:',
+  '/inventory/cost-periods/{id}:',
+  '/inventory/cost-periods/close:',
+  '/inventory/cost-periods/{id}/reopen:',
+  'CostPeriodLine:',
+  'CostPeriod:',
+  'CloseCostPeriodInput:',
+  'ReopenCostPeriodInput:',
+  'CostPeriodListResponse:',
+  'CostPeriodResponse:',
+  'inventory.cost.close',
+  'PERIOD_CLOSED',
+  'CONFLICT'
 ])
 
 assertFile('packages/sdk/src/gl.ts', [

@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.4.0
+  version: 1.5.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4C-1 API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4C-1 + Stage 4C-2A API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -13,6 +13,8 @@ info:
     approval history, and order approve/reject actions with approval comments and rejection reasons.
     Stage 4C-1 adds inventory cost adjustments, inventory valuation, COGS detail, and
     inventory-to-GL reconciliation report endpoints under /inventory.
+    Stage 4C-2A adds monthly inventory cost period snapshots, idempotent close/reopen, and
+    cost period list/detail endpoints under /inventory.
 servers:
   - url: /api/v1
 security:
@@ -1550,6 +1552,175 @@ paths:
                 $ref: '#/components/schemas/InventoryReconciliationResponse'
         '403':
           description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/cost-periods:
+    get:
+      summary: List monthly inventory cost periods
+      description: >-
+        Requires inventory.cost.read. Returns cost period snapshots for a year, optionally
+        filtered by status. Each item contains header totals; lines are only included on detail,
+        close and reopen responses. A period is tenant-wide and its snapshot is rebuildable from
+        inventory transactions; closed periods lock inventory write-backs.
+      parameters:
+        - in: query
+          name: year
+          required: false
+          schema:
+            type: integer
+        - in: query
+          name: status
+          required: false
+          schema:
+            type: string
+            enum: [open, closed]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostPeriodListResponse'
+        '400':
+          description: BAD_REQUEST for an invalid year or status query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/cost-periods/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get a monthly inventory cost period with lines
+      description: >-
+        Requires inventory.cost.read. Returns the period header plus all warehouse/material
+        snapshot lines (opening, inbound, outbound, adjustment, closing and COGS).
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostPeriodResponse'
+        '400':
+          description: BAD_REQUEST when the id path parameter is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.cost.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Cost period not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/cost-periods/close:
+    post:
+      summary: Close a monthly inventory cost period
+      description: >-
+        Requires inventory.cost.close. Rebuilds the monthly cost snapshot (opening, inbound,
+        outbound, adjustment, closing, COGS and GL differences) in a single transaction.
+        Closing an already closed period is idempotent and returns the existing snapshot.
+        The period cannot be later than the current UTC month, and closing is rejected when
+        the GL period is closed. After closing, inventory write-backs in the period are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloseCostPeriodInput'
+      responses:
+        '200':
+          description: Cost period closed, or the existing snapshot when already closed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostPeriodResponse'
+        '400':
+          description: >-
+            BAD_REQUEST for an invalid year or month, or a period later than the current UTC
+            month.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.cost.close permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Cost period not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: >-
+            PERIOD_CLOSED when the GL period is closed; CONFLICT when the cost period state
+            conflicts with the close request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/cost-periods/{id}/reopen:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Reopen a closed monthly inventory cost period
+      description: >-
+        Requires inventory.cost.close. Reopens a closed period with a mandatory reason. The
+        snapshot rows are preserved and overwritten by the next close; no GL voucher is generated.
+        After reopening, inventory write-backs in the period are allowed again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReopenCostPeriodInput'
+      responses:
+        '200':
+          description: Cost period reopened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostPeriodResponse'
+        '400':
+          description: >-
+            BAD_REQUEST for an invalid id; REASON_REQUIRED when the reopen reason is empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.cost.close permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Cost period not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: CONFLICT when the cost period is not closed
           content:
             application/json:
               schema:
@@ -4113,6 +4284,170 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/InventoryReconciliation'
+    CostPeriodLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        opening_qty:
+          type: string
+          description: Opening quantity, 6 decimal places.
+        opening_value:
+          type: string
+          description: Opening value, 4 decimal places.
+        inbound_qty:
+          type: string
+          description: Inbound quantity during the period, 6 decimal places.
+        inbound_value:
+          type: string
+          description: Inbound value during the period, 4 decimal places.
+        outbound_qty:
+          type: string
+          description: Outbound quantity during the period, 6 decimal places.
+        outbound_value:
+          type: string
+          description: Outbound value during the period, 4 decimal places.
+        adjustment_value:
+          type: string
+          description: Net cost adjustment value during the period, 4 decimal places.
+        closing_qty:
+          type: string
+          description: Closing quantity (opening + inbound - outbound), 6 decimal places.
+        closing_value:
+          type: string
+          description: >-
+            Closing value (opening + inbound - outbound + adjustment), 4 decimal places.
+        cogs_amount:
+          type: string
+          description: Net COGS for the warehouse/material in the period, 4 decimal places.
+    CostPeriod:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        year:
+          type: integer
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+        period_start:
+          type: string
+          format: date
+        period_end:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [open, closed]
+        opening_value:
+          type: string
+          description: Opening inventory value, 4 decimal places.
+        inbound_value:
+          type: string
+          description: Inbound value during the period, 4 decimal places.
+        outbound_value:
+          type: string
+          description: Outbound value during the period, 4 decimal places.
+        adjustment_value:
+          type: string
+          description: Net cost adjustment value during the period, 4 decimal places.
+        closing_value:
+          type: string
+          description: Closing inventory value, 4 decimal places.
+        cogs_amount:
+          type: string
+          description: Net COGS (sales shipments minus sales returns), 4 decimal places.
+        gl_inventory_value:
+          type: string
+          description: GL 1405 closing balance at period_end, 4 decimal places.
+        gl_cogs_amount:
+          type: string
+          description: GL 6401 net movement during the period, 4 decimal places.
+        inventory_difference:
+          type: string
+          description: closing_value - gl_inventory_value, 4 decimal places.
+        cogs_difference:
+          type: string
+          description: cogs_amount - gl_cogs_amount, 4 decimal places.
+        closed_at:
+          type: [string, 'null']
+          format: date-time
+        closed_by:
+          type: string
+        reopened_at:
+          type: [string, 'null']
+          format: date-time
+        reopened_by:
+          type: string
+        reopen_reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        lines:
+          type: array
+          description: Present on detail, close and reopen responses; omitted from list items.
+          items:
+            $ref: '#/components/schemas/CostPeriodLine'
+    CloseCostPeriodInput:
+      type: object
+      required: [year, month]
+      properties:
+        year:
+          type: integer
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+    ReopenCostPeriodInput:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: Required reopen reason.
+    CostPeriodResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CostPeriod'
+    CostPeriodListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/CostPeriod'
+                total:
+                  type: integer
     ExchangeRate:
       type: object
       properties:
