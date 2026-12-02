@@ -14,6 +14,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
 	systemapp "github.com/mlf-erp/mlf-erp/internal/modules/system/app"
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
+	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
 	"github.com/shopspring/decimal"
@@ -353,6 +354,8 @@ func (h *CostHandler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid input")
 	case errors.Is(err, domain.ErrConflict):
 		httpx.Error(c, http.StatusConflict, "CONFLICT", "cost adjustment is in conflict")
+	case errors.Is(err, costperiod.ErrClosed):
+		httpx.Error(c, http.StatusConflict, "COST_PERIOD_CLOSED", "inventory cost period is closed")
 	case errors.Is(err, gldomain.ErrPeriodClosed):
 		httpx.Error(c, http.StatusConflict, "PERIOD_CLOSED", "accounting period is closed")
 	case errors.Is(err, gldomain.ErrConflict), errors.Is(err, gldomain.ErrDuplicateSource):

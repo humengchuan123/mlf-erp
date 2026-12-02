@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/sales/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
@@ -202,6 +203,10 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 	}
 	defer tx.Rollback(ctx)
 
+	if err := costperiod.EnsureOpen(ctx, tx, shipment.TenantID, shipment.ShipmentDate); err != nil {
+		return err
+	}
+
 	args := []any{shipment.TenantID, shipment.OrderID}
 	where := "o.tenant_id = $1 AND o.id = $2"
 	appendScope(&where, &args, "o", filter)
@@ -369,10 +374,11 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 			INSERT INTO erp.inventory_transactions (
 				id, tenant_id, org_id, warehouse_id, material_id, direction, biz_type,
 				biz_id, biz_code, quantity, unit_cost, amount, occurred_at, created_by
-			) VALUES ($1,$2,$3,$4,$5,'out','sales_shipment',$6,$7,$8,$9,$10,now(),$11)`,
+			) VALUES ($1,$2,$3,$4,$5,'out','sales_shipment',$6,$7,$8,$9,$10,
+			          ($11::date + time '12:00'),$12)`,
 			uuid.NewString(), shipment.TenantID, shipment.OrgID, shipment.WarehouseID, line.MaterialID,
 			shipment.ID, shipment.Code, line.Quantity.String(), line.UnitCost.String(),
-			line.CostAmount.String(), shipment.CreatedBy,
+			line.CostAmount.String(), shipment.ShipmentDate, shipment.CreatedBy,
 		); err != nil {
 			return fmt.Errorf("insert inventory transaction: %w", err)
 		}

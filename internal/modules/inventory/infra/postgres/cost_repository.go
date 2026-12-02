@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
@@ -43,6 +44,10 @@ func (r *CostRepository) CreateCostAdjustment(
 		return fmt.Errorf("begin cost adjustment: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if err := costperiod.EnsureOpen(ctx, tx, tenantID, adjustment.AdjustmentDate); err != nil {
+		return err
+	}
 
 	lines := make([]*domain.CostAdjustmentLine, len(adjustment.Lines))
 	for i, line := range adjustment.Lines {

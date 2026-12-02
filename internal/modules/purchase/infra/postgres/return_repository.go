@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
@@ -152,6 +153,10 @@ func (r *ReturnRepository) Create(
 		ret.VoucherCode = ""
 	}
 
+	if err := costperiod.EnsureOpen(ctx, tx, tenantID, ret.ReturnDate); err != nil {
+		return nil, err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.purchase_returns (
 			id, tenant_id, org_id, code, receipt_id, receipt_code, order_id, order_code,
@@ -259,10 +264,11 @@ func (r *ReturnRepository) Create(
 			INSERT INTO erp.inventory_transactions (
 				id, tenant_id, org_id, warehouse_id, material_id, direction, biz_type,
 				biz_id, biz_code, quantity, unit_cost, amount, occurred_at, created_by
-			) VALUES ($1,$2,$3,$4,$5,'out','purchase_return',$6,$7,$8,$9,$10,now(),$11)`,
+			) VALUES ($1,$2,$3,$4,$5,'out','purchase_return',$6,$7,$8,$9,$10,
+			          ($11::date + time '12:00'),$12)`,
 			uuid.NewString(), tenantID, ret.OrgID, ret.WarehouseID, line.MaterialID,
 			ret.ID, ret.Code, line.Quantity.String(), line.UnitCost.String(),
-			line.CostAmount.String(), userID,
+			line.CostAmount.String(), ret.ReturnDate, userID,
 		); err != nil {
 			return nil, fmt.Errorf("insert inventory transaction: %w", err)
 		}

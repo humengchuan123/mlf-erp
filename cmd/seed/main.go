@@ -72,6 +72,7 @@ var permissions = []struct {
 	{"inventory.transaction.read", "查看库存流水", "inventory", "api"},
 	{"inventory.cost.read", "查看成本", "inventory", "api"},
 	{"inventory.cost.write", "管理成本调整", "inventory", "api"},
+	{"inventory.cost.close", "关闭成本期间", "inventory", "api"},
 	{"sales.order.read", "查看销售订单", "sales", "api"},
 	{"sales.order.write", "管理销售订单", "sales", "api"},
 	{"sales.order.approve", "审批销售订单", "sales", "api"},

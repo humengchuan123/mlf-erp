@@ -18,6 +18,7 @@ import (
 	systemapp "github.com/mlf-erp/mlf-erp/internal/modules/system/app"
 	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
+	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
@@ -698,6 +699,8 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "OVER_RETURN", "return quantity exceeds remaining shipment quantity")
 	case errors.Is(err, domain.ErrInsufficientStock):
 		httpx.Error(c, http.StatusConflict, "INSUFFICIENT_STOCK", "insufficient inventory")
+	case errors.Is(err, costperiod.ErrClosed):
+		httpx.Error(c, http.StatusConflict, "COST_PERIOD_CLOSED", "inventory cost period is closed")
 	case errors.Is(err, domain.ErrInvalidStatus):
 		httpx.Error(c, http.StatusConflict, "INVALID_STATUS", "order or shipment status does not allow this operation")
 	case errors.Is(err, domain.ErrConflict):
