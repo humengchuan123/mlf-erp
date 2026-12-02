@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -307,8 +307,8 @@ pnpm test:api:stage4b
 # Resets its dedicated mlf_erp_stage4c_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4c
 
-# Stage 4C-2A API integration test (monthly cost close, period lock, reopen)
-# Resets its dedicated mlf_erp_stage4c2_test database and runs Stage 4C + 4C2 in one pass.
+# Stage 4C-2A/4C-2B API integration test (monthly cost close, period lock, variance carry-forward)
+# Resets its dedicated mlf_erp_stage4c2_test database and runs Stage 4C + 4C2 + 4C2B in one pass.
 pnpm test:api:stage4c2
 
 # Docker
@@ -538,15 +538,28 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
   - `GET /api/v1/inventory/cost-periods/:id`：表头 + 明细行。
   - `POST /api/v1/inventory/cost-periods/close`、`POST /api/v1/inventory/cost-periods/:id/reopen`。
 - SDK `inventoryApi`、OpenAPI 1.5.0 和成本报表页“月结成本”页签同步；页面支持关闭、查看详情/明细、带原因重开和锁账提示。
-- 接口测试：`pnpm test:api:stage4c2`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4c2_test`，端口 18099，一次重置后运行 Stage 4C + 4C2 两个套件。
-- 已知限制：差异自动结转、COGS 历史重算、历史成本修复和期间快照版本历史在 4C-2B；需按月份顺序关闭成本期间，关闭较晚月份不会冻结较早的 open 月份（回填写入仍可发生）；关闭事务与已开始的库存写入之间没有共享锁，并发窗口内可能漏记快照；GL 库存科目仍为租户/组织级，期间明细按仓库/物料。
+- 接口测试：`pnpm test:api:stage4c2`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4c2_test`，端口 18099，一次重置后运行 Stage 4C + 4C2 + 4C2B 三个套件。
+- 已知限制：COGS 历史重算、历史成本修复和期间快照版本历史仍在后续阶段；需按月份顺序关闭成本期间，关闭较晚月份不会冻结较早的 open 月份（回填写入仍可发生）；关闭事务与已开始的库存写入之间没有共享锁，并发窗口内可能漏记快照；GL 库存科目仍为租户/组织级，期间明细按仓库/物料。
+
+### Stage 4C-2B 成本差异结转与期间重开
+
+- 迁移 31 为 `erp.inventory_cost_periods` 增加 `variance_amount`、`variance_voucher_code`、`reversal_voucher_code`。
+- 关闭成本期间时，若 `|closing_value - gl_inventory_value| > 0.01`，在同一事务内自动生成平衡凭证并绑定期间：差额为负（GL 1405 高于库存估值）借 `cost_adjustment` 6402、贷 `inventory` 1405；差额为正时借贷相反。
+- 差异凭证类型/来源为 `cost_period_variance`，来源单号 `CP-YYYY-MM`，凭证日期为期间月末；期间记录最近一次差异金额和凭证号。金额在 0.01 以内不生成凭证。
+- 重开已关闭期间自动生成反向差异凭证：类型/来源 `cost_period_variance_reversal`，来源单号 `CP-YYYY-MM-R`，记录 `reversal_voucher_code`，同时把状态恢复为 `open`；原差异凭证保留。
+- 再次关闭重新计算差异并生成新的差异凭证，清空 `reversal_voucher_code`；同一期间可保留多次关闭/重开的历史凭证，但当前仅暴露最近一次差异/冲回凭证号。
+- 关闭幂等：已关闭期间重复关闭返回同一快照和差异凭证，不新增凭证或期间行。
+- 差异结转后 GL 1405 与期间 `closing_value` 一致；重开后差异凭证与冲回凭证对 1405 的净影响为 0。
+- API/SDK/OpenAPI/前端同步新增差异金额、差异凭证号和冲回凭证号；成本报表“月结成本”页签展示并提示结转/冲回。
+- 接口测试：`TestStage4C2B` 7 个子测试覆盖负/正差异方向、重开冲回、再次关闭、幂等、零差异、权限和错误请求；脚本继续使用 `pnpm test:api:stage4c2`。
+- 已知限制：COGS 差异仍只报告、不自动调整；差异凭证为租户级汇总，GL 库存科目仍为组织级；重开只冲回最近一次差异，历史差异/冲回凭证保留但不提供版本对比；历史 `now()` 库存流水不修复。
 
 ### 工程与交付
 
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4C/4C2 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步
@@ -558,6 +571,6 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 数据范围管理 API/UI。
 - 登录限流、token version、httpOnly Cookie 评估。
 - Redis、MinIO、RabbitMQ 适配器。
-- Outbox Worker、MRP/成本差异结转/COGS 重算服务。
+- Outbox Worker、MRP/COGS 重算服务。
 - 报表引擎、离线 License/安装器。
 - OpenAPI 生成 SDK、前端 ESLint/Prettier、单元/E2E 测试。

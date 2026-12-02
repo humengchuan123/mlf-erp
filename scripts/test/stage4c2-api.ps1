@@ -131,14 +131,14 @@ try {
     if (-not (Get-Process -Id $process.Id -ErrorAction SilentlyContinue)) {
         throw "API process $($process.Id) exited before tests started"
     }
-    Write-Host 'Running Stage 4C + 4C2 API integration tests...'
+    Write-Host 'Running Stage 4C + 4C2 + 4C2B API integration tests...'
     $env:TEST_API_BASE_URL = "http://localhost:$apiPort"
-    go test -tags=integration ./tests/api -run 'TestStage4C|TestStage4C2' -count=1 -v
+    go test -tags=integration ./tests/api -run 'TestStage4C|TestStage4C2|TestStage4C2B' -count=1 -v
     if ($LASTEXITCODE -ne 0) {
         $testFailed = $true
-        throw 'Stage 4C + 4C2 API integration tests failed'
+        throw 'Stage 4C + 4C2 + 4C2B API integration tests failed'
     }
-    Write-Host 'Stage 4C + 4C2 API integration tests passed.'
+    Write-Host 'Stage 4C + 4C2 + 4C2B API integration tests passed.'
 } catch {
     $testFailed = $true
     Write-Host "Test run failed: $($_.Exception.Message)"
