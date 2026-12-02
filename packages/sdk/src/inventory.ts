@@ -168,6 +168,9 @@ export interface CostPeriod {
   gl_cogs_amount: string
   inventory_difference: string
   cogs_difference: string
+  variance_amount: string
+  variance_voucher_code: string
+  reversal_voucher_code: string
   closed_at: string | null
   closed_by: string
   reopened_at: string | null

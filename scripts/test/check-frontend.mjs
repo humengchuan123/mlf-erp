@@ -382,7 +382,17 @@ assertFile('apps/web/src/views/inventory/CostReportView.vue', [
   'COST_PERIOD_CLOSED',
   'PERIOD_CLOSED',
   '该期间已锁账',
-  '已幂等返回现有成本快照'
+  '已幂等返回现有成本快照',
+  '差异金额',
+  '差异凭证',
+  '冲回凭证',
+  'variance_amount',
+  'variance_voucher_code',
+  'reversal_voucher_code',
+  '已生成差异凭证',
+  '差异在容差内，无凭证',
+  '已冲回差异凭证',
+  '正数表示存货价值高于 GL'
 ])
 
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])
@@ -573,6 +583,9 @@ assertFile('packages/sdk/src/inventory.ts', [
   'export interface CostPeriodLine {',
   'export interface CostPeriod {',
   'lines: CostPeriodLine[]',
+  'variance_amount',
+  'variance_voucher_code',
+  'reversal_voucher_code',
   'export interface CloseCostPeriodInput {',
   'export interface ReopenCostPeriodInput {',
   "export type CostPeriodStatus = 'open' | 'closed'",
@@ -658,7 +671,11 @@ assertFile('api/openapi.yaml', [
   'InventoryReconciliation:',
   'ADJUSTMENT_INVALID',
   'GL_CONFLICT',
-  'version: 1.5.0',
+  'version: 1.6.0',
+  'Stage 4C-2B adds cost period variance carryforward',
+  'variance_amount:',
+  'variance_voucher_code:',
+  'reversal_voucher_code:',
   '/inventory/cost-periods:',
   '/inventory/cost-periods/{id}:',
   '/inventory/cost-periods/close:',

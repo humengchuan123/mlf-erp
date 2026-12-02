@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.5.0
+  version: 1.6.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4C-1 + Stage 4C-2A API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -15,6 +15,8 @@ info:
     inventory-to-GL reconciliation report endpoints under /inventory.
     Stage 4C-2A adds monthly inventory cost period snapshots, idempotent close/reopen, and
     cost period list/detail endpoints under /inventory.
+    Stage 4C-2B adds cost period variance carryforward on close and reversal on reopen,
+    including the variance amount and variance/reversal GL voucher codes on cost periods.
 servers:
   - url: /api/v1
 security:
@@ -4388,6 +4390,22 @@ components:
         cogs_difference:
           type: string
           description: cogs_amount - gl_cogs_amount, 4 decimal places.
+        variance_amount:
+          type: string
+          description: >-
+            Inventory difference carried forward to GL on close
+            (closing_value - gl_inventory_value), 4 decimal places; zero when the
+            difference is within tolerance.
+        variance_voucher_code:
+          type: string
+          description: >-
+            GL voucher code posted for the variance on close; empty when the
+            difference is within tolerance and no voucher is generated.
+        reversal_voucher_code:
+          type: string
+          description: >-
+            GL voucher code reversing the variance voucher on reopen; empty when
+            no variance voucher was posted.
         closed_at:
           type: [string, 'null']
           format: date-time

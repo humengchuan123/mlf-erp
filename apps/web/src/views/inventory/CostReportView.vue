@@ -399,6 +399,15 @@
                   </el-tag>
                 </template>
               </el-table-column>
+              <el-table-column label="差异金额" width="130" align="right">
+                <template #default="{ row }">{{ formatMoney(row.variance_amount) }}</template>
+              </el-table-column>
+              <el-table-column label="差异凭证" width="170">
+                <template #default="{ row }">{{ row.variance_voucher_code || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="冲回凭证" width="170">
+                <template #default="{ row }">{{ row.reversal_voucher_code || '-' }}</template>
+              </el-table-column>
               <el-table-column label="关闭时间" min-width="180">
                 <template #default="{ row }">{{ formatDateTime(row.closed_at) }}</template>
               </el-table-column>
@@ -505,6 +514,15 @@
                       {{ formatMoney(costPeriodDetail.cogs_difference) }}
                     </el-tag>
                   </el-descriptions-item>
+                  <el-descriptions-item label="差异金额">
+                    {{ formatMoney(costPeriodDetail.variance_amount) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="差异凭证">
+                    {{ costPeriodDetail.variance_voucher_code || '-' }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="冲回凭证">
+                    {{ costPeriodDetail.reversal_voucher_code || '-' }}
+                  </el-descriptions-item>
                   <el-descriptions-item
                     v-if="costPeriodDetail.reopen_reason"
                     label="重开原因"
@@ -513,6 +531,10 @@
                     {{ costPeriodDetail.reopen_reason }}
                   </el-descriptions-item>
                 </el-descriptions>
+
+                <div class="period-detail__note">
+                  差异金额为期末存货价值与 GL 库存余额之差：正数表示存货价值高于 GL，关闭时补记存货（借记 1405）并贷记成本调整；负数表示存货价值低于 GL，关闭时冲减存货（贷记 1405）并借记成本调整。重开期间会生成冲回凭证，方向与关闭时相反。
+                </div>
 
                 <el-table :data="costPeriodDetail.lines ?? []" border stripe show-overflow-tooltip>
                   <el-table-column prop="warehouse_name" label="仓库" min-width="140" />
@@ -983,10 +1005,13 @@ async function closeCostPeriod(year = costPeriodYear.value, month = closeMonth.v
   closing.value = true
   try {
     const result = await inventoryApi.closeCostPeriod({ year, month })
+    const varianceMessage = result.variance_voucher_code
+      ? `已生成差异凭证 ${result.variance_voucher_code}`
+      : '差异在容差内，无凭证'
     ElMessage.success(
       wasClosed
-        ? `${year}-${padMonth(month)} 已关闭，已幂等返回现有成本快照`
-        : `${year}-${padMonth(month)} 成本期间已关闭，期间已锁账`
+        ? `${year}-${padMonth(month)} 已关闭，已幂等返回现有成本快照；${varianceMessage}`
+        : `${year}-${padMonth(month)} 成本期间已关闭，期间已锁账；${varianceMessage}`
     )
     if (costPeriodDetail.value?.id === result.id) {
       costPeriodDetail.value = result
@@ -1022,7 +1047,11 @@ async function submitReopen() {
     reopenDialogVisible.value = false
     reopenTarget.value = null
     reopenReason.value = ''
-    ElMessage.success('成本期间已重开，期间库存反写已恢复')
+    ElMessage.success(
+      result.reversal_voucher_code
+        ? `成本期间已重开，期间库存反写已恢复；已冲回差异凭证 ${result.reversal_voucher_code}`
+        : '成本期间已重开，期间库存反写已恢复'
+    )
     await loadCostPeriods()
   } catch (error) {
     ElMessage.error(costPeriodErrorMessage(error, '重开成本期间失败'))
@@ -1130,5 +1159,11 @@ onMounted(() => {
 
 .period-detail__summary {
   margin-bottom: 16px;
+}
+
+.period-detail__note {
+  margin-bottom: 16px;
+  color: #b45309;
+  font-size: 13px;
 }
 </style>
