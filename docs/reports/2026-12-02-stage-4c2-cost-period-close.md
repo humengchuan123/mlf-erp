@@ -5,7 +5,7 @@
 > 功能/测试 HEAD：`1a07ab7`（SDK/OpenAPI/前端）；测试与文档为本次 `test(stage-4c2): add cost period close tests and docs` 提交
 > 设计：`docs/superpowers/specs/2026-12-02-stage-4c2-cost-period-close-design.md`
 > 计划：`docs/superpowers/plans/2026-12-02-stage-4c2-cost-period-close.md`
-> 状态：开发完成；9 个专项接口子测试、Stage 4C + 4C2 专用库脚本、干净库 Stage 3B–4C2 全链路、数据核对和静态检查通过；最终规格/质量审阅待进行。
+> 状态：开发完成；10 个专项接口子测试、Stage 4C + 4C2 专用库脚本、干净库 Stage 3B–4C2 全链路、数据核对和静态检查通过；最终规格/质量审阅待进行。
 
 ---
 
@@ -143,21 +143,22 @@ SQL 使用 `($n::date + time '12:00')`。历史数据可能仍是 `now()`，本�
 
 `pnpm test:api:stage4c2`（专用库 `mlf_erp_stage4c2_test`，每次 DROP/CREATE + migrate/seed/demo，API 端口 18099，一次重置后运行 Stage 4C + 4C2）：
 
-- `TestStage4C2` **9/9 PASS**，包内 2.06s。
-- `TestStage4C` **15/15 PASS**，包内 3.65s。
-- 包总耗时 5.803s。
+- `TestStage4C2` **10/10 PASS**：第一次 2.16s，第二次 2.15s。
+- `TestStage4C` **15/15 PASS**：第一次 3.76s，第二次 3.61s。
+- 包总耗时：第一次 6.965s，第二次 5.851s；两次连续运行均通过。
 
 `TestStage4C2` 子测试：
 
-1. `close current month creates snapshot`：关闭当前月，校验状态、表头/明细、行数学、表头合计、存货/COGS 差异。
+1. `close current month creates snapshot`：关闭当前月，校验状态、表头/明细、行数学、表头合计、存货/COGS 差异；另取试算平衡表 1405 `closing` 与 6401 `period_debit - period_credit`，独立核对快照 GL 字段。
 2. `close is idempotent`：重复关闭返回同一 ID/数值/明细，期间行唯一。
 3. `closed period rejects inventory writes`：关闭后发货、收货、销售退货、采购退货、成本调整均 409 `COST_PERIOD_CLOSED`，流水/单据/调整/凭证/余额无变化。
 4. `reopen requires reason and restores writes`：空原因 400 `REASON_REQUIRED`；重开成功且恢复成本调整；再关闭包含新调整。
-5. `list and detail contract`：`{items,total}`、年/状态筛选、明细数组、4/6 位金额数量、404/非法 ID/非法查询。
+5. `list and detail contract`：`{items,total}`、年/状态筛选、列表/明细 `lines` 数组、4/6 位金额数量、404/非法 ID/非法查询。
 6. `permissions`：`demo_dept` 列表/详情/关闭/重开 403；admin 可读且幂等关闭。
 7. `future month and GL closed`：未来月份和非法月份 400；GL 关闭时成本关闭 409 `PERIOD_CLOSED`，成本期间保持 open；恢复 GL。
 8. `snapshot COGS matches source`：受控物料发货 40、退货 10，快照行 COGS = 30；期初/入库/出库/期末数量和金额精确匹配；表头 COGS = 明细合计。
 9. `reopen then close recomputes`：重开、成本调整、再关闭；同一期间 ID，调整/期末价值按调整额更新，COGS 不变，期间行唯一。
+10. `empty month serializes empty lines`：关闭无库存流水的 2020-01，关闭/详情响应均返回 `lines: []` 而非省略或 `null`，表头金额为 0；随后重开清理。
 
 > 说明：Go 测试文件按文件名排序，`stage4c2_test.go` 在 `stage4c_test.go` 之前执行。`TestStage4C2` 结束时会重开当前成本期间，避免后续 `TestStage4C` 的库存写入被锁；关闭/重开行为已在子测试内断言。
 
@@ -169,10 +170,10 @@ SQL 使用 `($n::date + time '12:00')`。历史数据可能仍是 `now()`，本�
 go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 ```
 
-结果：**PASS**，包耗时 `62.377s`。
+结果：**PASS**，包耗时 `48.364s`。
 
 - Stage 3B、3BAnonymous、3C、3D、3E、3F、3G、3H、3I、3J、3K、4A、4B、4C2、4C 全部通过。
-- `TestStage4C2` 2.72s，9/9；`TestStage4C` 4.58s，15/15。
+- `TestStage4C2` 2.30s，10/10；`TestStage4C` 4.25s，15/15。
 - 全链路结束后通过 API 重新关闭当前成本期间，用于数据核对。
 
 ### 6.3 数据核对
@@ -180,16 +181,16 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 | 指标 | 结果 |
 |---|---|
 | `schema_migrations` | 版本 30，`dirty = false` |
-| 成本期间 | 1 个（2026-12），`closed`；open 0 |
+| 成本期间 | 2 行：2026-12 `closed`（10 行明细）；2020-01 `open`（空期间测试清理后保留，0 行） |
 | 期间明细行 | 10 |
-| 表头 vs 明细合计 | 期初/入库/出库/调整/期末/COGS 差额均为 `0.0000` |
+| 表头 vs 明细合计 | 两个期间期初/入库/出库/调整/期末/COGS 差额均为 `0.0000` |
 | 重复 `(tenant_id, year, month)` | 0 |
 | 新销售/采购/退货/调整流水日期 | `occurred_at::date` 与单据日期不一致 0 条（5 类） |
 | 关闭期间写入 | 关闭后创建的销售发货/采购收货/销售退货/采购退货/成本调整单据 0 条 |
 | 负库存余额 | 0 |
 | 库存估值 vs GL 1405 | 13829.9957 vs 13829.9964，差额 `-0.0007`（容差 0.01 内） |
-| 期间 `inventory_difference` | `0.0000` |
-| 期间 `cogs_difference` | `0.0000` |
+| 期间 `inventory_difference` | 两个期间均 `0.0000` |
+| 期间 `cogs_difference` | 两个期间均 `0.0000` |
 
 > 库存流水 `occurred_at` 统一为单据日期 12:00，而 `closed_at` 是关闭时刻，因此不能用 `occurred_at > closed_at` 判断反写；数据核对改用来源单据 `created_at > closed_at`，5 类单据均为 0。
 
@@ -211,7 +212,7 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 
 - 最终规格审阅：**待进行**。
 - 最终质量审阅：**待进行**。
-- 本任务未修改生产代码、SDK、OpenAPI 或前端；仅新增接口测试/脚本并更新文档、路线图和报告。
+- 本任务未修改 SDK、OpenAPI 或前端；修改期间 HTTP 响应使 `lines` 始终序列化为数组，并更新接口测试与文档。
 - 审阅重点建议：期间关闭锁顺序、重开后再关闭的覆盖语义、GL 期间检查、日期口径、权限/审计、测试对共享夹具的状态恢复。
 
 ## 8. 已知限制
@@ -221,6 +222,7 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - 重开不生成 GL 凭证；再次关闭覆盖快照，不保留版本历史。
 - 期间差异只是报告值，不自动过账。
 - GL 库存科目为租户/组织级；期间明细按仓库/物料，差异不能直接追到 GL 分录。
-- 关闭前需避免并发库存写入；当前通过期间行锁和“关闭后拒绝写入”保证一致性，但未实现长事务排队提示。
+- 关闭前需避免并发库存写入；当前通过期间行锁和“关闭后拒绝写入”保证一致性，但关闭事务与已开始的库存写入之间没有共享锁，并发窗口内仍可能漏记快照，也未实现长事务排队提示。
+- 关闭较晚月份不会自动冻结较早的 open 月份；回填到较早 open 月份的库存写入仍会被允许，导致期间链不连续。需要按月份顺序关闭，才能得到可追溯的冻结链。
 - 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户权限断言覆盖，不是双租户端到端测试。
 - 专用脚本和干净库均依赖本地 Docker PostgreSQL；干净库全链路耗时约 1 分钟。

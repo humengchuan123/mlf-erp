@@ -539,7 +539,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
   - `POST /api/v1/inventory/cost-periods/close`、`POST /api/v1/inventory/cost-periods/:id/reopen`。
 - SDK `inventoryApi`、OpenAPI 1.5.0 和成本报表页“月结成本”页签同步；页面支持关闭、查看详情/明细、带原因重开和锁账提示。
 - 接口测试：`pnpm test:api:stage4c2`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4c2_test`，端口 18099，一次重置后运行 Stage 4C + 4C2 两个套件。
-- 已知限制：差异自动结转、COGS 历史重算、历史成本修复和期间快照版本历史在 4C-2B；关闭期间不与库存写入并发；GL 库存科目仍为租户/组织级，期间明细按仓库/物料。
+- 已知限制：差异自动结转、COGS 历史重算、历史成本修复和期间快照版本历史在 4C-2B；需按月份顺序关闭成本期间，关闭较晚月份不会冻结较早的 open 月份（回填写入仍可发生）；关闭事务与已开始的库存写入之间没有共享锁，并发窗口内可能漏记快照；GL 库存科目仍为租户/组织级，期间明细按仓库/物料。
 
 ### 工程与交付
 

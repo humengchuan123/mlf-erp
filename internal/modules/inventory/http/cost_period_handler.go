@@ -90,7 +90,7 @@ type costPeriodResponse struct {
 	ReopenReason        string                   `json:"reopen_reason"`
 	CreatedAt           time.Time                `json:"created_at"`
 	UpdatedAt           time.Time                `json:"updated_at"`
-	Lines               []costPeriodLineResponse `json:"lines,omitempty"`
+	Lines               []costPeriodLineResponse `json:"lines"`
 }
 
 type costPeriodListResponse struct {
@@ -228,6 +228,7 @@ func toCostPeriodResponse(item *domain.CostPeriod, withLines bool) costPeriodRes
 		ReopenReason:        item.ReopenReason,
 		CreatedAt:           item.CreatedAt,
 		UpdatedAt:           item.UpdatedAt,
+		Lines:               make([]costPeriodLineResponse, 0),
 	}
 	if !withLines {
 		return response

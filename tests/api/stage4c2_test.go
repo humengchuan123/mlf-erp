@@ -95,6 +95,7 @@ func TestStage4C2(t *testing.T) {
 			t.Fatalf("close response has empty id: %v", snapshot)
 		}
 		stage4C2ExpectSnapshot(t, snapshot, periodID, tenantID, adminID, year, month, periodStart, periodEnd)
+		stage4C2ExpectGLDifference(t, admin, snapshot, periodStart, periodEnd)
 		detail := stage4C2Period(t, admin, periodID)
 		stage4C2ExpectSnapshot(t, detail, periodID, tenantID, adminID, year, month, periodStart, periodEnd)
 		if got, want := len(stage4CItems(t, detail, "lines")), len(stage4CItems(t, snapshot, "lines")); got != want {
@@ -331,6 +332,11 @@ func TestStage4C2(t *testing.T) {
 		if stage4C2FindPeriod(allItems, year, month) == nil {
 			t.Fatalf("current cost period not found in list: %v", allItems)
 		}
+		for _, item := range allItems {
+			if got := len(stage4BArray(t, item, "lines")); got != 0 {
+				t.Fatalf("list item lines = %d, want empty array", got)
+			}
+		}
 
 		closed := stage4C2Periods(t, admin, "year="+strconv.Itoa(year)+"&status=closed")
 		closedItems := stage4CItems(t, closed, "items")
@@ -552,6 +558,55 @@ func TestStage4C2(t *testing.T) {
 			t.Fatalf("cost period rows for %04d-%02d after recompute = %d, want 1", year, month, matches)
 		}
 	})
+
+	// 10. A month without inventory movements closes with an explicit empty
+	// lines array, not an omitted field. Use an early empty year so the test
+	// does not depend on the current month's fixture data.
+	t.Run("empty month serializes empty lines", func(t *testing.T) {
+		const emptyYear = 2020
+		const emptyMonth = 1
+		ensureTestYear(t, admin, emptyYear)
+		emptyPeriods := getArray(admin, "/finance/periods?year="+strconv.Itoa(emptyYear), http.StatusOK)
+		var emptyGLPeriod map[string]any
+		for _, period := range emptyPeriods {
+			if periodMonth, ok := period["month"].(float64); ok && int(periodMonth) == emptyMonth {
+				emptyGLPeriod = period
+				break
+			}
+		}
+		if emptyGLPeriod == nil {
+			t.Fatalf("GL period %04d-%02d not found", emptyYear, emptyMonth)
+		}
+		if text(emptyGLPeriod, "status") == "closed" {
+			admin.mustPost("/finance/periods/"+text(emptyGLPeriod, "id")+"/reopen", nil, http.StatusOK)
+		}
+
+		empty := stage4C2Close(t, admin, emptyYear, emptyMonth)
+		emptyID := text(empty, "id")
+		if emptyID == "" {
+			t.Fatalf("empty period close response has empty id: %v", empty)
+		}
+		if got := text(empty, "status"); got != "closed" {
+			t.Fatalf("empty period status = %q, want closed", got)
+		}
+		if lines := stage4BArray(t, empty, "lines"); len(lines) != 0 {
+			t.Fatalf("empty period close lines = %d, want []", len(lines))
+		}
+		detail := stage4C2Period(t, admin, emptyID)
+		if lines := stage4BArray(t, detail, "lines"); len(lines) != 0 {
+			t.Fatalf("empty period detail lines = %d, want []", len(lines))
+		}
+		for _, key := range []string{
+			"opening_value", "inbound_value", "outbound_value", "adjustment_value",
+			"closing_value", "cogs_amount", "inventory_difference", "cogs_difference",
+		} {
+			if got := number(t, empty, key); !nearlyEqual(got, 0) {
+				t.Fatalf("empty period %s = %v, want 0", key, got)
+			}
+		}
+
+		stage4C2Reopen(t, admin, emptyID, "stage4c2 empty period cleanup")
+	})
 }
 
 func stage4C2Close(t *testing.T, c *client, year, month int) map[string]any {
@@ -723,6 +778,27 @@ func stage4C2ExpectSnapshot(
 	if math.Abs(number(t, snapshot, "inventory_difference")) > 0.01+0.0001 {
 		t.Logf("cost period inventory_difference = %v (reported, not required to be zero)",
 			number(t, snapshot, "inventory_difference"))
+	}
+}
+
+// stage4C2ExpectGLDifference independently re-derives the snapshot's GL
+// inventory and COGS values from the trial balance instead of trusting the
+// fields returned by the cost period endpoints.
+func stage4C2ExpectGLDifference(t *testing.T, c *client, snapshot map[string]any, periodStart, periodEnd string) {
+	t.Helper()
+	report := c.mustGet(
+		"/finance/reports/trial-balance?start_date="+periodStart+"&end_date="+periodEnd,
+		http.StatusOK,
+	)
+	inventoryRow := findTrialRow(t, report, "1405")
+	cogsRow := findTrialRow(t, report, "6401")
+
+	if got, want := number(t, inventoryRow, "closing"), number(t, snapshot, "gl_inventory_value"); !nearlyEqual(got, want) {
+		t.Fatalf("trial balance 1405 closing = %v, cost period gl_inventory_value = %v", got, want)
+	}
+	cogsNet := number(t, cogsRow, "period_debit") - number(t, cogsRow, "period_credit")
+	if want := number(t, snapshot, "gl_cogs_amount"); !nearlyEqual(cogsNet, want) {
+		t.Fatalf("trial balance 6401 period net = %v, cost period gl_cogs_amount = %v", cogsNet, want)
 	}
 }
 
