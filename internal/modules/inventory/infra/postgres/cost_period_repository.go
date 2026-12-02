@@ -17,16 +17,21 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+type CodeGenerator interface {
+	Next(ctx context.Context, tenantID, entity string) (string, error)
+}
+
 // CostPeriodRepository builds and reads tenant-wide monthly cost snapshots.
 // Cost periods are tenant-wide; organization data scope is not applied here and
 // access is controlled by the inventory.cost.read / inventory.cost.close
 // permissions.
 type CostPeriodRepository struct {
-	db *pgxpool.Pool
+	db    *pgxpool.Pool
+	codes CodeGenerator
 }
 
-func NewCostPeriodRepository(db *pgxpool.Pool) *CostPeriodRepository {
-	return &CostPeriodRepository{db: db}
+func NewCostPeriodRepository(db *pgxpool.Pool, codes CodeGenerator) *CostPeriodRepository {
+	return &CostPeriodRepository{db: db, codes: codes}
 }
 
 type costPeriodQuerier interface {
@@ -40,6 +45,7 @@ const costPeriodSelect = `
 	       adjustment_value::text, closing_value::text, cogs_amount::text,
 	       gl_inventory_value::text, gl_cogs_amount::text,
 	       inventory_difference::text, cogs_difference::text,
+	       variance_amount::text, variance_voucher_code, reversal_voucher_code,
 	       closed_at, COALESCE(closed_by::text, ''),
 	       reopened_at, COALESCE(reopened_by::text, ''),
 	       reopen_reason, created_at, updated_at
@@ -97,7 +103,7 @@ func (r *CostPeriodRepository) Get(
 // closed period is idempotent and returns the stored snapshot unchanged.
 func (r *CostPeriodRepository) Close(
 	ctx context.Context,
-	_ scope.Filter,
+	filter scope.Filter,
 	tenantID, userID string,
 	year, month int,
 ) (*domain.CostPeriod, error) {
@@ -233,20 +239,53 @@ func (r *CostPeriodRepository) Close(
 	inventoryDifference := closing.Sub(glInventory).Round(4)
 	cogsDifference := cogs.Sub(glCogs).Round(4)
 
+	varianceAmount := decimal.Zero
+	varianceVoucherCode := ""
+	if inventoryDifference.Abs().GreaterThan(costPeriodVarianceTolerance) {
+		orgID, err := costPeriodVoucherOrgID(ctx, tx, tenantID, filter.OrgID)
+		if err != nil {
+			return nil, err
+		}
+		voucherCode, err := r.nextGLVoucherCode(ctx, tenantID)
+		if err != nil {
+			return nil, fmt.Errorf("generate inventory cost period variance voucher code: %w", err)
+		}
+		if err := glpost.PostCostPeriodVariance(ctx, tx, glpost.CostPeriodVariancePosting{
+			TenantID:    tenantID,
+			OrgID:       orgID,
+			VoucherCode: voucherCode,
+			SourceID:    uuid.NewString(),
+			SourceCode:  fmt.Sprintf("CP-%04d-%02d", year, month),
+			CreatedBy:   userID,
+			VoucherDate: periodEnd,
+			Amount:      inventoryDifference,
+		}); err != nil {
+			if errors.Is(err, gldomain.ErrPeriodClosed) {
+				return nil, domain.ErrPeriodClosed
+			}
+			return nil, fmt.Errorf("post inventory cost period variance: %w", err)
+		}
+		varianceAmount = inventoryDifference
+		varianceVoucherCode = voucherCode
+	}
+
 	if _, err := tx.Exec(ctx, `
 		UPDATE erp.inventory_cost_periods
 		SET opening_value = $3, inbound_value = $4, outbound_value = $5,
 		    adjustment_value = $6, closing_value = $7, cogs_amount = $8,
 		    gl_inventory_value = $9, gl_cogs_amount = $10,
 		    inventory_difference = $11, cogs_difference = $12,
-		    status = 'closed', closed_at = now(), closed_by = $13,
+		    variance_amount = $13, variance_voucher_code = $14,
+		    reversal_voucher_code = '',
+		    status = 'closed', closed_at = now(), closed_by = $15,
 		    updated_at = now()
 		WHERE tenant_id = $1 AND id = $2`,
 		tenantID, periodID,
 		opening.String(), inbound.String(), outbound.String(),
 		adjustment.String(), closing.String(), cogs.String(),
 		glInventory.String(), glCogs.String(),
-		inventoryDifference.String(), cogsDifference.String(), userID,
+		inventoryDifference.String(), cogsDifference.String(),
+		varianceAmount.String(), varianceVoucherCode, userID,
 	); err != nil {
 		return nil, fmt.Errorf("update inventory cost period close: %w", err)
 	}
@@ -263,7 +302,7 @@ func (r *CostPeriodRepository) Close(
 
 func (r *CostPeriodRepository) Reopen(
 	ctx context.Context,
-	_ scope.Filter,
+	filter scope.Filter,
 	tenantID, id, userID, reason string,
 ) (*domain.CostPeriod, error) {
 	reason = strings.TrimSpace(reason)
@@ -281,11 +320,17 @@ func (r *CostPeriodRepository) Reopen(
 	defer tx.Rollback(ctx)
 
 	var status string
+	var year, month int
+	var varianceAmountRaw, varianceVoucherCode, reversalVoucherCode string
 	err = tx.QueryRow(ctx, `
-		SELECT status
+		SELECT status, year, month, variance_amount::text,
+		       variance_voucher_code, reversal_voucher_code
 		FROM erp.inventory_cost_periods
 		WHERE tenant_id = $1 AND id = $2
-		FOR UPDATE`, tenantID, id).Scan(&status)
+		FOR UPDATE`, tenantID, id).Scan(
+		&status, &year, &month, &varianceAmountRaw,
+		&varianceVoucherCode, &reversalVoucherCode,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -296,12 +341,41 @@ func (r *CostPeriodRepository) Reopen(
 		return nil, domain.ErrConflict
 	}
 
+	if varianceVoucherCode != "" && reversalVoucherCode == "" {
+		orgID, err := costPeriodVoucherOrgID(ctx, tx, tenantID, filter.OrgID)
+		if err != nil {
+			return nil, err
+		}
+		voucherCode, err := r.nextGLVoucherCode(ctx, tenantID)
+		if err != nil {
+			return nil, fmt.Errorf("generate inventory cost period variance reversal voucher code: %w", err)
+		}
+		periodEnd := time.Date(year, time.Month(month)+1, 0, 0, 0, 0, 0, time.UTC)
+		if err := glpost.PostCostPeriodVariance(ctx, tx, glpost.CostPeriodVariancePosting{
+			TenantID:    tenantID,
+			OrgID:       orgID,
+			VoucherCode: voucherCode,
+			SourceID:    uuid.NewString(),
+			SourceCode:  fmt.Sprintf("CP-%04d-%02d-R", year, month),
+			CreatedBy:   userID,
+			VoucherDate: periodEnd,
+			Amount:      decimal.RequireFromString(varianceAmountRaw),
+			Reversal:    true,
+		}); err != nil {
+			if errors.Is(err, gldomain.ErrPeriodClosed) {
+				return nil, domain.ErrPeriodClosed
+			}
+			return nil, fmt.Errorf("post inventory cost period variance reversal: %w", err)
+		}
+		reversalVoucherCode = voucherCode
+	}
+
 	if _, err := tx.Exec(ctx, `
 		UPDATE erp.inventory_cost_periods
 		SET status = 'open', reopened_at = now(), reopened_by = $3,
-		    reopen_reason = $4, updated_at = now()
+		    reopen_reason = $4, reversal_voucher_code = $5, updated_at = now()
 		WHERE tenant_id = $1 AND id = $2`,
-		tenantID, id, userID, reason,
+		tenantID, id, userID, reason, reversalVoucherCode,
 	); err != nil {
 		return nil, fmt.Errorf("update inventory cost period reopen: %w", err)
 	}
@@ -314,6 +388,38 @@ func (r *CostPeriodRepository) Reopen(
 		return nil, fmt.Errorf("commit inventory cost period reopen: %w", err)
 	}
 	return item, nil
+}
+
+var costPeriodVarianceTolerance = decimal.RequireFromString("0.01")
+
+func (r *CostPeriodRepository) nextGLVoucherCode(ctx context.Context, tenantID string) (string, error) {
+	if r.codes == nil {
+		return "", domain.ErrInvalidInput
+	}
+	return r.codes.Next(ctx, tenantID, "gl_voucher")
+}
+
+// costPeriodVoucherOrgID keeps the variance voucher in the actor's
+// organization when available. Cost periods are tenant-wide, so an actor
+// without an organization falls back to the tenant's root organization.
+func costPeriodVoucherOrgID(ctx context.Context, tx pgx.Tx, tenantID, preferred string) (string, error) {
+	if preferred != "" {
+		return preferred, nil
+	}
+	var orgID string
+	err := tx.QueryRow(ctx, `
+		SELECT id::text
+		FROM erp.organizations
+		WHERE tenant_id = $1
+		ORDER BY (parent_id IS NULL) DESC, path, id
+		LIMIT 1`, tenantID).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrInvalidInput
+	}
+	if err != nil {
+		return "", fmt.Errorf("load organization for inventory cost period variance: %w", err)
+	}
+	return orgID, nil
 }
 
 func buildCostPeriodLines(
@@ -515,12 +621,14 @@ func scanCostPeriod(row costPeriodScanner) (*domain.CostPeriod, error) {
 	item := &domain.CostPeriod{}
 	var opening, inbound, outbound, adjustment, closing, cogs string
 	var glInventory, glCogs, inventoryDifference, cogsDifference string
+	var varianceAmount string
 	var closedAt, reopenedAt *time.Time
 	if err := row.Scan(
 		&item.ID, &item.TenantID, &item.Year, &item.Month,
 		&item.PeriodStart, &item.PeriodEnd, &item.Status,
 		&opening, &inbound, &outbound, &adjustment, &closing, &cogs,
 		&glInventory, &glCogs, &inventoryDifference, &cogsDifference,
+		&varianceAmount, &item.VarianceVoucherCode, &item.ReversalVoucherCode,
 		&closedAt, &item.ClosedBy, &reopenedAt, &item.ReopenedBy,
 		&item.ReopenReason, &item.CreatedAt, &item.UpdatedAt,
 	); err != nil {
@@ -536,6 +644,7 @@ func scanCostPeriod(row costPeriodScanner) (*domain.CostPeriod, error) {
 	item.GLCogsAmount = decimal.RequireFromString(glCogs)
 	item.InventoryDifference = decimal.RequireFromString(inventoryDifference)
 	item.COGSDifference = decimal.RequireFromString(cogsDifference)
+	item.VarianceAmount = decimal.RequireFromString(varianceAmount)
 	item.ClosedAt = closedAt
 	item.ReopenedAt = reopenedAt
 	item.Lines = make([]*domain.CostPeriodLine, 0)

@@ -30,6 +30,7 @@
 - `000028_approval_skip_actions`：审批动作新增 `skip` 类型及跳过步骤唯一索引，用于记录申请人自审批步骤被自动跳过。Down 在存在跳过动作时拒绝执行。
 - `000029_cost_accounting`：库存成本调整表头/行、GL 科目 `6402` 与 `cost_adjustment` 映射、`inventory.cost.read/write` 权限、`cost_adjustment` 编码规则。Down 在存在调整单时拒绝执行。
 - `000030_cost_period_close`：月度库存成本期间表头/明细、期间唯一键与状态约束、`inventory.cost.close` 权限及 admin 授权。Down 在存在已关闭期间时拒绝执行。
+- `000031_cost_period_variance`：月结成本期间增加差异金额、差异凭证号和冲回凭证号。Down 删除三列，历史差异/冲回凭证保留。
 - 迁移由 `cmd/migrate` 执行，使用 `golang-migrate`，SQL 文件通过 `embed` 打进二进制。
 - 所有业务表遵循 `tenant_id` 非空、唯一键带租户、外键尽量带租户的原则。
 

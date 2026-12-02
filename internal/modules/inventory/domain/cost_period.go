@@ -35,6 +35,9 @@ type CostPeriod struct {
 	GLCogsAmount        decimal.Decimal   `json:"gl_cogs_amount"`
 	InventoryDifference decimal.Decimal   `json:"inventory_difference"`
 	COGSDifference      decimal.Decimal   `json:"cogs_difference"`
+	VarianceAmount      decimal.Decimal   `json:"variance_amount"`
+	VarianceVoucherCode string            `json:"variance_voucher_code"`
+	ReversalVoucherCode string            `json:"reversal_voucher_code"`
 	ClosedAt            *time.Time        `json:"closed_at"`
 	ClosedBy            string            `json:"closed_by"`
 	ReopenedAt          *time.Time        `json:"reopened_at"`

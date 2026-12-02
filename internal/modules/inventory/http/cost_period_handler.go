@@ -83,6 +83,9 @@ type costPeriodResponse struct {
 	GLCogsAmount        string                   `json:"gl_cogs_amount"`
 	InventoryDifference string                   `json:"inventory_difference"`
 	COGSDifference      string                   `json:"cogs_difference"`
+	VarianceAmount      string                   `json:"variance_amount"`
+	VarianceVoucherCode string                   `json:"variance_voucher_code"`
+	ReversalVoucherCode string                   `json:"reversal_voucher_code"`
 	ClosedAt            *time.Time               `json:"closed_at"`
 	ClosedBy            string                   `json:"closed_by"`
 	ReopenedAt          *time.Time               `json:"reopened_at"`
@@ -221,6 +224,9 @@ func toCostPeriodResponse(item *domain.CostPeriod, withLines bool) costPeriodRes
 		GLCogsAmount:        item.GLCogsAmount.StringFixed(4),
 		InventoryDifference: item.InventoryDifference.StringFixed(4),
 		COGSDifference:      item.COGSDifference.StringFixed(4),
+		VarianceAmount:      item.VarianceAmount.StringFixed(4),
+		VarianceVoucherCode: item.VarianceVoucherCode,
+		ReversalVoucherCode: item.ReversalVoucherCode,
 		ClosedAt:            item.ClosedAt,
 		ClosedBy:            item.ClosedBy,
 		ReopenedAt:          item.ReopenedAt,

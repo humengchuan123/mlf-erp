@@ -195,7 +195,7 @@ func main() {
 	inventoryCostService := inventoryapp.NewCostService(inventoryCostRepository, codeRuleService)
 	inventoryhttp.RegisterCost(protected, inventoryCostService, auditService, log)
 
-	inventoryCostPeriodRepository := inventorypostgres.NewCostPeriodRepository(db)
+	inventoryCostPeriodRepository := inventorypostgres.NewCostPeriodRepository(db, codeRuleService)
 	inventoryCostPeriodService := inventoryapp.NewCostPeriodService(inventoryCostPeriodRepository)
 	inventoryhttp.RegisterCostPeriod(protected, inventoryCostPeriodService, auditService, log)
 
