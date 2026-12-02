@@ -2,10 +2,10 @@
 
 > 日期：2026-12-02
 > 分支：`stage-4c2b-cost-variance`
-> 功能 HEAD：`fe3fee3`（测试/文档提交见本次提交）
+> 功能/测试 HEAD：`767cf38`（报告与最终审核提交前）
 > 设计：`docs/superpowers/specs/2026-12-02-stage-4c2b-cost-variance-design.md`
 > 计划：`docs/superpowers/plans/2026-12-02-stage-4c2b-cost-variance.md`
-> 状态：测试、脚本、文档和干净库回归完成；专用库 `TestStage4C2B` 7/7、干净库 Stage 3B–4C2B 全链路通过；最终规格/质量审核待用户审阅。
+> 状态：测试、脚本、文档和干净库回归完成；专用库 `TestStage4C2B` 7/7、干净库 Stage 3B–4C2B 全链路通过；最终规格审核 **SPEC COMPLIANT**、质量审核 **APPROVED**。
 
 ---
 
@@ -174,8 +174,9 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 
 ## 8. 代码审核
 
-- 本次提交只新增/修改测试、脚本和文档；生产代码、SDK、OpenAPI、前端均未改动。
-- 规格审核与质量审核**待用户/独立审核人完成**；当前结论为测试与数据核对通过，不宣称最终审核通过。
+- 最终规格审核：**SPEC COMPLIANT**。审核确认迁移 31、差异/冲回凭证方向、关闭/重开事务、幂等、容差、API/SDK/前端和测试均符合设计。
+- 最终质量审核：**APPROVED**，无阻塞问题。审核确认：凭证平衡、行锁与状态幂等防重复、重开只冲回未冲回差异、再次关闭重新结转、来源类型/编号唯一、测试覆盖正负差异/重开/重关/幂等/零差异/权限。
+- 本次测试/文档提交未修改生产代码、SDK、OpenAPI、前端；功能代码在 `5ee8545`、`fe3fee3`。
 
 ## 9. 已知限制
 
@@ -199,4 +200,5 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - [x] API/SDK/OpenAPI/前端已同步（功能提交 `fe3fee3`）。
 - [x] Stage 3B–4C2B 干净库通过。
 - [x] 数据核对、静态检查通过。
+- [x] 最终规格审核 **SPEC COMPLIANT**；质量审核 **APPROVED**。
 - [ ] 用户审阅。
