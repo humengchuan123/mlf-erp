@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.6.0
+  version: 1.7.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -11,6 +11,9 @@ info:
     Stage 3K adds payment allocation reversals and FX settlement reversal postings.
     Stage 4B adds configurable sales/purchase order approval flows, pending approval inbox,
     approval history, and order approve/reject actions with approval comments and rejection reasons.
+    Stage 4B-2A adds credit note refund approval flows (`credit_note_refund`), generic approval
+    executor action endpoints (`/approvals/requests/{id}/approve|reject|execute`), approval
+    request execution status fields, and pending-approval refund responses (HTTP 202).
     Stage 4C-1 adds inventory cost adjustments, inventory valuation, COGS detail, and
     inventory-to-GL reconciliation report endpoints under /inventory.
     Stage 4C-2A adds monthly inventory cost period snapshots, idempotent close/reopen, and
@@ -160,7 +163,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [sales_order, purchase_order]
+            enum: [sales_order, purchase_order, credit_note_refund]
         - in: query
           name: active
           required: false
@@ -370,7 +373,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [sales_order, purchase_order]
+            enum: [sales_order, purchase_order, credit_note_refund]
         - in: query
           name: document_id
           required: false
@@ -419,6 +422,148 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
         '404':
           description: NOT_FOUND when the approval request does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /approvals/requests/{id}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Approve the current step of an approval request through the generic executor
+      description: |
+        Requires `system.approval.act`. Only document types with a registered executor
+        (such as `credit_note_refund`) are supported; order approvals continue to use the
+        sales/purchase order approve endpoints. Requires a pending request where the caller
+        is the current step approver (or a super administrator fallback). Non-final steps
+        keep the request pending without executing. Final approval runs the executor and
+        records `execution_status` as `executed` or `failed`; execution failure still
+        returns HTTP 200 with `execution_status: failed` and `execution_error`, and can be
+        retried through `/execute`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalActionInput'
+      responses:
+        '200':
+          description: Approved (current step or final); includes execution fields when a final approval ran the executor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequestResponse'
+        '400':
+          description: BAD_REQUEST for malformed payloads; APPROVAL_EXECUTOR_NOT_FOUND when the document type has no registered executor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN when the caller lacks `system.approval.act`; or NOT_APPROVER / SELF_APPROVAL from the approval engine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: NOT_FOUND when the approval request does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: NO_PENDING_APPROVAL, ALREADY_ACTED, INVALID_STATUS, or APPROVAL_NO_APPROVER from the approval engine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /approvals/requests/{id}/reject:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Reject an approval request and run the executor rejection hook
+      description: |
+        Requires `system.approval.act`. Only document types with a registered executor
+        (such as `credit_note_refund`) are supported. A non-empty `comment` is required.
+        On rejection the request becomes `rejected` and the executor rejection hook runs
+        (for example, marking a pending refund `rejected` without balance or GL changes).
+        Execution outcome is recorded in `execution_status`/`execution_error`; execution
+        failure still returns HTTP 200 with `execution_status: failed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalRejectInput'
+      responses:
+        '200':
+          description: Rejected; includes execution fields recorded by the executor rejection hook
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequestResponse'
+        '400':
+          description: BAD_REQUEST for malformed payloads; REASON_REQUIRED when comment is empty; APPROVAL_EXECUTOR_NOT_FOUND when the document type has no registered executor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN when the caller lacks `system.approval.act`; or NOT_APPROVER / SELF_APPROVAL from the approval engine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: NOT_FOUND when the approval request does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: NO_PENDING_APPROVAL, ALREADY_ACTED, INVALID_STATUS, or APPROVAL_NO_APPROVER from the approval engine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /approvals/requests/{id}/execute:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Retry execution of an approved approval request
+      description: |
+        Requires `system.approval.act`. Only document types with a registered executor
+        (such as `credit_note_refund`) are supported. Allowed when `status=approved`;
+        retries the executor when execution previously failed or has not run. Calling it
+        again for an already `executed` request is idempotent and returns the current
+        request without executing again.
+      responses:
+        '200':
+          description: Execution attempted or already executed; includes execution status fields
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequestResponse'
+        '400':
+          description: APPROVAL_EXECUTOR_NOT_FOUND when the document type has no registered executor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN when the caller lacks `system.approval.act`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: NOT_FOUND when the approval request does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: INVALID_STATUS when the approval request is not approved
           content:
             application/json:
               schema:
@@ -2106,6 +2251,12 @@ paths:
   /finance/credit-notes/{id}/refunds:
     post:
       summary: Refund a credit note
+      description: |
+        Refunds a credit note. When an active `credit_note_refund` approval flow matches,
+        the refund is created as `pending_approval` with no balance or GL side effects and
+        the endpoint responds with HTTP 202 and a pending refund payload. When no flow
+        matches, the refund executes immediately and responds with HTTP 200 and the updated
+        credit note (legacy behavior). Idempotency is enforced via `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/ID'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2117,7 +2268,7 @@ paths:
               $ref: '#/components/schemas/RefundCreditNoteInput'
       responses:
         '200':
-          description: Refunded
+          description: Refunded immediately (no matching approval flow)
           content:
             application/json:
               schema:
@@ -2127,8 +2278,19 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/CreditNote'
+        '202':
+          description: Accepted for approval — a matching `credit_note_refund` approval flow exists; no balance or GL side effects yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RefundPendingResponse'
         '400':
-          description: Invalid input, exchange rate not found, or refund amount too small; also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency key validation failures
+          description: Invalid input, exchange rate not found, invalid exchange rate, or refund amount too small; also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency key validation failures
           content:
             application/json:
               schema:
@@ -2140,7 +2302,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: Credit note closed, over-refund, or accounting period closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse
+          description: Credit note closed, over-refund, REFUND_APPROVAL_PENDING when the credit note already has a pending refund approval, REFUND_NOT_PENDING, PENDING_APPROVAL_EXISTS, or accounting period closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse
           content:
             application/json:
               schema:
@@ -4744,7 +4906,7 @@ components:
           format: date
         status:
           type: string
-          enum: [posted]
+          enum: [pending_approval, posted, rejected, cancelled]
         currency:
           type: string
         exchange_rate:
@@ -4803,6 +4965,40 @@ components:
           type: string
         remark:
           type: string
+    RefundPendingResponse:
+      type: object
+      description: Returned with HTTP 202 when a matching `credit_note_refund` approval flow defers the refund until approval.
+      required:
+        - status
+        - credit_note_id
+        - credit_note_code
+        - refund_id
+        - refund_code
+        - amount
+        - currency
+        - approval_pending
+      properties:
+        status:
+          type: string
+          enum: [pending_approval]
+        credit_note_id:
+          type: string
+          format: uuid
+        credit_note_code:
+          type: string
+        refund_id:
+          type: string
+          format: uuid
+        refund_code:
+          type: string
+        amount:
+          type: string
+        currency:
+          type: string
+        approval_pending:
+          type: boolean
+          const: true
+          description: Always true; the refund awaits approval and has not changed balances or posted GL entries.
     Payment:
       type: object
       properties:
@@ -5577,7 +5773,7 @@ components:
           type: string
         document_type:
           type: string
-          enum: [sales_order, purchase_order]
+          enum: [sales_order, purchase_order, credit_note_refund]
         condition_type:
           type: string
           enum: [always, amount_gte]
@@ -5624,7 +5820,7 @@ components:
           type: string
         document_type:
           type: string
-          enum: [sales_order, purchase_order]
+          enum: [sales_order, purchase_order, credit_note_refund]
         org_id:
           type: string
           description: Omit or leave empty for tenant-level; otherwise the organization scope.
@@ -5652,6 +5848,19 @@ components:
       properties:
         active:
           type: boolean
+    ApprovalActionInput:
+      type: object
+      properties:
+        comment:
+          type: string
+          description: Optional approval comment for the current step.
+    ApprovalRejectInput:
+      type: object
+      required: [comment]
+      properties:
+        comment:
+          type: string
+          description: Required rejection reason; empty values fail with REASON_REQUIRED.
     ApprovalAction:
       type: object
       properties:
@@ -5686,7 +5895,7 @@ components:
           format: uuid
         document_type:
           type: string
-          enum: [sales_order, purchase_order]
+          enum: [sales_order, purchase_order, credit_note_refund]
         document_id:
           type: string
           format: uuid
@@ -5710,6 +5919,21 @@ components:
           type: [string, 'null']
           format: date-time
           description: Null while the request is pending.
+        execution_status:
+          type: string
+          enum: [none, executed, failed]
+          description: Execution state for registered executors (such as `credit_note_refund`); stays `none` for order approvals without an executor.
+        execution_error:
+          type: string
+          description: Most recent executor error; empty string when execution has not failed.
+        executed_at:
+          type: [string, 'null']
+          format: date-time
+          description: Last successful execution timestamp; null before successful execution.
+        executed_by:
+          type: string
+          format: uuid
+          description: Actor who last successfully executed the request; empty string when not executed.
         amount:
           type: string
         currency:

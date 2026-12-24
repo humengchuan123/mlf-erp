@@ -2,7 +2,7 @@
   <div>
     <PageHeader
       title="待我审批"
-      description="查看当前由您审批的销售/采购订单申请；批准或拒绝需要对应订单的审批权限。"
+      description="查看当前由您审批的销售/采购订单及贷项退款申请；批准或拒绝需要对应订单的审批权限或 system.approval.act。"
     >
       <el-button plain @click="loadPending">刷新</el-button>
     </PageHeader>
@@ -53,12 +53,26 @@
                 {{ statusLabel(detail.status) }}
               </el-tag>
             </el-descriptions-item>
+            <el-descriptions-item v-if="detail.execution_status" label="执行状态">
+              <el-tag :type="executionStatusTagType(detail.execution_status)" size="small">
+                {{ executionStatusLabel(detail.execution_status) }}
+              </el-tag>
+            </el-descriptions-item>
             <el-descriptions-item label="当前步骤">
               {{ currentStepLabel(detail) }}
             </el-descriptions-item>
             <el-descriptions-item label="申请人">{{ detail.requested_by }}</el-descriptions-item>
             <el-descriptions-item label="申请时间">
               {{ formatTime(detail.requested_at) }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="detail.executed_at" label="执行时间">
+              {{ formatTime(detail.executed_at) }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="detail.executed_by" label="执行人">
+              {{ detail.executed_by }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="detail.execution_error" label="执行错误" :span="2">
+              {{ detail.execution_error }}
             </el-descriptions-item>
           </el-descriptions>
 
@@ -103,6 +117,14 @@
       </div>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
+        <el-button
+          v-if="detail && canRetryExecution(detail)"
+          type="warning"
+          :loading="executing"
+          @click="retryExecution"
+        >
+          重试执行
+        </el-button>
         <template v-if="detail && detail.status === 'pending'">
           <el-button v-if="canApprove(detail)" type="danger" plain @click="openReject(detail)">拒绝</el-button>
           <el-button v-if="canApprove(detail)" type="success" @click="openApprove(detail)">批准</el-button>
@@ -167,6 +189,7 @@ import {
   approvalApi,
   purchaseApi,
   salesApi,
+  type ApprovalExecutionResponse,
   type ApprovalRequest
 } from '@mlf-erp/sdk'
 import { useAuthStore } from '../../stores/auth'
@@ -183,12 +206,25 @@ function canApprove(row: ApprovalRequest | null) {
   if (row.document_type === 'purchase_order') {
     return authStore.hasPermission('purchase.order.approve')
   }
+  if (row.document_type === 'credit_note_refund') {
+    return authStore.hasPermission('system.approval.act')
+  }
   return false
+}
+
+function canRetryExecution(row: ApprovalRequest) {
+  return (
+    row.document_type === 'credit_note_refund' &&
+    row.status === 'approved' &&
+    row.execution_status === 'failed' &&
+    canApprove(row)
+  )
 }
 
 const requests = ref<ApprovalRequest[]>([])
 const loading = ref(false)
 const saving = ref(false)
+const executing = ref(false)
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -202,6 +238,7 @@ const comment = ref('')
 function documentTypeLabel(value: string) {
   if (value === 'sales_order') return '销售订单'
   if (value === 'purchase_order') return '采购订单'
+  if (value === 'credit_note_refund') return '贷项退款'
   return value || '-'
 }
 
@@ -224,6 +261,19 @@ function statusTagType(value: string) {
   if (value === 'rejected') return 'danger'
   if (value === 'cancelled') return 'info'
   return 'warning'
+}
+
+function executionStatusLabel(value: string) {
+  if (value === 'none') return '未执行'
+  if (value === 'executed') return '已执行'
+  if (value === 'failed') return '执行失败'
+  return value || '-'
+}
+
+function executionStatusTagType(value: string) {
+  if (value === 'executed') return 'success'
+  if (value === 'failed') return 'danger'
+  return 'info'
 }
 
 function actionLabel(value: string) {
@@ -287,6 +337,10 @@ function approvalErrorMessage(error: unknown, fallback: string) {
         return '该单据没有待审批请求'
       case 'APPROVAL_NO_APPROVER':
         return '审批流程没有可用审批人，请联系管理员'
+      case 'APPROVAL_EXECUTOR_NOT_FOUND':
+        return '该单据类型不支持通用审批操作'
+      case 'REASON_REQUIRED':
+        return '请填写拒绝原因'
     }
   }
   return error instanceof Error ? error.message : fallback
@@ -349,14 +403,24 @@ async function submitApprove() {
   if (!target) return
   saving.value = true
   try {
-    const input = comment.value.trim() ? { comment: comment.value.trim() } : undefined
-    if (target.document_type === 'sales_order') {
+    const trimmed = comment.value.trim()
+    const input = trimmed ? { comment: trimmed } : undefined
+    let result: ApprovalExecutionResponse | null = null
+    if (target.document_type === 'credit_note_refund') {
+      result = await approvalApi.approveRequest(target.id, trimmed)
+    } else if (target.document_type === 'sales_order') {
       await salesApi.approve(target.document_id, input)
     } else {
       await purchaseApi.approve(target.document_id, input)
     }
     approveVisible.value = false
-    ElMessage.success('审批已提交')
+    if (result && result.execution_status === 'failed') {
+      ElMessage.warning(
+        `审批已通过，但执行失败：${result.execution_error || '请在详情中重试执行'}`
+      )
+    } else {
+      ElMessage.success('审批已提交')
+    }
     await refreshAfterAction(target.id)
   } catch (error) {
     ElMessage.error(approvalErrorMessage(error, '审批失败'))
@@ -375,18 +439,47 @@ async function submitReject() {
   }
   saving.value = true
   try {
-    if (target.document_type === 'sales_order') {
+    let result: ApprovalExecutionResponse | null = null
+    if (target.document_type === 'credit_note_refund') {
+      result = await approvalApi.rejectRequest(target.id, reason)
+    } else if (target.document_type === 'sales_order') {
       await salesApi.reject(target.document_id, { comment: reason })
     } else {
       await purchaseApi.reject(target.document_id, { comment: reason })
     }
     rejectVisible.value = false
-    ElMessage.success('已拒绝审批')
+    if (result && result.execution_status === 'failed') {
+      ElMessage.warning(
+        `审批已拒绝，但执行失败：${result.execution_error || '请在详情中重试执行'}`
+      )
+    } else {
+      ElMessage.success('已拒绝审批')
+    }
     await refreshAfterAction(target.id)
   } catch (error) {
     ElMessage.error(approvalErrorMessage(error, '拒绝审批失败'))
   } finally {
     saving.value = false
+  }
+}
+
+async function retryExecution() {
+  const target = detail.value
+  if (!target) return
+  executing.value = true
+  try {
+    const result = await approvalApi.executeRequest(target.id)
+    if (result.execution_status === 'failed') {
+      ElMessage.warning(`执行失败：${result.execution_error || '请稍后重试'}`)
+    } else {
+      ElMessage.success('执行成功')
+    }
+    await loadPending()
+    await refreshDetail(target.id)
+  } catch (error) {
+    ElMessage.error(approvalErrorMessage(error, '执行失败'))
+  } finally {
+    executing.value = false
   }
 }
 

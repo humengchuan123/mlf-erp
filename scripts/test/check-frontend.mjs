@@ -128,7 +128,10 @@ assertFile('apps/web/src/views/system/ApprovalFlowListView.vue', [
   'approvalApi.removeFlow',
   'approvalApi.setFlowActive',
   'FLOW_IN_USE',
-  '审批步骤'
+  '审批步骤',
+  'credit_note_refund',
+  '贷项退款',
+  'documentTypeLabel'
 ])
 
 assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
@@ -142,7 +145,18 @@ assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
   'purchaseApi.reject',
   '审批动作',
   "action === 'skip'",
-  '已跳过'
+  '已跳过',
+  'credit_note_refund',
+  '贷项退款',
+  'system.approval.act',
+  'approvalApi.approveRequest',
+  'approvalApi.rejectRequest',
+  'approvalApi.executeRequest',
+  'execution_status',
+  'execution_error',
+  "execution_status === 'failed'",
+  'ElMessage.warning',
+  '重试执行'
 ])
 
 assertFile('apps/web/src/views/finance/ExchangeRateListView.vue', [
@@ -272,7 +286,18 @@ assertFile('apps/web/src/views/finance/CreditNoteListView.vue', [
   'finance.credit_note.refund',
   'applyIdempotencyKey',
   'refundIdempotencyKey',
-  'newIdempotencyKey'
+  'newIdempotencyKey',
+  'RefundPendingResponse',
+  'pending_approval',
+  'approval_pending',
+  'isPendingRefund',
+  '已提交退款审批，审批通过后执行退款',
+  'refundStatusLabel',
+  '待审批',
+  '已过账',
+  '已拒绝',
+  '已取消',
+  '如配置退款审批流，提交后需审批通过才执行'
 ])
 
 assertFile('apps/web/src/views/finance/InvoiceListView.vue', [
@@ -416,7 +441,20 @@ assertFile('packages/sdk/src/approval.ts', [
   'request(',
   'completed_at?: string | null',
   'tenant-level',
-  "'skip'"
+  "'skip'",
+  'credit_note_refund',
+  'ApprovalExecutionStatus',
+  'ApprovalExecutionResponse',
+  'execution_status',
+  'execution_error',
+  'executed_at',
+  'executed_by',
+  'approveRequest',
+  'rejectRequest',
+  'executeRequest',
+  '/approvals/requests/${id}/approve',
+  '/approvals/requests/${id}/reject',
+  '/approvals/requests/${id}/execute'
 ])
 
 assertFile('packages/sdk/src/client.ts', [
@@ -550,7 +588,11 @@ assertFile('packages/sdk/src/finance.ts', [
   'UnallocatePaymentInput',
   'payment_allocation_reversals',
   'fx_reversal_voucher_codes',
-  'idempotencyKey'
+  'idempotencyKey',
+  'RefundPendingResponse',
+  'pending_approval',
+  'approval_pending',
+  'Promise<CreditNote | RefundPendingResponse>'
 ])
 
 assertFile('packages/sdk/src/purchase.ts', [
@@ -614,9 +656,26 @@ assertFile('api/openapi.yaml', [
   '/system/approval-flows/{id}/active:',
   '/approvals/pending:',
   '/approvals/requests:',
+  '/approvals/requests/{id}/approve:',
+  '/approvals/requests/{id}/reject:',
+  '/approvals/requests/{id}/execute:',
   'ApprovalFlow:',
   'ApprovalFlowActiveInput:',
+  'ApprovalActionInput:',
+  'ApprovalRejectInput:',
   'ApprovalRequest:',
+  'credit_note_refund',
+  'execution_status:',
+  'execution_error:',
+  'executed_at:',
+  'executed_by:',
+  'system.approval.act',
+  'APPROVAL_EXECUTOR_NOT_FOUND',
+  'REASON_REQUIRED',
+  'RefundPendingResponse:',
+  'pending_approval',
+  'REFUND_APPROVAL_PENDING',
+  'REFUND_NOT_PENDING',
   'ApprovalFlowInput:',
   'completed_at:',
   "type: [string, 'null']",
@@ -671,8 +730,9 @@ assertFile('api/openapi.yaml', [
   'InventoryReconciliation:',
   'ADJUSTMENT_INVALID',
   'GL_CONFLICT',
-  'version: 1.6.0',
   'Stage 4C-2B adds cost period variance carryforward',
+  'Stage 4B-2A adds credit note refund approval flows',
+  'version: 1.7.0',
   'variance_amount:',
   'variance_voucher_code:',
   'reversal_voucher_code:',

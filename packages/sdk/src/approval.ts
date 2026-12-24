@@ -1,11 +1,12 @@
 import { api } from './client'
 import type { Paged } from './system'
 
-export type ApprovalDocumentType = 'sales_order' | 'purchase_order'
+export type ApprovalDocumentType = 'sales_order' | 'purchase_order' | 'credit_note_refund'
 export type ApprovalConditionType = 'always' | 'amount_gte'
 export type ApprovalApproverType = 'role' | 'user'
 export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
 export type ApprovalActionType = 'approve' | 'reject' | 'cancel' | 'skip'
+export type ApprovalExecutionStatus = 'none' | 'executed' | 'failed'
 
 export interface ApprovalFlowStep {
   id: string
@@ -73,11 +74,24 @@ export interface ApprovalRequest {
   requested_by: string
   requested_at: string
   completed_at?: string | null
+  execution_status?: ApprovalExecutionStatus
+  execution_error?: string
+  executed_at?: string | null
+  executed_by?: string
   amount: string
   currency: string
   base_amount: string
   steps: ApprovalFlowStep[]
   actions: ApprovalAction[]
+}
+
+export interface ApprovalExecutionResponse extends ApprovalRequest {
+  execution_status: ApprovalExecutionStatus
+  execution_error: string
+}
+
+export interface ApprovalActionInput {
+  comment?: string
 }
 
 export type ApprovalRequestListParams = {
@@ -126,5 +140,16 @@ export const approvalApi = {
   },
   request(id: string): Promise<ApprovalRequest> {
     return api.get<ApprovalRequest>(`/approvals/requests/${id}`)
+  },
+  approveRequest(id: string, comment?: string): Promise<ApprovalExecutionResponse> {
+    return api.post<ApprovalExecutionResponse>(`/approvals/requests/${id}/approve`, {
+      comment: comment ?? ''
+    })
+  },
+  rejectRequest(id: string, comment: string): Promise<ApprovalExecutionResponse> {
+    return api.post<ApprovalExecutionResponse>(`/approvals/requests/${id}/reject`, { comment })
+  },
+  executeRequest(id: string): Promise<ApprovalExecutionResponse> {
+    return api.post<ApprovalExecutionResponse>(`/approvals/requests/${id}/execute`, {})
   }
 }

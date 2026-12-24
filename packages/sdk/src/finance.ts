@@ -150,6 +150,17 @@ export interface RefundCreditNoteInput {
   remark?: string
 }
 
+export interface RefundPendingResponse {
+  status: 'pending_approval'
+  credit_note_id: string
+  credit_note_code: string
+  refund_id: string
+  refund_code: string
+  amount: string
+  currency: string
+  approval_pending: true
+}
+
 export type CreditNoteListParams = {
   credit_type?: 'sales_return' | 'purchase_return'
   status?: string
@@ -302,8 +313,8 @@ interface CreditNotesApi {
   allocate(id: string, input: AllocateCreditNoteInput): Promise<CreditNote>
   allocate(id: string, input: AllocateCreditNoteInput, idempotencyKey: string): Promise<CreditNote>
   allocationCandidates(id: string): Promise<Invoice[]>
-  refund(id: string, input: RefundCreditNoteInput): Promise<CreditNote>
-  refund(id: string, input: RefundCreditNoteInput, idempotencyKey: string): Promise<CreditNote>
+  refund(id: string, input: RefundCreditNoteInput): Promise<CreditNote | RefundPendingResponse>
+  refund(id: string, input: RefundCreditNoteInput, idempotencyKey: string): Promise<CreditNote | RefundPendingResponse>
 }
 
 const creditNotes: CreditNotesApi = {
@@ -319,8 +330,16 @@ const creditNotes: CreditNotesApi = {
   allocationCandidates(id: string): Promise<Invoice[]> {
     return api.get<Invoice[]>(`/finance/credit-notes/${id}/allocation-candidates`)
   },
-  refund(id: string, input: RefundCreditNoteInput, idempotencyKey?: string): Promise<CreditNote> {
-    return api.post<CreditNote>(`/finance/credit-notes/${id}/refunds`, input, { idempotencyKey })
+  refund(
+    id: string,
+    input: RefundCreditNoteInput,
+    idempotencyKey?: string
+  ): Promise<CreditNote | RefundPendingResponse> {
+    return api.post<CreditNote | RefundPendingResponse>(
+      `/finance/credit-notes/${id}/refunds`,
+      input,
+      { idempotencyKey }
+    )
   }
 }
 

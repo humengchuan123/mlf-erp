@@ -131,7 +131,18 @@
           <el-table-column prop="method" label="方式" width="80">
             <template #default="{ row }">{{ methodLabel(row.method) }}</template>
           </el-table-column>
-          <el-table-column prop="voucher_code" label="凭证号" min-width="150" />
+          <el-table-column prop="status" label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag :type="refundStatusTagType(row.status)" size="small">
+                {{ refundStatusLabel(row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="凭证号" min-width="150">
+            <template #default="{ row }">
+              {{ row.status === 'posted' ? row.voucher_code || '-' : '-' }}
+            </template>
+          </el-table-column>
         </el-table>
         <el-empty
           v-if="(detail.refunds ?? []).length === 0"
@@ -205,6 +216,7 @@
           {{ refundTarget.code }} · {{ refundTarget.partner_name }} · {{ refundTarget.currency }} ·
           剩余 {{ refundTarget.remaining_amount }}
         </p>
+        <p class="dialog-note">如配置退款审批流，提交后需审批通过才执行退款。</p>
         <el-form :model="refundForm" label-width="110px">
           <el-form-item label="退款日期" required>
             <el-date-picker
@@ -265,7 +277,8 @@ import {
   type CreditNote,
   type CreditNoteListParams,
   type CreditNoteSummary,
-  type Invoice
+  type Invoice,
+  type RefundPendingResponse
 } from '@mlf-erp/sdk'
 import { newIdempotencyKey, shouldRetainIdempotencyKey } from '../../utils/idempotency'
 import { useAuthStore } from '@/stores/auth'
@@ -526,6 +539,30 @@ function methodLabel(value: string) {
   return value || '-'
 }
 
+function refundStatusLabel(value: string) {
+  if (value === 'pending_approval') return '待审批'
+  if (value === 'posted') return '已过账'
+  if (value === 'rejected') return '已拒绝'
+  if (value === 'cancelled') return '已取消'
+  return value || '-'
+}
+
+function refundStatusTagType(value: string) {
+  if (value === 'posted') return 'success'
+  if (value === 'pending_approval') return 'warning'
+  if (value === 'rejected') return 'danger'
+  return 'info'
+}
+
+function isPendingRefund(
+  result: CreditNote | RefundPendingResponse
+): result is RefundPendingResponse {
+  return (
+    result.status === 'pending_approval' ||
+    ('approval_pending' in result && result.approval_pending === true)
+  )
+}
+
 async function openAllocate(note: CreditNoteSummary) {
   if (!canAllocateNote(note)) {
     ElMessage.warning('该贷项单没有可抵用的本位币余额')
@@ -724,17 +761,25 @@ async function saveRefund() {
   if (!refundDate) return
   saving.value = true
   try {
-    await financeApi.creditNotes.refund(refundTarget.value.id, {
-      refund_date: refundDate,
-      amount: refundAmount.value.toFixed(4),
-      exchange_rate: refundForm.exchange_rate || undefined,
-      method: refundForm.method,
-      reference: refundForm.reference,
-      remark: refundForm.remark
-    }, refundIdempotencyKey.value)
+    const result = await financeApi.creditNotes.refund(
+      refundTarget.value.id,
+      {
+        refund_date: refundDate,
+        amount: refundAmount.value.toFixed(4),
+        exchange_rate: refundForm.exchange_rate || undefined,
+        method: refundForm.method,
+        reference: refundForm.reference,
+        remark: refundForm.remark
+      },
+      refundIdempotencyKey.value
+    )
     refundIdempotencyKey.value = ''
-    ElMessage.success('退款成功')
     refundVisible.value = false
+    if (isPendingRefund(result)) {
+      ElMessage.success('已提交退款审批，审批通过后执行退款')
+    } else {
+      ElMessage.success('退款成功')
+    }
     await reloadAfterChange()
   } catch (error) {
     if (!shouldRetainIdempotencyKey(error)) {
@@ -772,6 +817,12 @@ onMounted(load)
 .dialog-hint {
   margin: 0 0 16px;
   color: #475569;
+}
+
+.dialog-note {
+  margin: 0 0 16px;
+  color: #b45309;
+  font-size: 13px;
 }
 
 .dialog-total {
