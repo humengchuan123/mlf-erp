@@ -261,6 +261,18 @@ func (r *CreditNoteRepository) Allocate(
 		return nil, domain.ErrCreditNoteClosed
 	}
 
+	var pendingRefund bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM erp.finance_credit_note_refunds
+			WHERE tenant_id = $1 AND credit_note_id = $2 AND status = 'pending_approval'
+		)`, tenantID, creditNoteID).Scan(&pendingRefund); err != nil {
+		return nil, fmt.Errorf("check pending credit note refund: %w", err)
+	}
+	if pendingRefund {
+		return nil, domain.ErrRefundApprovalPending
+	}
+
 	if allocationDate.IsZero() {
 		allocationDate = time.Now()
 	}

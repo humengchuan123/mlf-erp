@@ -184,6 +184,7 @@ if amount == remaining_amount:
 
 - 待审批退款行在贷项详情 `refunds` 中返回（`status=pending_approval`、`voucher_code` 为空）；`rejected` 行同样返回；`cancelled` 行不返回（例如审批请求创建失败或立即退款执行失败时的补偿）。
 - 部分唯一索引保证同一贷项单最多一个 `pending_approval` 退款；已有待审批退款时再次申请返回 409 `REFUND_APPROVAL_PENDING`。退款被拒绝后可再次申请。
+- 存在 `pending_approval` 退款时，贷项抵用被阻止并返回 409 `REFUND_APPROVAL_PENDING`（抵用事务锁定贷项单后检查待审批退款，与退款准备/执行串行化，避免审批执行时余额已被抵用耗尽）；抵用候选接口保持只读不报错。待审批退款被拒绝、取消或审批通过执行后可继续按剩余金额抵用。
 - 审批最终通过后，通用审批执行器调用 `ExecutePendingRefund` 单事务：锁定退款行与贷项单，校验退款仍为 `pending_approval`、贷项 `open` 且剩余原币/本位币足够，按执行时点剩余重算 `base_amount = AllocateBase(remaining, remainingBase, amount)`、`cash_base_amount = CashBase(amount, storedRate)`、`fx_adjustment = cashBase - base`，更新退款为 `posted` 并写 `voucher_code`，更新贷项 `refunded_*`/`remaining_*`/状态，生成 `credit_note_refund` 凭证。
 - 执行失败整体回滚：贷项余额、退款状态、凭证均不变，退款保持 `pending_approval`；审批请求保持 `approved` 且 `execution_status=failed`、`execution_error` 记录错误；接口仍返回 200 带执行状态，不返回 5xx。修复原因（如重开期间）后调用 `POST /api/v1/approvals/requests/:id/execute` 重试执行。
 - 审批拒绝执行器将 `pending_approval` 退款行置 `rejected`；贷项余额与 GL 不变，不生成凭证。拒绝后可重新申请退款。
