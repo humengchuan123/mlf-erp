@@ -1,0 +1,162 @@
+# Stage 4B-2B 收付款反核销审批设计
+
+> 日期：2026-12-24
+> 分支：`stage-4b2b-unallocate-approval`
+> 范围：4B-2B（收付款反核销审批；发货/收货/退货/期间重开审批留到 4B-2C）
+> 关联：`docs/superpowers/specs/2026-12-24-stage-4b2a-refund-approval-design.md`
+
+---
+
+## 1. 目标
+
+把收付款反核销纳入通用审批流：
+
+- 匹配 `payment_unallocate` 流程时，先创建待审批反核销意图，不删除核销、不恢复发票/收付款余额、不生成汇兑反核销凭证。
+- 最终审批通过后执行反核销；拒绝后意图 rejected，无财务副作用。
+- 无匹配流程时保持现有立即反核销行为与 200 响应。
+- 待审批期间阻止对该收付款新增核销和其他反核销，避免意图失效。
+- 执行失败可记录并 `/execute` 重试；同一意图只执行一次。
+- 流程配置、待办、SDK/OpenAPI/前端、测试和文档完整。
+
+## 2. 非目标（4B-2C）
+
+- 销售发货、采购收货、销售/采购退货、期间重开审批。
+- 反核销的撤销/反向恢复。
+- 申请人撤回、委托、并行/会签、通知、流程版本历史。
+- 部分核销行反核销（沿用现有限制：按发票整行反核销）。
+
+## 3. 数据模型（迁移 33）
+
+### 3.1 审批文档类型
+
+`approval_flows.document_type`、`approval_requests.document_type` CHECK 增加 `payment_unallocate`。
+
+### 3.2 `erp.finance_payment_unallocation_requests`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | uuid PK | 审批 document_id |
+| `tenant_id` | uuid NOT NULL | |
+| `org_id` | uuid NOT NULL | 来自收付款 |
+| `payment_id` | uuid NOT NULL | |
+| `payment_code` | text NOT NULL | 展示/审批 document_code |
+| `currency` | text NOT NULL | |
+| `requested_amount` | numeric(19,4) NOT NULL | 选中核销行原币金额合计 |
+| `requested_base_amount` | numeric(19,4) NOT NULL | 本位币金额合计 |
+| `reversal_date` | date NOT NULL | |
+| `reason` | text NOT NULL | 非空 |
+| `invoice_ids` | uuid[] NOT NULL | 选中的发票 ID |
+| `status` | text NOT NULL | `pending_approval/executed/rejected/cancelled` |
+| `created_by` / `created_at` | | |
+| `executed_at` / `executed_by` | | |
+
+- `UNIQUE (tenant_id, id)`；FK `(tenant_id, payment_id)` -> `finance_payments`。
+- 部分唯一索引 `(tenant_id, payment_id) WHERE status='pending_approval'`：同一收付款最多一个待审批反核销。
+- Down 在存在 pending 意图时拒绝；其他状态无审批请求时可回滚（有审批请求保留历史则拒绝）。
+
+## 4. 申请流程
+
+`POST /finance/payments/:id/unallocate` body 保持 `{invoice_ids, reversal_date, reason}`：
+
+1. 校验 payment/invoice 格式、reason 非空、至少一个发票、重复发票、reversal_date 不早于 payment_date。
+2. `PrepareUnallocate` 服务：
+   - 读取收付款详情（数据范围）、选中发票对应 allocation；任一发票无核销行 -> `ALLOCATION_NOT_FOUND`。
+   - 计算选中核销的 `requested_amount`/`requested_base_amount`。
+   - 插入 `pending_approval` 意图行；同收付款已有 pending -> 409 `UNALLOCATE_APPROVAL_PENDING`。
+   - 返回意图（含 payment org/code/currency）。
+3. `approvals.Start`：`document_type=payment_unallocate`，`document_id=意图ID`，`document_code=收付款编号`，金额/本位币金额/币种/组织。
+4. 无匹配流程（started=false）：立即执行该意图，返回原 200 PaymentDetail；失败取消意图并返回原错误。
+5. 匹配流程：返回 202：
+
+```json
+{
+  "status":"pending_approval",
+  "payment_id":"...",
+  "payment_code":"...",
+  "request_id":"...",
+  "amount":"...",
+  "currency":"...",
+  "approval_pending":true
+}
+```
+
+6. 待审批期间：
+   - 同一收付款新增反核销意图 -> 409 `UNALLOCATE_APPROVAL_PENDING`。
+   - 对同一收付款 `Allocate` -> 409 `UNALLOCATE_APPROVAL_PENDING`。
+   - 审批拒绝/取消后解除阻塞，可重新申请/核销。
+
+## 5. 执行与拒绝
+
+### 5.1 审批执行
+
+`ExecuteUnallocateRequest(ctx, intentID)`：
+
+1. 读取意图（tenant）；`executed` 直接返回 nil（幂等）；其他状态返回 `ErrUnallocateNotPending`/冲突。
+2. 以 `scope.Filter{DataScope:"all"}` + tenant 调用现有 `PaymentRepository.Unallocate`（沿用行锁、发票/收付款更新、汇兑反核销凭证逻辑），创建人使用审批执行人。
+3. 成功后将意图标记 `executed`（executed_at/by）。若状态更新失败，重试时若选中发票已无核销行可识别为已执行并补记 executed（防御性恢复）。
+4. 失败回滚核销/GL（Unallocate 原事务）；意图保持 pending，审批执行状态 failed，可重试或拒绝。
+
+### 5.2 拒绝/取消
+
+`RejectUnallocateRequest` / `CancelUnallocateRequest`：仅 pending -> rejected/cancelled；不修改收付款、发票、核销或 GL。
+
+### 5.3 通用审批动作
+
+复用 Stage 4B-2A 的 `/approvals/requests/:id/approve|reject|execute` 与执行器注册表；`cmd/api` 为 `payment_unallocate` 注册执行器（approved -> ExecuteUnallocateRequest；rejected -> RejectUnallocateRequest）。订单/退款行为不变。
+
+## 6. API/错误码
+
+- 退款无流程 200 PaymentDetail 兼容；匹配流程 202 `PendingUnallocateResponse`。
+- 409 `UNALLOCATE_APPROVAL_PENDING`；409 `UNALLOCATE_NOT_PENDING`；其余沿用 `ALLOCATION_NOT_FOUND`/`PAYMENT_NOT_ALLOCATED`/`PERIOD_CLOSED`/`INVALID_STATUS`/`APPROVAL_*`。
+- 审批请求执行字段复用 `execution_status/execution_error/executed_at/executed_by`。
+- 无新权限；审批动作 `system.approval.act`，反核销申请 `finance.payment.reverse`。
+
+## 7. SDK/OpenAPI/前端
+
+- 文档类型 `payment_unallocate`（收付款反核销）。
+- `financeApi.payments.unallocate` 返回 `PaymentDetail | UnallocatePendingResponse`。
+- OpenAPI 1.8.0；流程/待办页支持该类型，待办批准/拒绝走通用审批 API，执行失败可重试。
+- 收付款页反核销返回 pending 时提示“已提交反核销审批，审批通过后执行”，刷新列表/详情。
+- check-frontend 断言。
+
+## 8. 测试
+
+### 8.1 单元
+
+- 审批流程接受 `payment_unallocate`；执行器注册/查找；意图状态机/幂等恢复。
+
+### 8.2 接口 `TestStage4B2B`
+
+专用库/脚本，端口 18101：
+1. 无流程：反核销立即 200，核销/发票/凭证变化（兼容 Stage 3K）。
+2. 有流程：申请 -> 202 pending；核销、发票、GL 不变；待办可见；审批请求金额/类型正确。
+3. 待审批阻塞：同收付款再次反核销 -> 409 `UNALLOCATE_APPROVAL_PENDING`；新增核销 -> 409 `UNALLOCATE_APPROVAL_PENDING`。
+4. 审批通过：admin 通用 approve -> executed；核销行删除、发票/收付款余额恢复、汇兑反核销凭证生成；执行字段记录。
+5. 拒绝：意图 rejected，核销/发票/GL 不变；拒绝后可重新申请/核销。
+6. 自批/非审批人/NOT_APPROVER。
+7. 执行失败/重试：关闭 GL 期间，审批通过 -> execution failed；重开期间 `/execute` -> executed；仅反核销一次、凭证不重复。
+8. 并发重复申请与并发审批只成功一次。
+9. 权限、幂等、超期、无执行器拒绝、审计、列表/详情契约。
+10. 清理流程/期间。
+
+### 8.3 干净库
+
+`mlf_erp_stage4b2b_clean`：迁移 33，Stage 3B–4B2B；数据核对：无 pending 意图、核销/发票余额一致、无重复反核销行/GL、执行元数据完整。
+
+## 9. 验收
+
+- [ ] 匹配流程反核销不立即改核销/发票/GL。
+- [ ] 通过后执行一次；拒绝无副作用；失败可重试。
+- [ ] 待审批期间阻止同收付款核销和再次反核销。
+- [ ] 无流程保持 200 兼容。
+- [ ] 流程/待办/收付款页/SDK/OpenAPI 完整。
+- [ ] 单元、接口、干净库通过。
+- [ ] 用户审阅。
+
+## 10. 已知限制
+
+- 仅反核销；发货/收货/退货/期间重开待 4B-2C。
+- 反核销仍为按发票整行、无恢复/撤销。
+- 执行是审批后独立事务，失败依赖 `/execute` 重试。
+- 待审批期间阻塞该收付款新增核销，可能影响并行操作。
+- 审批请求列表 N+1 等既有性能限制未处理。
