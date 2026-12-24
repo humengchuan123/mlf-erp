@@ -5,6 +5,7 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -259,20 +260,7 @@ func TestStage4C(t *testing.T) {
 			t.Fatalf("cost adjustment debit = %v, want 0", got)
 		}
 
-		transactions := stage4CItems(t, admin.mustGet(
-			"/inventory/transactions?warehouse_id="+warehouseID+"&material_id="+materialID+"&page_size=200",
-			http.StatusOK,
-		), "items")
-		var adjustTransaction map[string]any
-		for _, item := range transactions {
-			if text(item, "biz_id") == adjustmentID {
-				adjustTransaction = item
-				break
-			}
-		}
-		if adjustTransaction == nil {
-			t.Fatalf("cost adjustment transaction for %s not found", adjustmentID)
-		}
+		adjustTransaction := stage4CFindAdjustmentTransaction(t, admin, warehouseID, materialID, adjustmentID)
 		if got := text(adjustTransaction, "direction"); got != "adjust" {
 			t.Fatalf("transaction direction = %q, want adjust", got)
 		}
@@ -359,20 +347,7 @@ func TestStage4C(t *testing.T) {
 			t.Fatalf("decrease line amount = %v, want -5 * on_hand = %v", amount, -5*onHand)
 		}
 
-		transactions := stage4CItems(t, admin.mustGet(
-			"/inventory/transactions?warehouse_id="+warehouseID+"&material_id="+materialID+"&page_size=200",
-			http.StatusOK,
-		), "items")
-		var adjustTransaction map[string]any
-		for _, item := range transactions {
-			if text(item, "biz_id") == text(adjustment, "id") {
-				adjustTransaction = item
-				break
-			}
-		}
-		if adjustTransaction == nil {
-			t.Fatalf("decrease transaction for adjustment %s not found", text(adjustment, "id"))
-		}
+		adjustTransaction := stage4CFindAdjustmentTransaction(t, admin, warehouseID, materialID, text(adjustment, "id"))
 		if got := text(adjustTransaction, "direction"); got != "adjust" {
 			t.Fatalf("decrease transaction direction = %q, want adjust", got)
 		}
@@ -1713,6 +1688,24 @@ func stage4CVoucherLines(t *testing.T, c *client, adjustment map[string]any) []a
 func stage4CFindLine(t *testing.T, lines []any, accountCode string) map[string]any {
 	t.Helper()
 	return findLineByAccount(t, lines, accountCode)
+}
+
+func stage4CFindAdjustmentTransaction(t *testing.T, c *client, warehouseID, materialID, adjustmentID string) map[string]any {
+	t.Helper()
+	for page := 1; page <= 50; page++ {
+		data := c.mustGet(fmt.Sprintf("/inventory/transactions?warehouse_id=%s&material_id=%s&page_size=200&page=%d", warehouseID, materialID, page), http.StatusOK)
+		items := stage4CItems(t, data, "items")
+		for _, item := range items {
+			if text(item, "biz_id") == adjustmentID {
+				return item
+			}
+		}
+		if len(items) < 200 {
+			break
+		}
+	}
+	t.Fatalf("cost adjustment transaction for %s not found across pages", adjustmentID)
+	return nil
 }
 
 func stage4CItems(t *testing.T, m map[string]any, key string) []map[string]any {

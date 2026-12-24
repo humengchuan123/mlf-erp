@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1539,6 +1540,318 @@ func TestStage4B2A(t *testing.T) {
 		}
 		if noFlowNoteID == "" || pendingNoteID == "" || pendingRequestID == "" {
 			t.Fatal("audit state missing")
+		}
+	})
+
+	// 11b. A pending refund blocks credit note allocations; rejecting the
+	// refund clears the block without changing note balance.
+	t.Run("pending refund blocks credit note allocation", func(t *testing.T) {
+		flow := createFlow(
+			t, "stage4b2a-refund-alloc-block-2100", "credit_note_refund", "always", "0", 2100,
+			[]map[string]any{stage4BUserStep(1, "Stage 4B2A allocation block approver", adminID)},
+		)
+		flowID := text(flow, "id")
+		defer func() {
+			_, _ = admin.post("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false})
+		}()
+
+		noteID := createNote(t, "stage4b2a-alloc-block")
+		_, _, _, invoiceID, _ := createShippedOrder(
+			t, admin, customerID, warehouseID, materialID, vat0ID,
+			"2", "100.00", true, "stage4b2a-alloc-candidate",
+		)
+		invoiceBefore := admin.mustGet("/finance/invoices/"+invoiceID, http.StatusOK)
+		if got := text(invoiceBefore, "status"); got != "open" {
+			t.Fatalf("allocation candidate status = %q, want open", got)
+		}
+		if got := text(invoiceBefore, "outstanding_amount"); got != "200.0000" {
+			t.Fatalf("allocation candidate outstanding = %q, want 200.0000", got)
+		}
+
+		pending := stage4B2APendingRefund(t, demoAdmin, noteID, today, "1.00", "bank", "stage4b2a-alloc-block-refund")
+		refundID := text(pending, "refund_id")
+		requests := stage4BRequests(t, admin, "credit_note_refund", refundID)
+		if len(requests) != 1 {
+			t.Fatalf("allocation block refund requests = %d, want 1", len(requests))
+		}
+		if got := text(requests[0], "flow_id"); got != flowID {
+			t.Fatalf("allocation block request flow_id = %q, want %q", got, flowID)
+		}
+		reqID := text(requests[0], "id")
+
+		allocationBody := map[string]any{
+			"allocation_date": today,
+			"allocations": []map[string]any{
+				{"invoice_id": invoiceID, "amount": "10.00"},
+			},
+		}
+		allocationPath := "/finance/credit-notes/" + noteID + "/allocations"
+		demoAdmin.expectError(http.MethodPost, allocationPath, allocationBody, http.StatusConflict, "REFUND_APPROVAL_PENDING")
+
+		blocked := admin.mustGet("/finance/credit-notes/"+noteID, http.StatusOK)
+		if got := text(blocked, "remaining_amount"); got != "100.0000" {
+			t.Fatalf("remaining_amount after blocked allocation = %q, want 100.0000", got)
+		}
+		if got := text(blocked, "applied_amount"); got != "0.0000" {
+			t.Fatalf("applied_amount after blocked allocation = %q, want 0.0000", got)
+		}
+		if got := len(stage4B2AObjects(t, blocked, "allocations")); got != 0 {
+			t.Fatalf("allocation rows after blocked allocation = %d, want 0", got)
+		}
+		invoiceBlocked := admin.mustGet("/finance/invoices/"+invoiceID, http.StatusOK)
+		if got := text(invoiceBlocked, "credited_amount"); got != "0.0000" {
+			t.Fatalf("candidate credited_amount after blocked allocation = %q, want 0.0000", got)
+		}
+
+		rejected := stage4B2AReject(t, admin, reqID, "reject clears allocation block")
+		if got := text(rejected, "status"); got != "rejected" {
+			t.Fatalf("rejected allocation block request status = %q, want rejected", got)
+		}
+		if got := text(rejected, "execution_status"); got != "executed" {
+			t.Fatalf("rejected allocation block request execution_status = %q, want executed", got)
+		}
+
+		allocated := demoAdmin.mustPost(allocationPath, allocationBody, http.StatusOK)
+		if got := text(allocated, "remaining_amount"); got != "90.0000" {
+			t.Fatalf("remaining_amount after allocation = %q, want 90.0000", got)
+		}
+		if got := text(allocated, "remaining_base_amount"); got != "90.0000" {
+			t.Fatalf("remaining_base_amount after allocation = %q, want 90.0000", got)
+		}
+		if got := text(allocated, "applied_amount"); got != "10.0000" {
+			t.Fatalf("applied_amount after allocation = %q, want 10.0000", got)
+		}
+		allocations := stage4B2AObjects(t, allocated, "allocations")
+		if len(allocations) != 1 {
+			t.Fatalf("allocation rows after unblocked allocation = %d, want 1", len(allocations))
+		}
+		if got := text(allocations[0], "invoice_id"); got != invoiceID {
+			t.Fatalf("allocation invoice_id = %q, want %q", got, invoiceID)
+		}
+		if got := text(allocations[0], "amount"); got != "10.0000" {
+			t.Fatalf("allocation amount = %q, want 10.0000", got)
+		}
+		invoiceAfter := admin.mustGet("/finance/invoices/"+invoiceID, http.StatusOK)
+		if got := text(invoiceAfter, "credited_amount"); got != "10.0000" {
+			t.Fatalf("candidate credited_amount after allocation = %q, want 10.0000", got)
+		}
+		if got := text(invoiceAfter, "outstanding_amount"); got != "190.0000" {
+			t.Fatalf("candidate outstanding_amount after allocation = %q, want 190.0000", got)
+		}
+		if got := text(invoiceAfter, "status"); got != "partially_paid" {
+			t.Fatalf("candidate status after allocation = %q, want partially_paid", got)
+		}
+
+		deactivated := admin.mustPost("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false}, http.StatusOK)
+		if stage4BBool(t, deactivated, "active") {
+			t.Fatal("allocation block flow active after deactivation = true, want false")
+		}
+	})
+
+	// 11c. Concurrent duplicate refund requests and concurrent approvals are
+	// resolved by the pending-unique index and request row lock.
+	t.Run("concurrent duplicate refunds and approvals", func(t *testing.T) {
+		flow := createFlow(
+			t, "stage4b2a-refund-concurrent-2200", "credit_note_refund", "always", "0", 2200,
+			[]map[string]any{stage4BUserStep(1, "Stage 4B2A concurrent approver", adminID)},
+		)
+		flowID := text(flow, "id")
+		defer func() {
+			_, _ = admin.post("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false})
+		}()
+
+		noteID := createNote(t, "stage4b2a-concurrent")
+		refundBody := map[string]any{
+			"refund_date": today,
+			"amount":      "10.00",
+			"method":      "bank",
+			"reference":   "stage4b2a-concurrent-refund",
+			"remark":      "concurrent refund",
+		}
+		type rawResult struct {
+			status int
+			code   string
+			data   map[string]any
+			err    error
+		}
+		refundResults := make([]rawResult, 2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range refundResults {
+			wg.Add(1)
+			go func(index int) {
+				defer wg.Done()
+				<-start
+				status, code, data, err := stage4BRawPost(demoAdmin, "/finance/credit-notes/"+noteID+"/refunds", refundBody)
+				refundResults[index] = rawResult{status: status, code: code, data: data, err: err}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		created := 0
+		conflicted := 0
+		var pendingData map[string]any
+		for index, result := range refundResults {
+			if result.err != nil {
+				t.Fatalf("concurrent refund %d error: %v", index, result.err)
+			}
+			switch result.status {
+			case http.StatusAccepted:
+				created++
+				if result.code != "OK" {
+					t.Fatalf("concurrent refund %d code = %q, want OK", index, result.code)
+				}
+				if got := text(result.data, "status"); got != "pending_approval" {
+					t.Fatalf("concurrent refund %d status = %q, want pending_approval", index, got)
+				}
+				if !stage4BBool(t, result.data, "approval_pending") {
+					t.Fatalf("concurrent refund %d approval_pending = false, want true", index)
+				}
+				pendingData = result.data
+			case http.StatusConflict:
+				conflicted++
+				if result.code != "REFUND_APPROVAL_PENDING" && result.code != "CREDIT_NOTE_CLOSED" {
+					t.Fatalf("concurrent refund %d conflict code = %q, want REFUND_APPROVAL_PENDING or CREDIT_NOTE_CLOSED", index, result.code)
+				}
+			default:
+				t.Fatalf("concurrent refund %d status = %d, code = %q, want 202 or 409", index, result.status, result.code)
+			}
+		}
+		if created != 1 || conflicted != 1 {
+			t.Fatalf("concurrent refund created/conflicted = %d/%d, want 1/1", created, conflicted)
+		}
+		refundID := text(pendingData, "refund_id")
+		refundCode := text(pendingData, "refund_code")
+		if refundID == "" || refundCode == "" {
+			t.Fatalf("concurrent pending refund id/code missing: %v", pendingData)
+		}
+
+		note := admin.mustGet("/finance/credit-notes/"+noteID, http.StatusOK)
+		refunds := stage4B2AObjects(t, note, "refunds")
+		if len(refunds) != 1 {
+			t.Fatalf("concurrent refund rows = %d, want 1", len(refunds))
+		}
+		if got := text(refunds[0], "status"); got != "pending_approval" {
+			t.Fatalf("concurrent refund row status = %q, want pending_approval", got)
+		}
+		if got := text(refunds[0], "id"); got != refundID {
+			t.Fatalf("concurrent refund row id = %q, want %q", got, refundID)
+		}
+		if got := text(note, "remaining_amount"); got != "100.0000" {
+			t.Fatalf("remaining_amount after concurrent pending refund = %q, want 100.0000", got)
+		}
+		if findVoucherBySource(admin, refundCode) != nil {
+			t.Fatalf("concurrent pending refund %s unexpectedly posted a voucher", refundCode)
+		}
+
+		pendingItem := findItem(stage4BPending(t, admin), "document_id", refundID)
+		if pendingItem == nil {
+			t.Fatalf("pending list for admin missing concurrent refund %s", refundID)
+		}
+		requestID := text(pendingItem, "id")
+		if requestID == "" {
+			t.Fatalf("concurrent pending request id missing: %v", pendingItem)
+		}
+		if got := text(pendingItem, "document_type"); got != "credit_note_refund" {
+			t.Fatalf("concurrent request document_type = %q, want credit_note_refund", got)
+		}
+		if got := text(pendingItem, "flow_id"); got != flowID {
+			t.Fatalf("concurrent request flow_id = %q, want %q", got, flowID)
+		}
+
+		approveBody := map[string]any{"comment": "concurrent"}
+		approveResults := make([]rawResult, 2)
+		start = make(chan struct{})
+		for i := range approveResults {
+			wg.Add(1)
+			go func(index int) {
+				defer wg.Done()
+				<-start
+				status, code, data, err := stage4BRawPost(admin, "/approvals/requests/"+requestID+"/approve", approveBody)
+				approveResults[index] = rawResult{status: status, code: code, data: data, err: err}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		approved := 0
+		approveConflicted := 0
+		for index, result := range approveResults {
+			if result.err != nil {
+				t.Fatalf("concurrent approval %d error: %v", index, result.err)
+			}
+			switch result.status {
+			case http.StatusOK:
+				approved++
+				if result.code != "OK" {
+					t.Fatalf("concurrent approval %d code = %q, want OK", index, result.code)
+				}
+				if got := text(result.data, "status"); got != "approved" {
+					t.Fatalf("concurrent approval %d status = %q, want approved", index, got)
+				}
+				if got := text(result.data, "execution_status"); got != "executed" {
+					t.Fatalf("concurrent approval %d execution_status = %q, want executed", index, got)
+				}
+			case http.StatusConflict:
+				approveConflicted++
+				switch result.code {
+				case "INVALID_STATUS", "ALREADY_ACTED", "NO_PENDING_APPROVAL":
+				default:
+					t.Fatalf("concurrent approval %d conflict code = %q, want INVALID_STATUS/ALREADY_ACTED/NO_PENDING_APPROVAL", index, result.code)
+				}
+			default:
+				t.Fatalf("concurrent approval %d status = %d, code = %q, want 200 or 409", index, result.status, result.code)
+			}
+		}
+		if approved != 1 || approveConflicted != 1 {
+			t.Fatalf("concurrent approval approved/conflicted = %d/%d, want 1/1", approved, approveConflicted)
+		}
+
+		note = admin.mustGet("/finance/credit-notes/"+noteID, http.StatusOK)
+		if got := text(note, "refunded_amount"); got != "10.0000" {
+			t.Fatalf("refunded_amount after concurrent approval = %q, want 10.0000", got)
+		}
+		if got := text(note, "remaining_amount"); got != "90.0000" {
+			t.Fatalf("remaining_amount after concurrent approval = %q, want 90.0000", got)
+		}
+		refunds = stage4B2AObjects(t, note, "refunds")
+		if len(refunds) != 1 {
+			t.Fatalf("refund rows after concurrent approval = %d, want 1", len(refunds))
+		}
+		if got := text(refunds[0], "status"); got != "posted" {
+			t.Fatalf("refund status after concurrent approval = %q, want posted", got)
+		}
+		if text(refunds[0], "voucher_code") == "" {
+			t.Fatal("refund voucher_code after concurrent approval is empty")
+		}
+
+		vouchers := stage4B2AVouchersForSource(t, admin, refundCode)
+		if len(vouchers) != 1 {
+			t.Fatalf("concurrent refund vouchers = %d, want 1", len(vouchers))
+		}
+		if got := text(vouchers[0], "voucher_type"); got != "credit_note_refund" {
+			t.Fatalf("concurrent refund voucher_type = %q, want credit_note_refund", got)
+		}
+		if got := text(vouchers[0], "source_id"); got != refundID {
+			t.Fatalf("concurrent refund voucher source_id = %q, want %q", got, refundID)
+		}
+		voucherDetail := admin.mustGet("/finance/vouchers/"+text(vouchers[0], "id"), http.StatusOK)
+		lines, _ := voucherDetail["lines"].([]any)
+		assertVoucherBalanced(t, lines)
+		if got := number(t, findLineByAccount(t, lines, "1122"), "debit"); !nearlyEqual(got, 10) {
+			t.Fatalf("concurrent refund AR debit = %v, want 10", got)
+		}
+		if got := number(t, findLineByAccount(t, lines, "1002"), "credit"); !nearlyEqual(got, 10) {
+			t.Fatalf("concurrent refund bank credit = %v, want 10", got)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", refundID) != nil {
+			t.Fatalf("concurrent refund %s still appears in pending list", refundID)
+		}
+
+		deactivated := admin.mustPost("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false}, http.StatusOK)
+		if stage4BBool(t, deactivated, "active") {
+			t.Fatal("concurrent flow active after deactivation = true, want false")
 		}
 	})
 
