@@ -1,6 +1,6 @@
 # finance 模块
 
-统一应收/应付发票、贷项单与收付款核销模块，Stage 3B 覆盖：
+统一应收/应付发票、贷项单、退款审批与收付款核销模块，Stage 3B 覆盖：
 
 ```text
 销售发货 → 应收发票 ─┐
@@ -153,22 +153,50 @@ if amount == remaining_amount:
 
 `finance_credit_note_refunds` 是独立退款单：
 
-- 字段：单号、贷项单、退款日期、状态 `posted`、币种、退款日汇率、原币金额、贷项本位币 `base_amount`、现金本位币 `cash_base_amount`、汇兑调整 `fx_adjustment`、方式 `bank`/`cash`、参考号、备注、凭证号。
+- 字段：单号、贷项单、退款日期、状态（`pending_approval`/`posted`/`rejected`/`cancelled`）、币种、退款日汇率、原币金额、贷项本位币 `base_amount`、现金本位币 `cash_base_amount`、汇兑调整 `fx_adjustment`、方式 `bank`/`cash`、参考号、备注、凭证号。
 - 编码规则 `credit_note_refund`，前缀 `RF`，按日重置，4 位序号。
 - `base_amount` 是本次退款消耗的贷项本位币；`cash_base_amount = round(amount × exchange_rate, 4)`；`fx_adjustment = cash_base_amount - base_amount`。
 - 支持部分/多次/全额退款；退款金额不超过贷项剩余原币。
 - 币种取贷项单币种；CNY 汇率固定 1，外币未传汇率时取退款日最新汇率。
-- 退款日期不能早于贷项单日期，且所在期间必须 open；关账期间返回 409 `PERIOD_CLOSED`，退款单、贷项余额和凭证整体回滚。
+- 退款日期不能早于贷项单日期，且所在期间必须 open；关账期间返回 409 `PERIOD_CLOSED`，退款单、贷项余额和凭证整体回滚（匹配审批流时在审批通过后的执行阶段校验并失败，见下节）。
 - 退款更新 `refunded_*` 和 `remaining_*`，状态按剩余归零；不修改发票 `credited`。
 - 零本位币退款：贷项仍有剩余原币但剩余本位币为 0 时允许退款，`base = 0`，凭证省略应收/应付行，由现金行和汇兑行平衡；若现金本位币四舍五入为 0，返回 400 `REFUND_AMOUNT_TOO_SMALL`。
 - 客户退款（`sales_return`）生成借应收、贷银行/现金及汇兑损益；供应商退款（`purchase_return`）生成借银行/现金、贷应付及汇兑损益。详见 gl 模块 README。
 
+### 退款审批（Stage 4B-2A）
+
+- 存在启用的 `credit_note_refund` 审批流时，`POST /api/v1/finance/credit-notes/:id/refunds` 先准备 `pending_approval` 退款行（校验金额/日期/方式/汇率、贷项 open 且剩余足够，按当时余额预估 `base/cash/fx`，生成 `RF` 编码，`voucher_code=''`），不修改贷项余额、不生成凭证；随后按退款行创建审批请求（`document_type=credit_note_refund`、`document_id=退款行ID`、`document_code=退款编码`）。
+- 无匹配流程时保持原有立即退款行为：同一 HTTP 请求内执行退款并返回 200 贷项详情（兼容旧客户端与既有测试）；执行失败时取消 pending 退款并返回原错误。
+- 匹配流程返回 202：
+
+```json
+{
+  "status": "pending_approval",
+  "credit_note_id": "...",
+  "credit_note_code": "...",
+  "refund_id": "...",
+  "refund_code": "...",
+  "amount": "10.0000",
+  "currency": "CNY",
+  "approval_pending": true
+}
+```
+
+- 待审批退款行在贷项详情 `refunds` 中返回（`status=pending_approval`、`voucher_code` 为空）；`rejected` 行同样返回；`cancelled` 行不返回（例如审批请求创建失败或立即退款执行失败时的补偿）。
+- 部分唯一索引保证同一贷项单最多一个 `pending_approval` 退款；已有待审批退款时再次申请返回 409 `REFUND_APPROVAL_PENDING`。退款被拒绝后可再次申请。
+- 审批最终通过后，通用审批执行器调用 `ExecutePendingRefund` 单事务：锁定退款行与贷项单，校验退款仍为 `pending_approval`、贷项 `open` 且剩余原币/本位币足够，按执行时点剩余重算 `base_amount = AllocateBase(remaining, remainingBase, amount)`、`cash_base_amount = CashBase(amount, storedRate)`、`fx_adjustment = cashBase - base`，更新退款为 `posted` 并写 `voucher_code`，更新贷项 `refunded_*`/`remaining_*`/状态，生成 `credit_note_refund` 凭证。
+- 执行失败整体回滚：贷项余额、退款状态、凭证均不变，退款保持 `pending_approval`；审批请求保持 `approved` 且 `execution_status=failed`、`execution_error` 记录错误；接口仍返回 200 带执行状态，不返回 5xx。修复原因（如重开期间）后调用 `POST /api/v1/approvals/requests/:id/execute` 重试执行。
+- 审批拒绝执行器将 `pending_approval` 退款行置 `rejected`；贷项余额与 GL 不变，不生成凭证。拒绝后可重新申请退款。
+- 重复执行幂等：已 `posted` 退款不会再次更新余额或生成第二个凭证；已执行请求再次调用 `/execute` 直接返回当前请求。非 `pending_approval` 退款执行/拒绝返回 409 `REFUND_NOT_PENDING`。
+- 退款 POST 仍受 Stage 4A `Idempotency-Key` 保护：同一 key 重试回放首次 200/202 响应，不重复退款/请求。
+- 通用审批端点（`/approvals/requests/:id/approve|reject|execute`）权限 `system.approval.act`；退款接口权限仍为 `finance.credit_note.refund`。审批规则与执行字段见 approval 模块 README。
+
 ### 权限与错误码
 
 - `finance.credit_note.apply`：抵用及候选查询。
-- `finance.credit_note.refund`：退款。
+- `finance.credit_note.refund`：退款申请；`system.approval.act`：通用审批通过/拒绝/重试。
 - 典型错误码：
-  - 409 `CREDIT_NOTE_CLOSED`、`OVER_APPLY`、`OVER_REFUND`、`INVOICE_PAID`、`INSUFFICIENT_INVOICE_BASE`、`CROSS_RATE_ALLOCATION`、`PERIOD_CLOSED`
+  - 409 `CREDIT_NOTE_CLOSED`、`OVER_APPLY`、`OVER_REFUND`、`INVOICE_PAID`、`INSUFFICIENT_INVOICE_BASE`、`CROSS_RATE_ALLOCATION`、`PERIOD_CLOSED`、`REFUND_APPROVAL_PENDING`、`REFUND_NOT_PENDING`
   - 400 `PARTNER_MISMATCH`、`CURRENCY_MISMATCH`、`INVOICE_TYPE_MISMATCH`、`ORG_MISMATCH`、`BAD_REQUEST`、`INVALID_EXCHANGE_RATE`、`EXCHANGE_RATE_NOT_FOUND`、`REFUND_AMOUNT_TOO_SMALL`
   - 401、403、404
 
@@ -180,7 +208,9 @@ if amount == remaining_amount:
 - 抵用为子账操作，不生成凭证，也不校验期间关闭。
 - 退款只支持银行/现金，不涉及 VAT 红字发票或税控红冲。
 - 退款只能退给贷项单往来单位，不支持退给其他往来单位。
-- 退款接口无审批流，且会真实出账。Stage 4A 已支持可选 `Idempotency-Key`：同一 key 重试不会重复退款；生产强制前客户端必须传 key，超时/断连应使用同一 key 重试，不要人工重复提交。
+- 退款审批（Stage 4B-2A）仅覆盖 `credit_note_refund`：匹配流程时先 pending 后执行；拒绝无副作用；执行失败可重试；无流程保持立即退款。不支持申请人撤回（由审批人拒绝）、退款撤销/反冲或已过账退款取消。
+- 审批通过后的退款执行是独立事务：审批通过时期间关闭或执行时余额/本位币不足会使执行进入 `failed`，需修复后 `/execute` 重试；待审批行 `base_amount/cash_base_amount/fx_adjustment` 是提交时预估，最终执行按当时贷项余额重算。
+- 退款接口已支持可选 `Idempotency-Key`：同一 key 重试不会重复退款/审批请求；生产强制前客户端必须传 key，超时/断连应使用同一 key 重试，不要人工重复提交。
 - 所有跨汇率抵用（部分和全额）均被拒绝（409 `CROSS_RATE_ALLOCATION`）：贷项汇率必须与每张目标发票汇率一致。抵用为子账重分类且不生成汇兑凭证，跨汇率抵用无法在抵用时结清贷项消耗本位币与发票冲减本位币之间的差额，会留下 AR/AP 本位币残差；全额抵清的本位币相等守卫（4 位小数容差）仅作为历史数据/舍入偏差的第二道防线。尚无自动换汇或差额单独过账。
 - 原币归零的贷项单一律 `applied`，退货创建时也按原币归零判定；正数本位币残值只用于展示/汇兑，不能抵用或退款。
 - 抵用不计汇兑；退款按退款日汇率确认汇兑损益；未使用贷项不参与外币重估。
@@ -256,13 +286,13 @@ if amount == remaining_amount:
 ## 前端
 
 - `/finance/invoices`：应收/应付列表、筛选、到期/逾期提示、发票详情、核销记录、已冲贷项、未收金额、开票/作废。
-- `/finance/credit-notes`：贷项单列表和详情，销售/采购类型筛选与列、来源退货、原发票、已冲/已退/剩余、状态；open 贷项可打开抵用/退款弹窗，详情展示抵用历史、退款历史和退款凭证。
+- `/finance/credit-notes`：贷项单列表和详情，销售/采购类型筛选与列、来源退货、原发票、已冲/已退/剩余、状态；open 贷项可打开抵用/退款弹窗，详情展示抵用历史、退款历史和退款凭证。退款返回 202 待审批时提示“已提交审批，审批通过后执行退款”并刷新；状态显示 `pending_approval`/`rejected`/`cancelled`。
 - `/finance/invoices`：发票详情显示贷项抵用记录。
 - `/finance/payments`：收付款列表、新建、按往来单位加载未付清发票、批量核销；已核销/部分核销行可按核销记录整行反核销，详情展示核销历史和反核销历史（含汇兑反核销凭证）。
 
 ## 后续
 
-- 反核销的反向恢复/审批、贷项抵用/退款反冲、红字发票、完整红冲流程。
-- 跨组织抵用配置、自动抵用、退款审批和幂等键。
+- 4B-2B：反核销审批、销售发货/采购收货审批、退货审批、期间重开审批；贷项抵用/退款反冲、红字发票、完整红冲流程。
+- 跨组织抵用配置、自动抵用；退款申请人撤回、退款撤销/重试审批策略。
 - 账龄分析、对账单、信用额度。
 - 总账凭证自动生成（贷项抵用仍保持子账口径）。

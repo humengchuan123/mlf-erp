@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -303,6 +303,10 @@ pnpm test:api:stage4a
 # Resets its dedicated mlf_erp_stage4b_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4b
 
+# Stage 4B-2A API integration test (credit note refund approval workflow)
+# Resets its dedicated mlf_erp_stage4b2a_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4b2a
+
 # Stage 4C API integration test (cost adjustments, valuation, COGS, reconciliation)
 # Resets its dedicated mlf_erp_stage4c_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4c
@@ -505,6 +509,25 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - API 测试命令：`pnpm test:api:stage4b`。脚本会先 DROP/CREATE 专用库 `mlf_erp_stage4b_test` 并执行 migrate/seed/demo，因此可重复运行；不要与开发库混用，完整干净库回归请使用独立的干净数据库。
 - 已知限制：首期仅订单；跨模块提交/审批/拒绝不是单事务，使用补偿和错误日志，极端情况需人工核对；不支持并行/会签/委托/升级/通知/流程版本；角色步骤可能无人可批；无审批 SLA。
 
+### Stage 4B-2A 贷项退款审批
+
+- 贷项退款可匹配 `credit_note_refund` 审批流：先创建 `pending_approval` 退款行和审批请求，审批通过前不改变贷项余额、不生成 GL 凭证；无匹配流程时保持原有立即退款（200 贷项详情）行为。
+- 匹配流程的退款请求返回 202：
+  `{status:"pending_approval", credit_note_id, credit_note_code, refund_id, refund_code, amount, currency, approval_pending:true}`；贷项详情 `refunds` 显示待审批行（`voucher_code` 为空）。
+- 同一贷项单同一时间最多一个待审批退款（部分唯一索引），重复申请返回 409 `REFUND_APPROVAL_PENDING`；拒绝后同一贷项单可重新申请。
+- 新增通用审批动作端点（权限 `system.approval.act`，仅对已注册执行器的单据类型生效）：
+  - `POST /api/v1/approvals/requests/:id/approve`：body `{comment?}`；非最后一步保持 `pending` 不执行；最终通过后执行退款。
+  - `POST /api/v1/approvals/requests/:id/reject`：body `{comment}`（必填）；执行拒绝执行器。
+  - `POST /api/v1/approvals/requests/:id/execute`：仅 `approved` 且未执行时重试执行；已执行重复调用幂等返回当前请求。
+  - 未注册执行器的类型（订单）调用通用端点返回 400 `APPROVAL_EXECUTOR_NOT_FOUND`；订单仍使用 `/sales|purchase/orders/:id/approve|reject`。
+- 退款执行：最终通过或立即退款时在事务内锁定退款/贷项单，按执行时点剩余金额重算本位币分摊，更新退款为 `posted`、写入 `voucher_code`、更新贷项余额并生成 `credit_note_refund` GL 凭证；执行失败整体回滚，退款保持 `pending_approval`，审批请求为 `approved` 且 `execution_status=failed`、`execution_error` 非空，HTTP 返回 200（不返回 5xx），之后调用 `/execute` 重试。
+- 拒绝：退款行标记 `rejected`，贷项余额与 GL 不变；无凭证。执行失败可重试且不重复退款/凭证；`/execute` 幂等。
+- 禁止自批：申请人不能审批自己的请求（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`；超级管理员可越过步骤审批人限制但不能自批。
+- 审批请求 DTO 增加 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by`；列表、详情、待办一致。流程配置支持单据类型“贷项退款”；SDK/OpenAPI 1.7.0/前端待办和贷项页同步。
+- 典型错误：400 `APPROVAL_EXECUTOR_NOT_FOUND` / `REASON_REQUIRED`；403 `FORBIDDEN` / `NOT_APPROVER` / `SELF_APPROVAL`；409 `REFUND_APPROVAL_PENDING` / `REFUND_NOT_PENDING` / `NO_PENDING_APPROVAL` / `INVALID_STATUS` / `APPROVAL_NO_APPROVER`；401/404 沿用通用错误。
+- API 测试命令：`pnpm test:api:stage4b2a`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2a_test`，执行 migrate/seed/demo 并在端口 18100 启动 API；完整干净库回归使用独立数据库运行 Stage 3B–4B2A。
+- 已知限制：本阶段仅覆盖贷项退款；反核销、销售发货、采购收货、退货和期间重开审批留到 4B-2B。无申请人撤回/委托/并行/会签/通知/流程版本历史；审批通过后的执行是独立事务，失败依赖 `/execute` 重试，余额不足/期间关闭时审批可先通过但执行失败；待审批预览金额可能因执行时余额变化而不同；退款仍为一次性终态，不支持反冲；通用审批动作仅单级顺序流程。
+
 ### Stage 4C-1 成本调整与存货对账
 
 - 成本调整单：按仓库/物料调整移动平均成本，更新 `avg_cost`，写库存流水（`direction=adjust`、`biz_type=cost_adjustment`、数量 0），并在同一事务生成 GL 凭证。
@@ -559,7 +582,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步

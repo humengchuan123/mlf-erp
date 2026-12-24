@@ -1,14 +1,17 @@
 # approval 模块
 
-Stage 4B 通用审批流引擎，首期接入销售订单和采购订单。
+Stage 4B 通用审批流引擎，首期接入销售订单和采购订单；Stage 4B-2A 接入贷项单退款审批（`credit_note_refund`）。
 
 ## 数据模型
 
-迁移 27 创建四张表：
+迁移 27 创建四张表，迁移 32 扩展审批与退款审批能力：
 
-- `approval_flows`：流程定义（单据类型、组织、条件、阈值、优先级、启停）。
+- `approval_flows`：流程定义（单据类型、组织、条件、阈值、优先级、启停）；`document_type` 支持 `sales_order`、`purchase_order`、`credit_note_refund`。
 - `approval_flow_steps`：顺序步骤（`role` / `user` 审批人）。
-- `approval_requests`：单据审批请求（`pending/approved/rejected/cancelled`、当前步骤、申请人、金额）。
+- `approval_requests`：单据审批请求（`pending/approved/rejected/cancelled`、当前步骤、申请人、金额）；迁移 32 增加执行字段：
+  - `execution_status`：`none` / `executed` / `failed`，默认 `none`。
+  - `execution_error`：最近一次执行错误，默认空字符串。
+  - `executed_at` / `executed_by`：最近一次成功执行时间/执行人（失败不写入）。
 - `approval_actions`：append-only 审批动作（`approve/reject/cancel/skip`、意见、审批人、时间）；`skip` 表示申请人本人的用户步骤被自动跳过，不代表通过。
 
 同一单据最多一个 `pending` 请求（部分唯一索引）。有审批请求（含历史）的流程禁止编辑/删除，但可通过独立停用接口切换 `active`。
@@ -16,9 +19,9 @@ Stage 4B 通用审批流引擎，首期接入销售订单和采购订单。
 ## 匹配
 
 - 按 `document_type` + `active` + 组织（NULL 为租户级，或等于单据组织）+ 条件匹配。
-- 条件：`always` 或 `amount_gte`（使用单据本位币 `base_total_amount`）。
+- 条件：`always` 或 `amount_gte`（订单使用本位币 `base_total_amount`；贷项退款使用准备退款时的预估本位币金额）。
 - 排序：组织专属优先、`priority DESC`、创建时间 DESC。
-- 无匹配流程：不创建请求，订单保持原有直审行为。
+- 无匹配流程：不创建请求；订单保持原有直审行为，贷项退款保持原有立即退款行为。
 
 ## 审批人
 
@@ -27,6 +30,7 @@ Stage 4B 通用审批流引擎，首期接入销售订单和采购订单。
 - 顺序审批，每步一次动作；`approval_actions` 部分唯一索引防并发重复。
 - 禁止自批：申请人不能审批自己的请求；创建/推进时跳过申请人的 `user` 步骤；全部跳过返回 `APPROVAL_NO_APPROVER`。
 - 超级管理员可越过步骤审批人限制（角色或指定用户），但仍不能自批。
+- 通用端点与订单端点共用同一审批引擎和审批人校验；自批校验先于步骤审批人校验。
 
 ## 状态与单据联动
 
@@ -43,6 +47,8 @@ pending --cancel--> cancelled -> 订单 -> cancelled
 
 ## API
 
+### 流程、待办与历史
+
 | 方法 | 路径 | 权限 |
 |---|---|---|
 | GET/POST | `/api/v1/system/approval-flows` | `system.approval.read` / `write` |
@@ -52,7 +58,9 @@ pending --cancel--> cancelled -> 订单 -> cancelled
 | GET | `/api/v1/approvals/requests` | `system.approval.read` |
 | GET | `/api/v1/approvals/requests/:id` | `system.approval.read` |
 
-订单动作：
+请求 DTO 在列表、详情、待办均返回 `execution_status`、`execution_error`、`executed_at`、`executed_by`；`steps`/`actions` 始终为数组。
+
+### 订单动作
 
 - `POST /sales/orders/:id/approve` / `reject`，权限 `sales.order.approve`。
 - `POST /purchase/orders/:id/approve` / `reject`，权限 `purchase.order.approve`。
@@ -60,18 +68,56 @@ pending --cancel--> cancelled -> 订单 -> cancelled
 - 非最后一步审批返回 `{status:"pending", current_step, approval_pending:true}`；最后一步通过后订单 approved。
 - 取消订单会取消 pending 请求。
 
+### 通用审批动作与执行器（Stage 4B-2A）
+
+执行器注册表 `ExecutorRegistry` 以 `domain.DocumentType` 为键注册执行器：
+
+```go
+type Executor interface {
+    ExecuteApproved(ctx context.Context, documentID, requestID string) error
+    ExecuteRejected(ctx context.Context, documentID, requestID string) error
+}
+```
+
+只有已注册执行器的单据类型可以使用通用端点；订单类型不注册执行器，继续使用专用订单端点。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| POST | `/api/v1/approvals/requests/:id/approve` | `system.approval.act` | body `{comment?}`；审批当前步骤，最终通过执行 `ExecuteApproved` |
+| POST | `/api/v1/approvals/requests/:id/reject` | `system.approval.act` | body `{comment}` 必填；拒绝并执行 `ExecuteRejected` |
+| POST | `/api/v1/approvals/requests/:id/execute` | `system.approval.act` | 对已通过未执行/失败的请求重试 `ExecuteApproved` |
+
+规则：
+
+- 未注册执行器的类型（订单）调用任一通用端点返回 400 `APPROVAL_EXECUTOR_NOT_FOUND`，不写入动作或修改请求/订单。
+- 非最后一步通过返回 200 `status:"pending"`、`execution_status:"none"`，不调用执行器。
+- 最终通过：执行器成功则请求 `approved` + `execution_status:"executed"`，记录 `executed_at/executed_by`；失败则请求仍为 `approved` + `execution_status:"failed"`，记录 `execution_error`，不写 `executed_at/executed_by`，响应仍为 200（不返回 5xx），可调用 `/execute` 重试。
+- 拒绝：请求 `rejected`；执行器成功记录 `execution_status:"executed"`，失败记录 `failed`；拒绝原因空白返回 400 `REASON_REQUIRED`。
+- `/execute` 仅允许 `status=approved` 且未 `executed`；已 `executed` 的请求重复调用直接返回当前请求（幂等，不重复执行/审计）。
+- 执行器失败只影响 `execution_status/execution_error`，审批状态不回滚；业务副作用由执行器自行事务回滚。
+
+### 贷项退款审批（credit_note_refund）
+
+- 审批流 `document_type=credit_note_refund`，匹配后由 finance 模块创建 `pending_approval` 退款行并调用 `RequestService.Start`；申请单号/ID 为退款行 ID/编码。
+- 最终通过执行 finance 执行器：将退款行置 `posted`、重算并更新贷项余额、写入凭证号并生成 `credit_note_refund` 凭证；失败（如期间关闭）保持退款 `pending_approval` 且余额/凭证不变，可重试。
+- 拒绝执行 finance 执行器：退款行置 `rejected`，贷项余额与 GL 不变。
+- 退款接口本身仍由 `finance.credit_note.refund` 权限保护并支持 `Idempotency-Key`；通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
+
 ## 错误码
 
 - 400 `INVALID_APPROVAL_FLOW`
-- 403 `NOT_APPROVER` / `SELF_APPROVAL`
+- 400 `APPROVAL_EXECUTOR_NOT_FOUND`（未注册执行器的单据类型调用通用端点）
+- 400 `REASON_REQUIRED`（拒绝原因为空）
+- 403 `FORBIDDEN`（缺少权限）/ `NOT_APPROVER` / `SELF_APPROVAL`
 - 404 `NOT_FOUND`
 - 409 `FLOW_IN_USE`（含历史请求的流程编辑/删除）/ `PENDING_APPROVAL_EXISTS`（已有 pending，提交保持 submitted）/ `NO_PENDING_APPROVAL` / `ALREADY_ACTED` / `APPROVAL_NO_APPROVER` / `INVALID_STATUS`
 
 ## 已知限制
 
-- 首期只覆盖销售/采购订单；退款、反核销、发货、收货、退货、期间重开在 4B-2。
-- 跨模块状态转换/审批动作不是单事务；有补偿和错误日志，极端情况需人工核对。
-- 不支持并行/会签/委托/升级/通知/复杂条件。
+- Stage 4B-2A 仅新增 `credit_note_refund` 通用审批与执行器；反核销、销售发货、采购收货、退货、期间重开审批在 4B-2B。
+- 跨模块状态转换/审批动作不是单事务；通用审批动作与执行器也是两个事务（审批先提交，执行状态单独记录），极端情况需人工核对。
+- 不支持并行/会签/委托/升级/通知/复杂条件、申请人撤回（阶段内仅审批人拒绝）。
 - 流程无版本历史；有请求时不能编辑/删除，只能停用后新建。
 - 角色步骤可能无人可批，需要管理员调整角色或流程。
 - 超级管理员可越过步骤审批人限制（角色或指定用户，不能自批）。
+- 执行器失败不自动重试；依赖调用方/审批人调用 `/execute`。

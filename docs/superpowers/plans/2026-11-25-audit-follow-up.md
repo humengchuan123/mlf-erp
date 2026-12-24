@@ -15,7 +15,7 @@
 
 **Plan type:** 本文件是**项目级路线图**，不是单个阶段的逐行实现计划。每个 Stage 启动前，按仓库现有流程另写一份 `docs/superpowers/plans/YYYY-MM-DD-stage-4x-*.md`，包含精确文件、代码、测试和提交步骤。路线图先用于用户审阅和排序确认。
 
-> **执行状态（2026-12-02）：** Stage 4A 资金操作幂等已完成（报告 `docs/reports/2026-11-25-stage-4a-idempotency.md`）；Stage 4B 审批流与职责分离已完成（报告 `docs/reports/2026-11-26-stage-4b-approval-workflow.md`）；Stage 4C-1 成本调整与存货对账已完成（实现计划 `docs/superpowers/plans/2026-12-01-stage-4c-cost-accounting.md`，报告 `docs/reports/2026-12-01-stage-4c-cost-accounting.md`）；Stage 4C-2A 月结成本快照与期间锁账已完成（报告 `docs/reports/2026-12-02-stage-4c2-cost-period-close.md`）；Stage 4C-2B 成本差异结转与期间重开已完成（设计 `docs/superpowers/specs/2026-12-02-stage-4c2b-cost-variance-design.md`，报告 `docs/reports/2026-12-02-stage-4c2b-cost-variance.md`）。4C 范围内剩余 COGS 历史重算和历史成本修复工具。
+> **执行状态（2026-12-24）：** Stage 4A 资金操作幂等已完成（报告 `docs/reports/2026-11-25-stage-4a-idempotency.md`）；Stage 4B 审批流与职责分离首期已完成（报告 `docs/reports/2026-11-26-stage-4b-approval-workflow.md`）；Stage 4B-2A 贷项退款审批已完成（设计 `docs/superpowers/specs/2026-12-24-stage-4b2a-refund-approval-design.md`，报告 `docs/reports/2026-12-24-stage-4b2a-refund-approval.md`）；Stage 4C-1 成本调整与存货对账已完成（实现计划 `docs/superpowers/plans/2026-12-01-stage-4c-cost-accounting.md`，报告 `docs/reports/2026-12-01-stage-4c-cost-accounting.md`）；Stage 4C-2A 月结成本快照与期间锁账已完成（报告 `docs/reports/2026-12-02-stage-4c2-cost-period-close.md`）；Stage 4C-2B 成本差异结转与期间重开已完成（设计 `docs/superpowers/specs/2026-12-02-stage-4c2b-cost-variance-design.md`，报告 `docs/reports/2026-12-02-stage-4c2b-cost-variance.md`）。4B-2B（反核销/发货/收货/退货/期间重开审批）待后续；4C 范围内剩余 COGS 历史重算和历史成本修复工具。
 
 ---
 
@@ -174,9 +174,13 @@ Wave 3（P2）
 
 ---
 
-### Stage 4B：审批流与职责分离（P0）— 已完成（首期）
+### Stage 4B：审批流与职责分离（P0）— 已完成（首期 + 4B-2A）
 
-**状态：** 2026-11-26 完成首期（销售/采购订单）；退款/反核销/发货/收货/退货/期间重开审批留到 4B-2。报告 `docs/reports/2026-11-26-stage-4b-approval-workflow.md`。
+**状态：** 2026-11-26 完成首期（销售/采购订单）；2026-12-24 完成 4B-2A 贷项退款审批（迁移 32、`credit_note_refund` 流程、通用审批动作/执行器、待审批退款无副作用、通过执行、拒绝无副作用、失败重试、权限/幂等/审计/干净库回归及报告 `docs/reports/2026-12-24-stage-4b2a-refund-approval.md`）。反核销/发货/收货/退货/期间重开审批留到 **4B-2B（待开始）**。首期报告 `docs/reports/2026-11-26-stage-4b-approval-workflow.md`。
+
+**4B-2A 已完成：** `credit_note_refund` 匹配流程时退款先生成 `pending_approval` 退款行与审批请求，不改变贷项余额/GL；202 返回待审批信息；无流程保持 200 立即退款；通用 `approve/reject/execute` 端点及执行器注册表仅对已注册类型生效，订单仍走专用端点；通过执行一次退款并生成凭证，拒绝仅标记退款 rejected，执行失败记录 `execution_status=failed`/`execution_error` 且可 `/execute` 重试；重复执行幂等；禁止自批/重复 pending；SDK/OpenAPI/前端、接口测试 `TestStage4B2A`（专用库 + 干净库）和文档完成。
+
+**4B-2B 待开始：** 收付款反核销审批、销售发货/采购收货审批、销售/采购退货审批、期间重开审批；并行/会签/委托/升级/通知/流程版本留待后续。
 
 **Goal:** 提供可配置审批引擎，支持金额阈值、审批节点、审批人、条件、历史和禁止自批，并接入核心单据。
 
@@ -196,7 +200,8 @@ Wave 3（P2）
 - [ ] 申请人不能审批自己的请求；代审/委托有明确规则。
 - [ ] 拒绝/取消不产生财务或库存副作用。
 - [ ] 审批历史 append-only，可追溯到人、时间、意见、状态。
-- [ ] 至少销售订单、采购订单、退款三条链路有 API 集成测试。
+- [x] 至少销售订单、采购订单、退款三条链路有 API 集成测试。
+- [ ] 4B-2B：反核销、发货、收货、退货、期间重开审批接入与测试（待开始）。
 - [ ] 审批配置变更被审计；权限 401/403 正确。
 
 **Non-goals:** 图形化流程设计器；复杂条件表达式引擎；移动端审批（首期）。
