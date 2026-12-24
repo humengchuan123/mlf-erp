@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -307,6 +307,10 @@ pnpm test:api:stage4b
 # Resets its dedicated mlf_erp_stage4b2a_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4b2a
 
+# Stage 4B-2B API integration test (payment unallocation approval workflow)
+# Resets its dedicated mlf_erp_stage4b2b_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4b2b
+
 # Stage 4C API integration test (cost adjustments, valuation, COGS, reconciliation)
 # Resets its dedicated mlf_erp_stage4c_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4c
@@ -526,7 +530,22 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 审批请求 DTO 增加 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by`；列表、详情、待办一致。流程配置支持单据类型“贷项退款”；SDK/OpenAPI 1.7.0/前端待办和贷项页同步。
 - 典型错误：400 `APPROVAL_EXECUTOR_NOT_FOUND` / `REASON_REQUIRED`；403 `FORBIDDEN` / `NOT_APPROVER` / `SELF_APPROVAL`；409 `REFUND_APPROVAL_PENDING` / `REFUND_NOT_PENDING` / `NO_PENDING_APPROVAL` / `INVALID_STATUS` / `APPROVAL_NO_APPROVER`；401/404 沿用通用错误。
 - API 测试命令：`pnpm test:api:stage4b2a`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2a_test`，执行 migrate/seed/demo 并在端口 18100 启动 API；完整干净库回归使用独立数据库运行 Stage 3B–4B2A。
-- 已知限制：本阶段仅覆盖贷项退款；反核销、销售发货、采购收货、退货和期间重开审批留到 4B-2B。无申请人撤回/委托/并行/会签/通知/流程版本历史；审批通过后的执行是独立事务，失败依赖 `/execute` 重试，余额不足/期间关闭时审批可先通过但执行失败；待审批预览金额可能因执行时余额变化而不同；退款仍为一次性终态，不支持反冲；通用审批动作仅单级顺序流程。
+- 已知限制：本阶段仅覆盖贷项退款；反核销由 4B-2B 接入，销售发货、采购收货、退货和期间重开审批留到 4B-2C。无申请人撤回/委托/并行/会签/通知/流程版本历史；审批通过后的执行是独立事务，失败依赖 `/execute` 重试，余额不足/期间关闭时审批可先通过但执行失败；待审批预览金额可能因执行时余额变化而不同；退款仍为一次性终态，不支持反冲；通用审批动作仅单级顺序流程。
+
+### Stage 4B-2B 收付款反核销审批
+
+- 收付款反核销可匹配 `payment_unallocate` 审批流：先创建 `pending_approval` 反核销意图和审批请求，审批通过前不删除核销行、不恢复收付款/发票余额、不生成汇兑反核销凭证；无匹配流程时保持原有立即反核销（200 收付款详情）行为。
+- 匹配流程的申请返回 202：
+  `{status:"pending_approval", payment_id, payment_code, request_id, amount, currency, approval_pending:true}`；其中 `request_id` 是反核销意图 ID（审批请求 `document_id`），审批请求 `document_code` 为收付款编号。
+- 同一收付款同一时间最多一个待审批反核销意图（部分唯一索引），重复反核销返回 409 `UNALLOCATE_APPROVAL_PENDING`；待审批期间对该收付款新增核销也返回 409 `UNALLOCATE_APPROVAL_PENDING`。拒绝/取消后解除阻塞，可重新申请或核销。
+- 通用审批动作复用 `/approvals/requests/:id/approve|reject|execute` 与执行器注册表（`payment_unallocate`）：最终通过执行反核销事务，删除选中发票核销行、恢复收付款已核销金额/状态与发票已付金额/状态、按需生成 `fx_settlement_reversal` 凭证并标记意图 `executed`（记录 `executed_at/by`）；重复执行幂等。
+- 拒绝将意图标记 `rejected`，不修改核销/发票/GL；拒绝后可重新申请或继续核销。
+- 执行失败（如 GL 期间关闭）整体回滚，核销/发票/凭证不变、意图保持 pending 并继续阻塞，审批请求为 `approved` 且 `execution_status=failed`、`execution_error` 非空，HTTP 返回 200；修复后调用 `/execute` 重试一次且不重复反核销/凭证。
+- 禁止自批：申请人不能审批自己的请求（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`；超级管理员可越过步骤审批人限制但不能自批。
+- 审批请求 DTO 的 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by` 在列表、详情、待办一致；流程配置、待办页和收付款页支持 `payment_unallocate`，反核销返回 202 时提示“已提交反核销审批，审批通过后执行”；SDK/OpenAPI 1.8.0 同步。
+- 典型错误：400 `REASON_REQUIRED` / `APPROVAL_EXECUTOR_NOT_FOUND`；403 `FORBIDDEN` / `NOT_APPROVER` / `SELF_APPROVAL`；409 `UNALLOCATE_APPROVAL_PENDING` / `UNALLOCATE_NOT_PENDING` / `NO_PENDING_APPROVAL` / `INVALID_STATUS` / `APPROVAL_NO_APPROVER` / `PERIOD_CLOSED` / `ALLOCATION_NOT_FOUND`；401/404 沿用通用错误。
+- API 测试命令：`pnpm test:api:stage4b2b`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2b_test`，执行 migrate/seed/demo 并在端口 18101 启动 API；完整干净库回归使用独立数据库运行 Stage 3B–4B2B。
+- 已知限制：本阶段仅覆盖收付款反核销审批；销售发货、采购收货、销售/采购退货和期间重开审批留到 4B-2C。反核销仍为按发票整行、不支持部分金额，不支持撤销/反向恢复；已反核销只能重新核销；审批通过后的执行是独立事务，失败依赖 `/execute` 重试；待审批期间阻塞该收付款新增核销，可能影响并行操作；通用审批动作仅单级顺序流程。
 
 ### Stage 4C-1 成本调整与存货对账
 
@@ -582,7 +601,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4B-2B/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步

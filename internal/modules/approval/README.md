@@ -1,27 +1,28 @@
 # approval 模块
 
-Stage 4B 通用审批流引擎，首期接入销售订单和采购订单；Stage 4B-2A 接入贷项单退款审批（`credit_note_refund`）。
+Stage 4B 通用审批流引擎，首期接入销售订单和采购订单；Stage 4B-2A 接入贷项单退款审批（`credit_note_refund`）；Stage 4B-2B 接入收付款反核销审批（`payment_unallocate`）。
 
 ## 数据模型
 
-迁移 27 创建四张表，迁移 32 扩展审批与退款审批能力：
+迁移 27 创建四张表，迁移 32 扩展审批与退款审批能力，迁移 33 增加收付款反核销审批：
 
-- `approval_flows`：流程定义（单据类型、组织、条件、阈值、优先级、启停）；`document_type` 支持 `sales_order`、`purchase_order`、`credit_note_refund`。
+- `approval_flows`：流程定义（单据类型、组织、条件、阈值、优先级、启停）；`document_type` 支持 `sales_order`、`purchase_order`、`credit_note_refund`、`payment_unallocate`。
 - `approval_flow_steps`：顺序步骤（`role` / `user` 审批人）。
 - `approval_requests`：单据审批请求（`pending/approved/rejected/cancelled`、当前步骤、申请人、金额）；迁移 32 增加执行字段：
   - `execution_status`：`none` / `executed` / `failed`，默认 `none`。
   - `execution_error`：最近一次执行错误，默认空字符串。
   - `executed_at` / `executed_by`：最近一次成功执行时间/执行人（失败不写入）。
 - `approval_actions`：append-only 审批动作（`approve/reject/cancel/skip`、意见、审批人、时间）；`skip` 表示申请人本人的用户步骤被自动跳过，不代表通过。
+- finance 迁移 33 新增 `finance_payment_unallocation_requests`：收付款反核销意图（`pending_approval`/`executed`/`rejected`/`cancelled`；同一收付款最多一个待审批意图的部分唯一索引）。
 
 同一单据最多一个 `pending` 请求（部分唯一索引）。有审批请求（含历史）的流程禁止编辑/删除，但可通过独立停用接口切换 `active`。
 
 ## 匹配
 
 - 按 `document_type` + `active` + 组织（NULL 为租户级，或等于单据组织）+ 条件匹配。
-- 条件：`always` 或 `amount_gte`（订单使用本位币 `base_total_amount`；贷项退款使用准备退款时的预估本位币金额）。
+- 条件：`always` 或 `amount_gte`（订单使用本位币 `base_total_amount`；贷项退款使用准备退款时的预估本位币金额；收付款反核销使用选中核销行的原币/本位币金额合计）。
 - 排序：组织专属优先、`priority DESC`、创建时间 DESC。
-- 无匹配流程：不创建请求；订单保持原有直审行为，贷项退款保持原有立即退款行为。
+- 无匹配流程：不创建请求；订单保持原有直审行为，贷项退款保持原有立即退款行为，收付款反核销保持原有立即反核销行为。
 
 ## 审批人
 
@@ -103,6 +104,14 @@ type Executor interface {
 - 拒绝执行 finance 执行器：退款行置 `rejected`，贷项余额与 GL 不变。
 - 退款接口本身仍由 `finance.credit_note.refund` 权限保护并支持 `Idempotency-Key`；通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
 
+### 收付款反核销审批（payment_unallocate）
+
+- 审批流 `document_type=payment_unallocate`，匹配后由 finance 模块创建 `pending_approval` 意图（`finance_payment_unallocation_requests`）并调用 `RequestService.Start`；`document_id` 为意图 ID，`document_code` 为收付款编号，金额/本位币金额取选中核销行合计，币种为收付款币种。
+- 最终通过执行 finance 执行器：以审批授权范围执行现有反核销事务（删除选中发票核销行、恢复收付款与发票余额/状态、按需生成 `fx_settlement_reversal` 凭证），成功后意图标记 `executed` 并记录 `executed_at/by`；同一意图重复执行幂等。
+- 执行失败（如 GL 期间关闭）整体回滚，意图保持 `pending_approval` 且继续阻塞，审批请求为 `approved` + `execution_status=failed`、记录 `execution_error` 且不写 `executed_at/by`，响应仍为 200，可调用 `/execute` 重试。
+- 拒绝执行 finance 执行器：意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或核销。
+- 待审批期间对同一收付款重复反核销或新增核销返回 409 `UNALLOCATE_APPROVAL_PENDING`；申请接口仍由 `finance.payment.reverse` 保护，通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
+
 ## 错误码
 
 - 400 `INVALID_APPROVAL_FLOW`
@@ -111,10 +120,11 @@ type Executor interface {
 - 403 `FORBIDDEN`（缺少权限）/ `NOT_APPROVER` / `SELF_APPROVAL`
 - 404 `NOT_FOUND`
 - 409 `FLOW_IN_USE`（含历史请求的流程编辑/删除）/ `PENDING_APPROVAL_EXISTS`（已有 pending，提交保持 submitted）/ `NO_PENDING_APPROVAL` / `ALREADY_ACTED` / `APPROVAL_NO_APPROVER` / `INVALID_STATUS`
+- finance 反核销审批错误：409 `UNALLOCATE_APPROVAL_PENDING` / `UNALLOCATE_NOT_PENDING`（详见 finance README）
 
 ## 已知限制
 
-- Stage 4B-2A 仅新增 `credit_note_refund` 通用审批与执行器；反核销、销售发货、采购收货、退货、期间重开审批在 4B-2B。
+- Stage 4B-2A/4B-2B 已接入 `credit_note_refund` 与 `payment_unallocate` 通用审批与执行器；销售发货、采购收货、销售/采购退货、期间重开审批留到 4B-2C。
 - 跨模块状态转换/审批动作不是单事务；通用审批动作与执行器也是两个事务（审批先提交，执行状态单独记录），极端情况需人工核对。
 - 不支持并行/会签/委托/升级/通知/复杂条件、申请人撤回（阶段内仅审批人拒绝）。
 - 流程无版本历史；有请求时不能编辑/删除，只能停用后新建。

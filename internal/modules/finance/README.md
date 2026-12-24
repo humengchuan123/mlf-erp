@@ -260,12 +260,39 @@ if amount == remaining_amount:
 - 典型错误码：400 `BAD_REQUEST` / `REASON_REQUIRED` / `DUPLICATE_INVOICE` / `PAYMENT_TYPE_MISMATCH` / `PARTNER_MISMATCH` / `CURRENCY_MISMATCH`；404 `NOT_FOUND`；409 `PAYMENT_NOT_ALLOCATED` / `ALLOCATION_NOT_FOUND` / `PERIOD_CLOSED`；401/403。
 - 已知限制：
   - 只支持整行反核销，不支持部分金额。
-  - 不包含反核销审批；Stage 4A 已支持可选 `Idempotency-Key`，同一 key 重试不会重复反核销；生产强制前客户端必须传 key。
+  - 反核销审批见 Stage 4B-2B（`payment_unallocate`）；无流程时保持立即反核销。Stage 4A 已支持可选 `Idempotency-Key`，同一 key 重试不会重复反核销；生产强制前客户端必须传 key。
   - 不撤销收付款本身的现金/银行凭证，也不包含贷项抵用/退款反冲、红字发票。
   - 反核销日期必须在 open 期间。
   - 已反核销不能恢复；需要重新核销时重新执行核销。
   - 原核销行删除、历史只保留在反核销审计表，不在原核销行上保留版本。
   - self scope 的负向隔离已纳入 API 回归：测试通过 `/system/roles`、`/system/users` 动态创建 self 用户（无 `org_memberships`，默认 `self`），验证其读取他人创建的收付款/发票详情返回 404。正向跨创建人可见性（本人收付款+他人发票、本人发票+他人收付款）仍未纳入 API 回归：用户 API 不能设置 `data_scope`，构造该场景还需要更宽的写入权限组合。父单据范围数组由 admin 详情验证；范围 SQL 的专项回归仍未覆盖，仅由代码审查确认；该缺口见 `tests/api/stage3k_test.go` 注释和报告已知限制。
+
+### 反核销审批（Stage 4B-2B）
+
+- 存在启用的 `payment_unallocate` 审批流时，`POST /api/v1/finance/payments/:id/unallocate` 先校验并创建 `pending_approval` 反核销意图（`finance_payment_unallocation_requests`：收付款、币种、选中发票 ID、原币/本位币金额合计、反核销日期、原因、申请人），再创建审批请求（`document_type=payment_unallocate`、`document_id=意图 ID`、`document_code=收付款编号`）；审批通过前不删除核销行、不修改收付款/发票余额、不生成汇兑反核销凭证。
+- 无匹配流程时保持原有立即反核销行为：同一 HTTP 请求内执行反核销并返回 200 收付款详情；执行失败（如期间关闭）取消 pending 意图并返回原错误。
+- 匹配流程返回 202：
+
+```json
+{
+  "status": "pending_approval",
+  "payment_id": "...",
+  "payment_code": "...",
+  "request_id": "...",
+  "amount": "100.0000",
+  "currency": "CNY",
+  "approval_pending": true
+}
+```
+其中 `request_id` 为反核销意图 ID（即审批请求 `document_id`），不是审批请求 ID；审批请求通过通用 `GET /api/v1/approvals/requests?document_type=payment_unallocate&document_id=<意图ID>` 查询。
+- 部分唯一索引保证同一收付款最多一个 `pending_approval` 反核销意图；已有待审批意图时再次反核销返回 409 `UNALLOCATE_APPROVAL_PENDING`，对该收付款新增核销同样返回 409 `UNALLOCATE_APPROVAL_PENDING`（核销事务锁定收付款后检查待审批意图）。拒绝/取消后解除阻塞，可重新申请或核销。
+- 审批最终通过后，通用审批执行器调用 `ExecuteUnallocateRequest`：以审批授权范围（租户内 `all`）执行现有反核销事务（锁收付款/发票/核销行、写反核销记录、删除核销行、恢复收付款与发票余额/状态、按需写 `fx_settlement_reversal` 凭证），成功后意图标记 `executed` 并记录 `executed_at/by`（执行人为审批人）；重复执行幂等，不重复反核销或凭证。
+- 执行失败整体回滚：核销行、收付款/发票余额、凭证均不变，意图保持 `pending_approval` 且继续阻塞；审批请求保持 `approved` 且 `execution_status=failed`、`execution_error` 记录错误、不写 `executed_at/by`，响应仍为 200；修复原因（如重开期间）后调用 `POST /api/v1/approvals/requests/:id/execute` 重试。
+- 审批拒绝执行器将意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或继续核销。非待审批意图执行/拒绝返回 409 `UNALLOCATE_NOT_PENDING`。
+- 申请接口权限 `finance.payment.reverse`；通用审批动作权限 `system.approval.act`。禁止自批（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`。
+- 审计：无流程立即反核销记录 `finance.payment.unallocate`；匹配流程申请记录 `finance.payment.unallocate_request`，审批动作记录 `approval.request.approve/reject/execute`。
+- 接口测试：`pnpm test:api:stage4b2b`（专用库 `mlf_erp_stage4b2b_test`，端口 18101，运行 `TestStage4B2B`）；完整干净库回归运行 Stage 3B–4B2B。
+- 已知限制：仅支持按发票整行反核销，不支持部分金额；不提供意图撤销/反向恢复或已反核销恢复；审批通过后的执行是独立事务，失败依赖 `/execute` 重试；待审批期间阻塞该收付款新增核销；仅单级顺序审批，无申请人撤回/委托/并行/会签/通知/流程版本历史；审批请求列表 N+1 等既有性能限制未处理。
 
 ## 资金操作幂等（Stage 4A）
 
@@ -289,11 +316,11 @@ if amount == remaining_amount:
 - `/finance/invoices`：应收/应付列表、筛选、到期/逾期提示、发票详情、核销记录、已冲贷项、未收金额、开票/作废。
 - `/finance/credit-notes`：贷项单列表和详情，销售/采购类型筛选与列、来源退货、原发票、已冲/已退/剩余、状态；open 贷项可打开抵用/退款弹窗，详情展示抵用历史、退款历史和退款凭证。退款返回 202 待审批时提示“已提交审批，审批通过后执行退款”并刷新；状态显示 `pending_approval`/`rejected`/`cancelled`。
 - `/finance/invoices`：发票详情显示贷项抵用记录。
-- `/finance/payments`：收付款列表、新建、按往来单位加载未付清发票、批量核销；已核销/部分核销行可按核销记录整行反核销，详情展示核销历史和反核销历史（含汇兑反核销凭证）。
+- `/finance/payments`：收付款列表、新建、按往来单位加载未付清发票、批量核销；已核销/部分核销行可按核销记录整行反核销，详情展示核销历史和反核销历史（含汇兑反核销凭证）；匹配 `payment_unallocate` 审批流时反核销返回 202，页面提示“已提交反核销审批，审批通过后执行”并刷新，待办页可审批/拒绝。
 
 ## 后续
 
-- 4B-2B：反核销审批、销售发货/采购收货审批、退货审批、期间重开审批；贷项抵用/退款反冲、红字发票、完整红冲流程。
+- 4B-2C：销售发货/采购收货审批、退货审批、期间重开审批；贷项抵用/退款反冲、红字发票、完整红冲流程。
 - 跨组织抵用配置、自动抵用；退款申请人撤回、退款撤销/重试审批策略。
 - 账龄分析、对账单、信用额度。
 - 总账凭证自动生成（贷项抵用仍保持子账口径）。
