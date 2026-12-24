@@ -118,6 +118,14 @@ func (s *RequestService) Reject(ctx context.Context, documentType domain.Documen
 	return s.requests.Reject(ctx, tenantID, request.ID, actor, comment)
 }
 
+func (s *RequestService) ApproveByID(ctx context.Context, requestID string, actor domain.Actor, comment string) (bool, error) {
+	return s.requests.Approve(ctx, currentTenantID(ctx), requestID, actor, comment)
+}
+
+func (s *RequestService) RejectByID(ctx context.Context, requestID string, actor domain.Actor, comment string) error {
+	return s.requests.Reject(ctx, currentTenantID(ctx), requestID, actor, comment)
+}
+
 func (s *RequestService) Cancel(ctx context.Context, documentType domain.DocumentType, documentID, actorID, reason string) error {
 	err := s.requests.CancelByDocument(ctx, currentTenantID(ctx), documentType, documentID, actorID, reason)
 	if errors.Is(err, domain.ErrNoPending) {

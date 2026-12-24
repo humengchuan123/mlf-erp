@@ -31,7 +31,7 @@ func (h *Handler) approveRequest(c *gin.Context) {
 	actor := actorFromContext(ctx)
 	before := toRequestResponse(request)
 
-	final, err := h.requests.Approve(ctx, request.DocumentType, request.DocumentID, actor, comment)
+	final, err := h.requests.ApproveByID(ctx, request.ID, actor, comment)
 	if err != nil {
 		h.handleError(c, err)
 		return
@@ -71,7 +71,7 @@ func (h *Handler) rejectRequest(c *gin.Context) {
 	actor := actorFromContext(ctx)
 	before := toRequestResponse(request)
 
-	if err := h.requests.Reject(ctx, request.DocumentType, request.DocumentID, actor, comment); err != nil {
+	if err := h.requests.RejectByID(ctx, request.ID, actor, comment); err != nil {
 		h.handleError(c, err)
 		return
 	}

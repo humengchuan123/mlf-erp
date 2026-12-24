@@ -402,6 +402,57 @@ func TestRequestServiceCancelPropagatesError(t *testing.T) {
 	}
 }
 
+func TestRequestServiceApproveByIDDelegates(t *testing.T) {
+	requestRepo := newFakeRequestRepo()
+	requestRepo.approveFinal = true
+	service := NewRequestService(newFakeFlowRepo(), requestRepo)
+	actor := domain.Actor{UserID: "actor-1", IsSuperAdmin: true}
+
+	final, err := service.ApproveByID(testContext(), "req-exact", actor, "looks good")
+	if err != nil {
+		t.Fatalf("ApproveByID() error = %v", err)
+	}
+	if !final {
+		t.Fatal("ApproveByID() = false, want true")
+	}
+	if len(requestRepo.approveCalls) != 1 {
+		t.Fatalf("approve calls = %d, want 1", len(requestRepo.approveCalls))
+	}
+	call := requestRepo.approveCalls[0]
+	if call.tenantID != "tenant-1" || call.requestID != "req-exact" {
+		t.Fatalf("unexpected ApproveByID call: %+v", call)
+	}
+	if call.actor != actor || call.comment != "looks good" {
+		t.Fatalf("unexpected ApproveByID actor/comment: %+v", call)
+	}
+}
+
+func TestRequestServiceRejectByIDDelegates(t *testing.T) {
+	requestRepo := newFakeRequestRepo()
+	service := NewRequestService(newFakeFlowRepo(), requestRepo)
+	actor := domain.Actor{UserID: "actor-1"}
+
+	if err := service.RejectByID(testContext(), "req-exact", actor, "not allowed"); err != nil {
+		t.Fatalf("RejectByID() error = %v", err)
+	}
+	if len(requestRepo.rejectCalls) != 1 {
+		t.Fatalf("reject calls = %d, want 1", len(requestRepo.rejectCalls))
+	}
+	call := requestRepo.rejectCalls[0]
+	if call.tenantID != "tenant-1" || call.requestID != "req-exact" {
+		t.Fatalf("unexpected RejectByID call: %+v", call)
+	}
+	if call.actor != actor || call.comment != "not allowed" {
+		t.Fatalf("unexpected RejectByID actor/comment: %+v", call)
+	}
+
+	repoErr := errors.New("reject failed")
+	requestRepo.rejectErr = repoErr
+	if err := service.RejectByID(testContext(), "req-exact", actor, "again"); !errors.Is(err, repoErr) {
+		t.Fatalf("RejectByID() error = %v, want repository error", err)
+	}
+}
+
 func TestRequestServiceMarkExecutionDelegates(t *testing.T) {
 	requestRepo := newFakeRequestRepo()
 	service := NewRequestService(newFakeFlowRepo(), requestRepo)

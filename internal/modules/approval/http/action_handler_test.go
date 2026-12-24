@@ -549,7 +549,7 @@ func TestActionHandlerExecuteRequiresApprovedStatus(t *testing.T) {
 	}
 }
 
-func TestActionHandlerApproveCompletedRequestReturnsNoPending(t *testing.T) {
+func TestActionHandlerApproveClosedRequestReturnsInvalidStatus(t *testing.T) {
 	request := actionTestRequest()
 	request.Status = domain.RequestApproved
 	repo := newFakeActionRequestRepo(request)
@@ -560,11 +560,73 @@ func TestActionHandlerApproveCompletedRequestReturnsNoPending(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
 	}
-	if code := decodeActionCode(t, rec); code != "NO_PENDING_APPROVAL" {
-		t.Fatalf("code = %q, want NO_PENDING_APPROVAL", code)
+	if code := decodeActionCode(t, rec); code != "INVALID_STATUS" {
+		t.Fatalf("code = %q, want INVALID_STATUS", code)
 	}
 	if len(executor.approvedCalls) != 0 {
 		t.Fatal("executor called without a pending approval")
+	}
+}
+
+func TestActionHandlerStaleRequestIDDoesNotActOnNewerPending(t *testing.T) {
+	stale := actionTestRequest()
+	stale.ID = "req-old"
+	stale.Status = domain.RequestRejected
+	current := actionTestRequest()
+	current.ID = "req-new"
+	current.Status = domain.RequestPending
+
+	repo := newFakeActionRequestRepo(stale, current)
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.approveRequest, stale.ID, `{"comment":"stale approve"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale approve status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeActionCode(t, rec); code != "INVALID_STATUS" {
+		t.Fatalf("stale approve code = %q, want INVALID_STATUS", code)
+	}
+	if len(repo.approveCalls) != 1 || repo.approveCalls[0].requestID != stale.ID {
+		t.Fatalf("approve calls = %+v, want action bound to stale id %q", repo.approveCalls, stale.ID)
+	}
+	if got := repo.requests[current.ID].Status; got != domain.RequestPending {
+		t.Fatalf("newer request status after stale approve = %q, want pending", got)
+	}
+	if len(repo.markCalls) != 0 || len(executor.approvedCalls) != 0 {
+		t.Fatalf("stale approve marked/executed: mark=%d execute=%d", len(repo.markCalls), len(executor.approvedCalls))
+	}
+
+	rec = callActionHandler(t, h, h.rejectRequest, stale.ID, `{"comment":"stale reject"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale reject status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeActionCode(t, rec); code != "INVALID_STATUS" {
+		t.Fatalf("stale reject code = %q, want INVALID_STATUS", code)
+	}
+	if len(repo.rejectCalls) != 1 || repo.rejectCalls[0].requestID != stale.ID {
+		t.Fatalf("reject calls = %+v, want action bound to stale id %q", repo.rejectCalls, stale.ID)
+	}
+	if got := repo.requests[current.ID].Status; got != domain.RequestPending {
+		t.Fatalf("newer request status after stale reject = %q, want pending", got)
+	}
+	if len(executor.rejectedCalls) != 0 || len(repo.markCalls) != 0 {
+		t.Fatalf("stale reject executed/marked: reject=%d mark=%d", len(executor.rejectedCalls), len(repo.markCalls))
+	}
+
+	rec = callActionHandler(t, h, h.approveRequest, current.ID, `{"comment":"ok"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("current approve status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.ID != current.ID || data.Status != string(domain.RequestApproved) || data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("current approve response = %+v, want approved/executed for %s", data, current.ID)
+	}
+	if len(repo.approveCalls) != 2 || repo.approveCalls[1].requestID != current.ID {
+		t.Fatalf("approve calls = %+v, want second call bound to %q", repo.approveCalls, current.ID)
+	}
+	if len(executor.approvedCalls) != 1 || executor.approvedCalls[0].requestID != current.ID {
+		t.Fatalf("executor calls = %+v, want current request %q", executor.approvedCalls, current.ID)
 	}
 }
 

@@ -682,8 +682,127 @@ func TestStage4B2A(t *testing.T) {
 		}
 		admin.expectError(
 			http.MethodPost, "/approvals/requests/"+reqID+"/approve",
-			map[string]any{"comment": "late approve"}, http.StatusConflict, "NO_PENDING_APPROVAL",
+			map[string]any{"comment": "late approve"}, http.StatusConflict, "INVALID_STATUS",
 		)
+	})
+
+	// 4b. A stale request id cannot approve a newer pending refund for the same
+	// document: generic actions must bind to the request id from the path.
+	t.Run("stale request id cannot approve newer pending refund", func(t *testing.T) {
+		if baseFlowID == "" {
+			t.Fatal("base credit_note_refund flow missing")
+		}
+		noteID := createNote(t, "stage4b2a-stale-request-id")
+		first := stage4B2APendingRefund(t, demoAdmin, noteID, today, "10.00", "bank", "stage4b2a-stale-first")
+		firstRefundID := text(first, "refund_id")
+		firstRefundCode := text(first, "refund_code")
+		firstRequests := stage4BRequests(t, admin, "credit_note_refund", firstRefundID)
+		if len(firstRequests) != 1 {
+			t.Fatalf("stale first refund requests = %d, want 1", len(firstRequests))
+		}
+		oldRequestID := text(firstRequests[0], "id")
+		if oldRequestID == "" {
+			t.Fatal("stale old request id is empty")
+		}
+		if got := text(firstRequests[0], "flow_id"); got != baseFlowID {
+			t.Fatalf("stale first request flow_id = %q, want %q", got, baseFlowID)
+		}
+
+		rejected := stage4B2AReject(t, admin, oldRequestID, "stale first reject")
+		if got := text(rejected, "status"); got != "rejected" {
+			t.Fatalf("old request status after reject = %q, want rejected", got)
+		}
+		if got := text(rejected, "execution_status"); got != "executed" {
+			t.Fatalf("old request execution_status after reject = %q, want executed", got)
+		}
+
+		second := stage4B2APendingRefund(t, demoAdmin, noteID, today, "10.00", "bank", "stage4b2a-stale-second")
+		secondRefundID := text(second, "refund_id")
+		secondRefundCode := text(second, "refund_code")
+		if secondRefundID == "" || secondRefundCode == "" || secondRefundID == firstRefundID {
+			t.Fatalf("second stale refund id/code = %q/%q, want new distinct refund", secondRefundID, secondRefundCode)
+		}
+		secondRequests := stage4BRequests(t, admin, "credit_note_refund", secondRefundID)
+		if len(secondRequests) != 1 {
+			t.Fatalf("second stale refund requests = %d, want 1", len(secondRequests))
+		}
+		newRequestID := text(secondRequests[0], "id")
+		if newRequestID == "" || newRequestID == oldRequestID {
+			t.Fatalf("new request id = %q, want distinct from old %q", newRequestID, oldRequestID)
+		}
+
+		status, staleResp := admin.post("/approvals/requests/"+oldRequestID+"/approve", map[string]any{"comment": "stale approve"})
+		if status != http.StatusConflict {
+			t.Fatalf("stale approve status = %d, want 409; payload=%v", status, staleResp)
+		}
+		if staleResp.Code != "INVALID_STATUS" && staleResp.Code != "ALREADY_ACTED" {
+			t.Fatalf("stale approve code = %q, want INVALID_STATUS or ALREADY_ACTED", staleResp.Code)
+		}
+
+		newRequest := admin.mustGet("/approvals/requests/"+newRequestID, http.StatusOK)
+		if got := text(newRequest, "status"); got != "pending" {
+			t.Fatalf("new request status after stale approve = %q, want pending", got)
+		}
+		if got := len(stage4BArray(t, newRequest, "actions")); got != 0 {
+			t.Fatalf("new request actions after stale approve = %d, want 0", got)
+		}
+		if got := text(newRequest, "execution_status"); got != "none" {
+			t.Fatalf("new request execution_status after stale approve = %q, want none", got)
+		}
+		oldRequest := admin.mustGet("/approvals/requests/"+oldRequestID, http.StatusOK)
+		if got := text(oldRequest, "status"); got != "rejected" {
+			t.Fatalf("old request status after stale approve = %q, want rejected", got)
+		}
+		if got := len(stage4BArray(t, oldRequest, "actions")); got != 1 {
+			t.Fatalf("old request actions after stale approve = %d, want 1 reject only", got)
+		}
+
+		noteBefore := admin.mustGet("/finance/credit-notes/"+noteID, http.StatusOK)
+		if got := text(noteBefore, "refunded_amount"); got != "0.0000" {
+			t.Fatalf("refunded_amount after stale approve = %q, want 0.0000", got)
+		}
+		if got := text(noteBefore, "remaining_amount"); got != "100.0000" {
+			t.Fatalf("remaining_amount after stale approve = %q, want 100.0000", got)
+		}
+		firstRefund := stage4B2AFindRefund(t, noteBefore, firstRefundID)
+		if firstRefund == nil || text(firstRefund, "status") != "rejected" || text(firstRefund, "voucher_code") != "" {
+			t.Fatalf("first refund after stale approve = %v", firstRefund)
+		}
+		secondRefund := stage4B2AFindRefund(t, noteBefore, secondRefundID)
+		if secondRefund == nil || text(secondRefund, "status") != "pending_approval" || text(secondRefund, "voucher_code") != "" {
+			t.Fatalf("second refund after stale approve = %v", secondRefund)
+		}
+		if findVoucherBySource(admin, firstRefundCode) != nil {
+			t.Fatalf("first rejected refund %s unexpectedly posted a voucher", firstRefundCode)
+		}
+		if findVoucherBySource(admin, secondRefundCode) != nil {
+			t.Fatalf("second pending refund %s unexpectedly posted a voucher", secondRefundCode)
+		}
+
+		approved := stage4B2AApprove(t, admin, newRequestID, "new request approved")
+		if got := text(approved, "status"); got != "approved" {
+			t.Fatalf("new request status after approve = %q, want approved", got)
+		}
+		if got := text(approved, "execution_status"); got != "executed" {
+			t.Fatalf("new request execution_status after approve = %q, want executed", got)
+		}
+		noteAfter := admin.mustGet("/finance/credit-notes/"+noteID, http.StatusOK)
+		if got := text(noteAfter, "refunded_amount"); got != "10.0000" {
+			t.Fatalf("refunded_amount after new approve = %q, want 10.0000", got)
+		}
+		if got := text(noteAfter, "remaining_amount"); got != "90.0000" {
+			t.Fatalf("remaining_amount after new approve = %q, want 90.0000", got)
+		}
+		posted := stage4B2AFindRefund(t, noteAfter, secondRefundID)
+		if posted == nil || text(posted, "status") != "posted" || text(posted, "voucher_code") == "" {
+			t.Fatalf("second refund after new approve = %v", posted)
+		}
+		if vouchers := stage4B2AVouchersForSource(t, admin, secondRefundCode); len(vouchers) != 1 {
+			t.Fatalf("second refund vouchers = %d, want 1", len(vouchers))
+		}
+		if findVoucherBySource(admin, firstRefundCode) != nil {
+			t.Fatalf("first rejected refund %s posted a voucher after new approve", firstRefundCode)
+		}
 	})
 
 	// 5. Self approval is blocked: a sole self-user step fails at request start
