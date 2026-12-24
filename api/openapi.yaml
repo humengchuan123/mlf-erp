@@ -12,7 +12,7 @@ info:
     Stage 4B adds configurable sales/purchase order approval flows, pending approval inbox,
     approval history, and order approve/reject actions with approval comments and rejection reasons.
     Stage 4B-2A adds credit note refund approval flows (`credit_note_refund`), generic approval
-    executor action endpoints (`/approvals/requests/{id}/approve|reject|execute`), approval
+    executor action endpoints (`/approvals/requests/{id}/approve|reject|execute|cancel`), approval
     request execution status fields, and pending-approval refund responses (HTTP 202).
     Stage 4B-2B adds payment unallocation approval flows (`payment_unallocate`), pending
     unallocation responses (HTTP 202) that block new allocations and unallocations for the
@@ -525,6 +525,59 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
           description: NO_PENDING_APPROVAL, ALREADY_ACTED, INVALID_STATUS, or APPROVAL_NO_APPROVER from the approval engine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /approvals/requests/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Cancel an approval request and run the executor cancellation hook
+      description: |
+        Requires `system.approval.act`. Only document types with a registered executor
+        (such as `credit_note_refund` and `payment_unallocate`) are supported. A non-empty
+        `comment` is required. Allowed when the request is `pending`, or when it is
+        `approved` with `execution_status=failed` (an escape path for requests whose
+        post-approval execution could not complete); other statuses return INVALID_STATUS.
+        On cancellation the request becomes `cancelled` with `completed_at` set and a
+        `cancel` action recorded. The executor cancellation hook runs (`ExecuteCancelled`
+        when implemented, otherwise `ExecuteRejected` as fallback), and its outcome is
+        recorded in `execution_status`/`execution_error`; execution failure still returns
+        HTTP 200 with `execution_status: failed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalCancelInput'
+      responses:
+        '200':
+          description: Cancelled; includes execution fields recorded by the executor cancellation hook
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequestResponse'
+        '400':
+          description: BAD_REQUEST for malformed payloads; REASON_REQUIRED when comment is empty; APPROVAL_EXECUTOR_NOT_FOUND when the document type has no registered executor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN when the caller lacks `system.approval.act`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: NOT_FOUND when the approval request does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: INVALID_STATUS when the request is not pending and not approved with execution_status failed
           content:
             application/json:
               schema:
@@ -5916,6 +5969,13 @@ components:
         comment:
           type: string
           description: Required rejection reason; empty values fail with REASON_REQUIRED.
+    ApprovalCancelInput:
+      type: object
+      required: [comment]
+      properties:
+        comment:
+          type: string
+          description: Required cancellation reason; empty values fail with REASON_REQUIRED.
     ApprovalAction:
       type: object
       properties:

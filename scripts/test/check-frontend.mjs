@@ -464,9 +464,11 @@ assertFile('packages/sdk/src/approval.ts', [
   'executed_by',
   'approveRequest',
   'rejectRequest',
+  'cancelRequest',
   'executeRequest',
   '/approvals/requests/${id}/approve',
   '/approvals/requests/${id}/reject',
+  '/approvals/requests/${id}/cancel',
   '/approvals/requests/${id}/execute'
 ])
 
@@ -673,11 +675,13 @@ assertFile('api/openapi.yaml', [
   '/approvals/requests:',
   '/approvals/requests/{id}/approve:',
   '/approvals/requests/{id}/reject:',
+  '/approvals/requests/{id}/cancel:',
   '/approvals/requests/{id}/execute:',
   'ApprovalFlow:',
   'ApprovalFlowActiveInput:',
   'ApprovalActionInput:',
   'ApprovalRejectInput:',
+  'ApprovalCancelInput:',
   'ApprovalRequest:',
   'credit_note_refund',
   'execution_status:',

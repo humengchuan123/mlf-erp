@@ -457,6 +457,53 @@ func (r *RequestRepository) CancelByDocument(
 	return nil
 }
 
+func (r *RequestRepository) CancelByID(
+	ctx context.Context,
+	tenantID, requestID, actorID, reason string,
+) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin cancel approval request: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	request, err := scanRequest(tx.QueryRow(ctx, requestSelectSQL+`
+		WHERE r.tenant_id = $1 AND r.id = $2
+		FOR UPDATE`, tenantID, requestID))
+	if err != nil {
+		return err
+	}
+	allowed := request.Status == domain.RequestPending ||
+		(request.Status == domain.RequestApproved && request.ExecutionStatus == domain.ExecutionFailed)
+	if !allowed {
+		return domain.ErrInvalidStatus
+	}
+
+	if err := insertApprovalAction(ctx, tx, tenantID, request.ID, request.CurrentStep, domain.ActionCancel, actorID, reason); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	tag, err := tx.Exec(ctx, `
+		UPDATE erp.approval_requests
+		SET status = $3, completed_at = $4, updated_at = now()
+		WHERE tenant_id = $1
+		  AND id = $2
+		  AND (status = 'pending' OR (status = 'approved' AND execution_status = 'failed'))`,
+		tenantID, request.ID, string(domain.RequestCancelled), now,
+	)
+	if err != nil {
+		return fmt.Errorf("cancel approval request: %w", mapRequestWriteError(err))
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrInvalidStatus
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit cancel approval request: %w", err)
+	}
+	return nil
+}
+
 func (r *RequestRepository) lockPendingRequest(
 	ctx context.Context,
 	tx pgx.Tx,

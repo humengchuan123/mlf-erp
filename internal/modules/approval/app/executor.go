@@ -12,6 +12,13 @@ type Executor interface {
 	ExecuteRejected(ctx context.Context, documentID, requestID string) error
 }
 
+// CancelExecutor is an optional extension for executors that need distinct
+// cancellation behaviour. When an executor does not implement it, generic
+// cancellation falls back to ExecuteRejected.
+type CancelExecutor interface {
+	ExecuteCancelled(ctx context.Context, documentID, requestID string) error
+}
+
 // ExecutorRegistry maps approval document types to their executors. Types not
 // present in the registry (for example orders) cannot use generic approval
 // actions and keep their dedicated endpoints.

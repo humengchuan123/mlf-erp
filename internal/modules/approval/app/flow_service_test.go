@@ -240,6 +240,13 @@ type markExecutionCall struct {
 	actorID   string
 }
 
+type cancelByIDCall struct {
+	tenantID  string
+	requestID string
+	actorID   string
+	reason    string
+}
+
 type fakeRequestRepo struct {
 	requests           map[string]*domain.Request
 	pending            map[string]string
@@ -252,12 +259,14 @@ type fakeRequestRepo struct {
 	approveErr         error
 	rejectErr          error
 	cancelErr          error
+	cancelByIDErr      error
 	markExecutionErr   error
 	createCalls        int
 	listPendingCalls   int
 	approveCalls       []approveCall
 	rejectCalls        []rejectCall
 	cancelCalls        []cancelCall
+	cancelByIDCalls    []cancelByIDCall
 	markExecutionCalls []markExecutionCall
 	listPendingResult  []*domain.Request
 	lastListFilter     scope.Filter
@@ -416,6 +425,13 @@ func (r *fakeRequestRepo) CancelByDocument(_ context.Context, tenantID string, d
 		return r.cancelErr
 	}
 	return nil
+}
+
+func (r *fakeRequestRepo) CancelByID(_ context.Context, tenantID, requestID, actorID, reason string) error {
+	r.cancelByIDCalls = append(r.cancelByIDCalls, cancelByIDCall{
+		tenantID: tenantID, requestID: requestID, actorID: actorID, reason: reason,
+	})
+	return r.cancelByIDErr
 }
 
 func (r *fakeRequestRepo) MarkExecution(_ context.Context, tenantID, requestID, status, errMsg, actorID string) error {

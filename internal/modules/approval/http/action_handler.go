@@ -81,6 +81,38 @@ func (h *Handler) rejectRequest(c *gin.Context) {
 	})
 }
 
+func (h *Handler) cancelRequest(c *gin.Context) {
+	request, executor, ok := h.loadExecutableRequest(c)
+	if !ok {
+		return
+	}
+	comment, ok := parseActionComment(c)
+	if !ok {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid cancellation payload")
+		return
+	}
+	if comment == "" {
+		httpx.Error(c, http.StatusBadRequest, "REASON_REQUIRED", "cancellation reason is required")
+		return
+	}
+
+	ctx := c.Request.Context()
+	actor := actorFromContext(ctx)
+	before := toRequestResponse(request)
+
+	if err := h.requests.CancelByID(ctx, request.ID, actor.UserID, comment); err != nil {
+		h.handleError(c, err)
+		return
+	}
+
+	h.runExecution(c, request, actor.UserID, "approval.request.cancel", before, func(ctx context.Context) error {
+		if cancelExecutor, ok := executor.(app.CancelExecutor); ok {
+			return cancelExecutor.ExecuteCancelled(ctx, request.DocumentID, request.ID)
+		}
+		return executor.ExecuteRejected(ctx, request.DocumentID, request.ID)
+	})
+}
+
 func (h *Handler) executeRequest(c *gin.Context) {
 	request, executor, ok := h.loadExecutableRequest(c)
 	if !ok {

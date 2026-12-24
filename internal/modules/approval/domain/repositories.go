@@ -27,6 +27,7 @@ type RequestRepository interface {
 	Approve(ctx context.Context, tenantID, requestID string, actor Actor, comment string) (bool, error)
 	Reject(ctx context.Context, tenantID, requestID string, actor Actor, comment string) error
 	CancelByDocument(ctx context.Context, tenantID string, documentType DocumentType, documentID, actorID, reason string) error
+	CancelByID(ctx context.Context, tenantID, requestID, actorID, reason string) error
 	MarkExecution(ctx context.Context, tenantID, requestID, status, errMsg, actorID string) error
 }
 

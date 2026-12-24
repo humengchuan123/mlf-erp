@@ -43,6 +43,17 @@ func (f *fakeActionExecutor) ExecuteRejected(_ context.Context, documentID, requ
 	return f.rejectedErr
 }
 
+type fakeCancelExecutor struct {
+	fakeActionExecutor
+	cancelledErr   error
+	cancelledCalls []executorCall
+}
+
+func (f *fakeCancelExecutor) ExecuteCancelled(_ context.Context, documentID, requestID string) error {
+	f.cancelledCalls = append(f.cancelledCalls, executorCall{documentID: documentID, requestID: requestID})
+	return f.cancelledErr
+}
+
 type actionCall struct {
 	tenantID  string
 	requestID string
@@ -58,15 +69,24 @@ type markActionCall struct {
 	actorID   string
 }
 
+type cancelByIDCall struct {
+	tenantID  string
+	requestID string
+	actorID   string
+	reason    string
+}
+
 type fakeActionRequestRepo struct {
-	requests     map[string]*domain.Request
-	approveFinal bool
-	approveErr   error
-	rejectErr    error
-	markErr      error
-	approveCalls []actionCall
-	rejectCalls  []actionCall
-	markCalls    []markActionCall
+	requests        map[string]*domain.Request
+	approveFinal    bool
+	approveErr      error
+	rejectErr       error
+	cancelByIDErr   error
+	markErr         error
+	approveCalls    []actionCall
+	rejectCalls     []actionCall
+	cancelByIDCalls []cancelByIDCall
+	markCalls       []markActionCall
 }
 
 func newFakeActionRequestRepo(requests ...*domain.Request) *fakeActionRequestRepo {
@@ -161,6 +181,38 @@ func (r *fakeActionRequestRepo) Reject(_ context.Context, tenantID, requestID st
 }
 
 func (r *fakeActionRequestRepo) CancelByDocument(context.Context, string, domain.DocumentType, string, string, string) error {
+	return nil
+}
+
+func (r *fakeActionRequestRepo) CancelByID(_ context.Context, tenantID, requestID, actorID, reason string) error {
+	r.cancelByIDCalls = append(r.cancelByIDCalls, cancelByIDCall{
+		tenantID: tenantID, requestID: requestID, actorID: actorID, reason: reason,
+	})
+	if r.cancelByIDErr != nil {
+		return r.cancelByIDErr
+	}
+	request, ok := r.requests[requestID]
+	if !ok || request.TenantID != tenantID {
+		return domain.ErrNotFound
+	}
+	allowed := request.Status == domain.RequestPending ||
+		(request.Status == domain.RequestApproved && request.ExecutionStatus == domain.ExecutionFailed)
+	if !allowed {
+		return domain.ErrInvalidStatus
+	}
+	request.Status = domain.RequestCancelled
+	now := time.Now()
+	request.CompletedAt = &now
+	request.Actions = append(request.Actions, domain.Action{
+		ID:        "cancel-action",
+		TenantID:  tenantID,
+		RequestID: request.ID,
+		StepNo:    request.CurrentStep,
+		Action:    domain.ActionCancel,
+		ActorID:   actorID,
+		Comment:   reason,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -278,6 +330,7 @@ func TestActionHandlerRejectsUnregisteredDocumentType(t *testing.T) {
 		{name: "approve", handler: func(h *Handler) gin.HandlerFunc { return h.approveRequest }, body: `{"comment":"ok"}`},
 		{name: "reject", handler: func(h *Handler) gin.HandlerFunc { return h.rejectRequest }, body: `{"comment":"no"}`},
 		{name: "execute", handler: func(h *Handler) gin.HandlerFunc { return h.executeRequest }},
+		{name: "cancel", handler: func(h *Handler) gin.HandlerFunc { return h.cancelRequest }, body: `{"comment":"cancel"}`},
 	}
 
 	for _, tt := range tests {
@@ -295,9 +348,9 @@ func TestActionHandlerRejectsUnregisteredDocumentType(t *testing.T) {
 			if code := decodeActionCode(t, rec); code != codeExecutorNotFound {
 				t.Fatalf("code = %q, want %q", code, codeExecutorNotFound)
 			}
-			if len(repo.approveCalls) != 0 || len(repo.rejectCalls) != 0 || len(repo.markCalls) != 0 {
-				t.Fatalf("repository actions = approve:%d reject:%d mark:%d, want none",
-					len(repo.approveCalls), len(repo.rejectCalls), len(repo.markCalls))
+			if len(repo.approveCalls) != 0 || len(repo.rejectCalls) != 0 || len(repo.cancelByIDCalls) != 0 || len(repo.markCalls) != 0 {
+				t.Fatalf("repository actions = approve:%d reject:%d cancel:%d mark:%d, want none",
+					len(repo.approveCalls), len(repo.rejectCalls), len(repo.cancelByIDCalls), len(repo.markCalls))
 			}
 			if len(executor.approvedCalls) != 0 || len(executor.rejectedCalls) != 0 {
 				t.Fatal("executor was called for unregistered document type")
@@ -646,5 +699,212 @@ func TestActionHandlerMapsApproverErrors(t *testing.T) {
 	}
 	if len(executor.approvedCalls) != 0 || len(repo.markCalls) != 0 {
 		t.Fatal("executor or mark called after approver error")
+	}
+}
+
+func TestActionHandlerCancelPendingExecutesCancelExecutor(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeCancelExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"  no longer needed  "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestCancelled) {
+		t.Fatalf("status = %q, want cancelled", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("execution_status = %q, want executed", data.ExecutionStatus)
+	}
+	if data.ExecutionError != "" {
+		t.Fatalf("execution_error = %q, want empty", data.ExecutionError)
+	}
+	if data.CompletedAt == nil {
+		t.Fatal("completed_at is nil, want timestamp")
+	}
+	if data.ExecutedAt == nil || data.ExecutedBy != "user-1" {
+		t.Fatalf("executed_at/by = %v/%q, want timestamp/user-1", data.ExecutedAt, data.ExecutedBy)
+	}
+	if len(data.Actions) != 1 {
+		t.Fatalf("actions = %+v, want one cancel action", data.Actions)
+	}
+	action := data.Actions[0]
+	if action.Action != string(domain.ActionCancel) || action.ActorID != "user-1" ||
+		action.Comment != "no longer needed" || action.StepNo != 1 {
+		t.Fatalf("unexpected cancel action: %+v", action)
+	}
+
+	if len(repo.cancelByIDCalls) != 1 {
+		t.Fatalf("CancelByID calls = %d, want 1", len(repo.cancelByIDCalls))
+	}
+	call := repo.cancelByIDCalls[0]
+	if call.tenantID != "tenant-1" || call.requestID != "req-1" ||
+		call.actorID != "user-1" || call.reason != "no longer needed" {
+		t.Fatalf("unexpected CancelByID call: %+v", call)
+	}
+	if len(executor.cancelledCalls) != 1 {
+		t.Fatalf("ExecuteCancelled calls = %d, want 1", len(executor.cancelledCalls))
+	}
+	if executor.cancelledCalls[0].documentID != "refund-1" || executor.cancelledCalls[0].requestID != "req-1" {
+		t.Fatalf("unexpected ExecuteCancelled call: %+v", executor.cancelledCalls[0])
+	}
+	if len(executor.rejectedCalls) != 0 || len(executor.approvedCalls) != 0 {
+		t.Fatalf("unexpected fallback calls: rejected=%d approved=%d", len(executor.rejectedCalls), len(executor.approvedCalls))
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted || repo.markCalls[0].actorID != "user-1" {
+		t.Fatalf("mark calls = %+v, want one executed by user-1", repo.markCalls)
+	}
+}
+
+func TestActionHandlerCancelApprovedFailedExecutesCancelExecutor(t *testing.T) {
+	request := actionTestRequest()
+	request.Status = domain.RequestApproved
+	request.ExecutionStatus = domain.ExecutionFailed
+	request.ExecutionError = "period closed"
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeCancelExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"abandon failed execution"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestCancelled) {
+		t.Fatalf("status = %q, want cancelled", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("execution_status = %q, want executed", data.ExecutionStatus)
+	}
+	if data.ExecutionError != "" {
+		t.Fatalf("execution_error = %q, want cleared", data.ExecutionError)
+	}
+	if data.ExecutedAt == nil || data.ExecutedBy != "user-1" {
+		t.Fatalf("executed_at/by = %v/%q, want timestamp/user-1", data.ExecutedAt, data.ExecutedBy)
+	}
+	if len(executor.cancelledCalls) != 1 {
+		t.Fatalf("ExecuteCancelled calls = %d, want 1", len(executor.cancelledCalls))
+	}
+	if len(executor.approvedCalls) != 0 || len(executor.rejectedCalls) != 0 {
+		t.Fatalf("unexpected executor calls: approved=%d rejected=%d", len(executor.approvedCalls), len(executor.rejectedCalls))
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted || repo.markCalls[0].errMsg != "" {
+		t.Fatalf("mark calls = %+v, want one executed with cleared error", repo.markCalls)
+	}
+}
+
+func TestActionHandlerCancelFallsBackToRejectedExecutor(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"cancel pending"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestCancelled) || data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("cancel response status/execution = %q/%q, want cancelled/executed", data.Status, data.ExecutionStatus)
+	}
+	if len(executor.rejectedCalls) != 1 {
+		t.Fatalf("ExecuteRejected fallback calls = %d, want 1", len(executor.rejectedCalls))
+	}
+	if executor.rejectedCalls[0].documentID != "refund-1" || executor.rejectedCalls[0].requestID != "req-1" {
+		t.Fatalf("unexpected ExecuteRejected fallback call: %+v", executor.rejectedCalls[0])
+	}
+	if len(executor.approvedCalls) != 0 {
+		t.Fatalf("ExecuteApproved calls = %d, want 0", len(executor.approvedCalls))
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted {
+		t.Fatalf("mark calls = %+v, want one executed", repo.markCalls)
+	}
+}
+
+func TestActionHandlerCancelExecutionFailureRecordsFailed(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeCancelExecutor{cancelledErr: errors.New("cancel upstream failed")}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"cancel"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestCancelled) {
+		t.Fatalf("status = %q, want cancelled", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionFailed || data.ExecutionError != "cancel upstream failed" {
+		t.Fatalf("execution = %q/%q, want failed/cancel upstream failed", data.ExecutionStatus, data.ExecutionError)
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionFailed || repo.markCalls[0].errMsg != "cancel upstream failed" {
+		t.Fatalf("mark calls = %+v, want one failed with error", repo.markCalls)
+	}
+}
+
+func TestActionHandlerCancelRejectsIneligibleStatuses(t *testing.T) {
+	tests := []struct {
+		name            string
+		status          domain.RequestStatus
+		executionStatus string
+	}{
+		{name: "approved executed", status: domain.RequestApproved, executionStatus: domain.ExecutionExecuted},
+		{name: "approved none", status: domain.RequestApproved, executionStatus: domain.ExecutionNone},
+		{name: "rejected executed", status: domain.RequestRejected, executionStatus: domain.ExecutionExecuted},
+		{name: "cancelled executed", status: domain.RequestCancelled, executionStatus: domain.ExecutionExecuted},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := actionTestRequest()
+			request.Status = tt.status
+			request.ExecutionStatus = tt.executionStatus
+			repo := newFakeActionRequestRepo(request)
+			executor := &fakeCancelExecutor{}
+			h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+			rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"cancel"}`)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+			}
+			if code := decodeActionCode(t, rec); code != "INVALID_STATUS" {
+				t.Fatalf("code = %q, want INVALID_STATUS", code)
+			}
+			if len(executor.cancelledCalls) != 0 || len(executor.rejectedCalls) != 0 || len(executor.approvedCalls) != 0 {
+				t.Fatal("executor called for ineligible cancellation status")
+			}
+			if len(repo.markCalls) != 0 {
+				t.Fatalf("mark execution calls = %d, want 0", len(repo.markCalls))
+			}
+		})
+	}
+}
+
+func TestActionHandlerCancelRequiresReason(t *testing.T) {
+	for _, body := range []string{"", `{"comment":""}`, `{"comment":"   "}`} {
+		t.Run("body="+body, func(t *testing.T) {
+			request := actionTestRequest()
+			repo := newFakeActionRequestRepo(request)
+			executor := &fakeCancelExecutor{}
+			h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+			rec := callActionHandler(t, h, h.cancelRequest, request.ID, body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+			}
+			if code := decodeActionCode(t, rec); code != "REASON_REQUIRED" {
+				t.Fatalf("code = %q, want REASON_REQUIRED", code)
+			}
+			if len(repo.cancelByIDCalls) != 0 {
+				t.Fatalf("CancelByID calls = %d, want 0", len(repo.cancelByIDCalls))
+			}
+			if len(executor.cancelledCalls) != 0 || len(executor.rejectedCalls) != 0 || len(executor.approvedCalls) != 0 {
+				t.Fatal("executor called without a cancellation reason")
+			}
+		})
 	}
 }

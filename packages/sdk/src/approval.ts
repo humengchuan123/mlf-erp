@@ -149,6 +149,9 @@ export const approvalApi = {
   rejectRequest(id: string, comment: string): Promise<ApprovalExecutionResponse> {
     return api.post<ApprovalExecutionResponse>(`/approvals/requests/${id}/reject`, { comment })
   },
+  cancelRequest(id: string, comment: string): Promise<ApprovalExecutionResponse> {
+    return api.post<ApprovalExecutionResponse>(`/approvals/requests/${id}/cancel`, { comment })
+  },
   executeRequest(id: string): Promise<ApprovalExecutionResponse> {
     return api.post<ApprovalExecutionResponse>(`/approvals/requests/${id}/execute`, {})
   }

@@ -154,6 +154,10 @@ func (s *RequestService) MarkExecution(ctx context.Context, requestID, status, e
 	return s.requests.MarkExecution(ctx, currentTenantID(ctx), requestID, status, errMsg, actorID)
 }
 
+func (s *RequestService) CancelByID(ctx context.Context, requestID, actorID, reason string) error {
+	return s.requests.CancelByID(ctx, currentTenantID(ctx), requestID, actorID, reason)
+}
+
 func normalizePage(page, pageSize int) (int, int) {
 	if page < 1 {
 		page = 1

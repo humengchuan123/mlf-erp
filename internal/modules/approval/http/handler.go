@@ -52,6 +52,7 @@ func Register(
 	approvals.POST("/requests/:id/approve", authmw.RequirePermission("system.approval.act"), h.approveRequest)
 	approvals.POST("/requests/:id/reject", authmw.RequirePermission("system.approval.act"), h.rejectRequest)
 	approvals.POST("/requests/:id/execute", authmw.RequirePermission("system.approval.act"), h.executeRequest)
+	approvals.POST("/requests/:id/cancel", authmw.RequirePermission("system.approval.act"), h.cancelRequest)
 }
 
 type flowActiveRequest struct {

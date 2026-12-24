@@ -453,6 +453,31 @@ func TestRequestServiceRejectByIDDelegates(t *testing.T) {
 	}
 }
 
+func TestRequestServiceCancelByIDDelegates(t *testing.T) {
+	requestRepo := newFakeRequestRepo()
+	service := NewRequestService(newFakeFlowRepo(), requestRepo)
+
+	if err := service.CancelByID(testContext(), "req-exact", "actor-1", "no longer needed"); err != nil {
+		t.Fatalf("CancelByID() error = %v", err)
+	}
+	if len(requestRepo.cancelByIDCalls) != 1 {
+		t.Fatalf("CancelByID() calls = %d, want 1", len(requestRepo.cancelByIDCalls))
+	}
+	call := requestRepo.cancelByIDCalls[0]
+	if call.tenantID != "tenant-1" || call.requestID != "req-exact" {
+		t.Fatalf("unexpected CancelByID call: %+v", call)
+	}
+	if call.actorID != "actor-1" || call.reason != "no longer needed" {
+		t.Fatalf("unexpected CancelByID actor/reason: %+v", call)
+	}
+
+	repoErr := errors.New("cancel failed")
+	requestRepo.cancelByIDErr = repoErr
+	if err := service.CancelByID(testContext(), "req-exact", "actor-1", "again"); !errors.Is(err, repoErr) {
+		t.Fatalf("CancelByID() error = %v, want repository error", err)
+	}
+}
+
 func TestRequestServiceMarkExecutionDelegates(t *testing.T) {
 	requestRepo := newFakeRequestRepo()
 	service := NewRequestService(newFakeFlowRepo(), requestRepo)
