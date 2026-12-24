@@ -131,6 +131,8 @@ assertFile('apps/web/src/views/system/ApprovalFlowListView.vue', [
   '审批步骤',
   'credit_note_refund',
   '贷项退款',
+  'payment_unallocate',
+  '收付款反核销',
   'documentTypeLabel'
 ])
 
@@ -148,6 +150,9 @@ assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
   '已跳过',
   'credit_note_refund',
   '贷项退款',
+  'payment_unallocate',
+  '收付款反核销',
+  'usesGenericApproval',
   'system.approval.act',
   'approvalApi.approveRequest',
   'approvalApi.rejectRequest',
@@ -155,6 +160,7 @@ assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
   'execution_status',
   'execution_error',
   "execution_status === 'failed'",
+  'canRetryExecution',
   'ElMessage.warning',
   '重试执行'
 ])
@@ -349,7 +355,13 @@ assertFile('apps/web/src/views/finance/PaymentListView.vue', [
   'allocateIdempotencyKey',
   'reverseIdempotencyKey',
   'shouldRetainIdempotencyKey',
-  'newIdempotencyKey'
+  'newIdempotencyKey',
+  'UnallocatePendingResponse',
+  'pending_approval',
+  'approval_pending',
+  'isPendingUnallocate',
+  '已提交反核销审批，审批通过后执行',
+  '如配置反核销审批流，提交后需审批通过才执行'
 ])
 
 assertFile('apps/web/src/views/inventory/CostAdjustmentListView.vue', [
@@ -443,6 +455,7 @@ assertFile('packages/sdk/src/approval.ts', [
   'tenant-level',
   "'skip'",
   'credit_note_refund',
+  'payment_unallocate',
   'ApprovalExecutionStatus',
   'ApprovalExecutionResponse',
   'execution_status',
@@ -590,9 +603,11 @@ assertFile('packages/sdk/src/finance.ts', [
   'fx_reversal_voucher_codes',
   'idempotencyKey',
   'RefundPendingResponse',
+  'UnallocatePendingResponse',
   'pending_approval',
   'approval_pending',
-  'Promise<CreditNote | RefundPendingResponse>'
+  'Promise<CreditNote | RefundPendingResponse>',
+  'Promise<PaymentDetail | UnallocatePendingResponse>'
 ])
 
 assertFile('packages/sdk/src/purchase.ts', [
@@ -673,9 +688,13 @@ assertFile('api/openapi.yaml', [
   'APPROVAL_EXECUTOR_NOT_FOUND',
   'REASON_REQUIRED',
   'RefundPendingResponse:',
+  'UnallocatePendingResponse:',
   'pending_approval',
   'REFUND_APPROVAL_PENDING',
   'REFUND_NOT_PENDING',
+  'UNALLOCATE_APPROVAL_PENDING',
+  'UNALLOCATE_NOT_PENDING',
+  'Accepted for approval — a matching `payment_unallocate` approval flow exists',
   'ApprovalFlowInput:',
   'completed_at:',
   "type: [string, 'null']",
@@ -732,7 +751,8 @@ assertFile('api/openapi.yaml', [
   'GL_CONFLICT',
   'Stage 4C-2B adds cost period variance carryforward',
   'Stage 4B-2A adds credit note refund approval flows',
-  'version: 1.7.0',
+  'Stage 4B-2B adds payment unallocation approval flows',
+  'version: 1.8.0',
   'variance_amount:',
   'variance_voucher_code:',
   'reversal_voucher_code:',

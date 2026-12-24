@@ -265,6 +265,7 @@
             class="reverse-alert"
             title="仅支持整行反核销：勾选整条核销记录撤销，不支持部分金额；反核销后不可恢复。"
           />
+          <p class="reverse-hint">如配置反核销审批流，提交后需审批通过才执行。</p>
           <el-form :model="reverseForm" label-width="100px">
             <el-form-item label="反核销日期" required>
               <el-date-picker
@@ -336,7 +337,8 @@ import {
   type Payment,
   type PaymentAllocation,
   type PaymentAllocationReversal,
-  type PaymentDetail
+  type PaymentDetail,
+  type UnallocatePendingResponse
 } from '@mlf-erp/sdk'
 import { newIdempotencyKey, shouldRetainIdempotencyKey } from '../../utils/idempotency'
 import { useAuthStore } from '@/stores/auth'
@@ -468,6 +470,15 @@ function paymentStatusType(status: string) {
   if (status === 'allocated') return 'success'
   if (status === 'partially_allocated') return 'warning'
   return 'info'
+}
+
+function isPendingUnallocate(
+  result: PaymentDetail | UnallocatePendingResponse
+): result is UnallocatePendingResponse {
+  return (
+    result.status === 'pending_approval' ||
+    ('approval_pending' in result && result.approval_pending === true)
+  )
 }
 
 async function load() {
@@ -683,17 +694,26 @@ async function saveReverse() {
 
   saving.value = true
   try {
-    await financeApi.payments.unallocate(target.id, {
-      invoice_ids: selected.map((allocation) => allocation.invoice_id),
-      reversal_date: reversalDate,
-      reason
-    }, reverseIdempotencyKey.value)
+    const result = await financeApi.payments.unallocate(
+      target.id,
+      {
+        invoice_ids: selected.map((allocation) => allocation.invoice_id),
+        reversal_date: reversalDate,
+        reason
+      },
+      reverseIdempotencyKey.value
+    )
     reverseIdempotencyKey.value = ''
+    const pendingApproval = isPendingUnallocate(result)
     if (reverseTarget.value?.id !== target.id) {
       await load()
       return
     }
-    ElMessage.success('反核销成功')
+    if (pendingApproval) {
+      ElMessage.success('已提交反核销审批，审批通过后执行')
+    } else {
+      ElMessage.success('反核销成功')
+    }
     reverseVisible.value = false
     invalidateReverseRequest()
     await reloadAfterReversal()
@@ -818,6 +838,12 @@ onMounted(async () => {
 
 .reverse-alert {
   margin-bottom: 12px;
+}
+
+.reverse-hint {
+  margin: 0 0 12px;
+  color: #64748b;
+  font-size: 12px;
 }
 
 .reverse-body {

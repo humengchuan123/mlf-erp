@@ -2,7 +2,7 @@
   <div>
     <PageHeader
       title="审批流程"
-      description="配置销售/采购订单、贷项退款的顺序审批流程；已有审批请求的流程不能编辑或删除，请停用后新建。"
+      description="配置销售/采购订单、贷项退款、收付款反核销的顺序审批流程；已有审批请求的流程不能编辑或删除，请停用后新建。"
     >
       <el-button v-if="canWrite" type="primary" @click="openCreate">新建流程</el-button>
     </PageHeader>
@@ -19,6 +19,7 @@
           <el-option label="销售订单" value="sales_order" />
           <el-option label="采购订单" value="purchase_order" />
           <el-option label="贷项退款" value="credit_note_refund" />
+          <el-option label="收付款反核销" value="payment_unallocate" />
         </el-select>
         <el-select
           v-model="activeFilter"
@@ -97,6 +98,7 @@
                 <el-option label="销售订单" value="sales_order" />
                 <el-option label="采购订单" value="purchase_order" />
                 <el-option label="贷项退款" value="credit_note_refund" />
+                <el-option label="收付款反核销" value="payment_unallocate" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -306,6 +308,7 @@ function documentTypeLabel(value: string) {
   if (value === 'sales_order') return '销售订单'
   if (value === 'purchase_order') return '采购订单'
   if (value === 'credit_note_refund') return '贷项退款'
+  if (value === 'payment_unallocate') return '收付款反核销'
   return value || '-'
 }
 

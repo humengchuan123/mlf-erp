@@ -1,7 +1,7 @@
 import { api } from './client'
 import type { Paged } from './system'
 
-export type ApprovalDocumentType = 'sales_order' | 'purchase_order' | 'credit_note_refund'
+export type ApprovalDocumentType = 'sales_order' | 'purchase_order' | 'credit_note_refund' | 'payment_unallocate'
 export type ApprovalConditionType = 'always' | 'amount_gte'
 export type ApprovalApproverType = 'role' | 'user'
 export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'

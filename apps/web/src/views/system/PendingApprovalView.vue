@@ -2,7 +2,7 @@
   <div>
     <PageHeader
       title="待我审批"
-      description="查看当前由您审批的销售/采购订单及贷项退款申请；批准或拒绝需要对应订单的审批权限或 system.approval.act。"
+      description="查看当前由您审批的销售/采购订单、贷项退款及收付款反核销申请；批准或拒绝需要对应订单的审批权限或 system.approval.act。"
     >
       <el-button plain @click="loadPending">刷新</el-button>
     </PageHeader>
@@ -198,6 +198,10 @@ defineOptions({ name: 'PendingApprovalView' })
 
 const authStore = useAuthStore()
 
+function usesGenericApproval(documentType: string) {
+  return documentType === 'credit_note_refund' || documentType === 'payment_unallocate'
+}
+
 function canApprove(row: ApprovalRequest | null) {
   if (!row) return false
   if (row.document_type === 'sales_order') {
@@ -206,7 +210,7 @@ function canApprove(row: ApprovalRequest | null) {
   if (row.document_type === 'purchase_order') {
     return authStore.hasPermission('purchase.order.approve')
   }
-  if (row.document_type === 'credit_note_refund') {
+  if (usesGenericApproval(row.document_type)) {
     return authStore.hasPermission('system.approval.act')
   }
   return false
@@ -214,7 +218,7 @@ function canApprove(row: ApprovalRequest | null) {
 
 function canRetryExecution(row: ApprovalRequest) {
   return (
-    row.document_type === 'credit_note_refund' &&
+    usesGenericApproval(row.document_type) &&
     row.status === 'approved' &&
     row.execution_status === 'failed' &&
     canApprove(row)
@@ -239,6 +243,7 @@ function documentTypeLabel(value: string) {
   if (value === 'sales_order') return '销售订单'
   if (value === 'purchase_order') return '采购订单'
   if (value === 'credit_note_refund') return '贷项退款'
+  if (value === 'payment_unallocate') return '收付款反核销'
   return value || '-'
 }
 
@@ -406,7 +411,7 @@ async function submitApprove() {
     const trimmed = comment.value.trim()
     const input = trimmed ? { comment: trimmed } : undefined
     let result: ApprovalExecutionResponse | null = null
-    if (target.document_type === 'credit_note_refund') {
+    if (usesGenericApproval(target.document_type)) {
       result = await approvalApi.approveRequest(target.id, trimmed)
     } else if (target.document_type === 'sales_order') {
       await salesApi.approve(target.document_id, input)
@@ -440,7 +445,7 @@ async function submitReject() {
   saving.value = true
   try {
     let result: ApprovalExecutionResponse | null = null
-    if (target.document_type === 'credit_note_refund') {
+    if (usesGenericApproval(target.document_type)) {
       result = await approvalApi.rejectRequest(target.id, reason)
     } else if (target.document_type === 'sales_order') {
       await salesApi.reject(target.document_id, { comment: reason })

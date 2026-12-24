@@ -240,6 +240,16 @@ export interface UnallocatePaymentInput {
   reason: string
 }
 
+export interface UnallocatePendingResponse {
+  status: 'pending_approval'
+  payment_id: string
+  payment_code: string
+  request_id: string
+  amount: string
+  currency: string
+  approval_pending: true
+}
+
 export interface PaymentDetail extends Payment {
   allocations: PaymentAllocation[]
   reversals: PaymentAllocationReversal[]
@@ -294,8 +304,8 @@ export interface PaymentListParams {
 interface PaymentsApi {
   (params?: PaymentListParams): Promise<Paged<Payment>>
   get(id: string): Promise<PaymentDetail>
-  unallocate(id: string, input: UnallocatePaymentInput): Promise<PaymentDetail>
-  unallocate(id: string, input: UnallocatePaymentInput, idempotencyKey: string): Promise<PaymentDetail>
+  unallocate(id: string, input: UnallocatePaymentInput): Promise<PaymentDetail | UnallocatePendingResponse>
+  unallocate(id: string, input: UnallocatePaymentInput, idempotencyKey: string): Promise<PaymentDetail | UnallocatePendingResponse>
 }
 
 const payments = function payments(params: PaymentListParams = {}): Promise<Paged<Payment>> {
@@ -305,7 +315,11 @@ const payments = function payments(params: PaymentListParams = {}): Promise<Page
 payments.get = (id: string) => api.get<PaymentDetail>(`/finance/payments/${id}`)
 
 payments.unallocate = (id: string, input: UnallocatePaymentInput, idempotencyKey?: string) =>
-  api.post<PaymentDetail>(`/finance/payments/${id}/unallocate`, input, { idempotencyKey })
+  api.post<PaymentDetail | UnallocatePendingResponse>(
+    `/finance/payments/${id}/unallocate`,
+    input,
+    { idempotencyKey }
+  )
 
 interface CreditNotesApi {
   list(params?: CreditNoteListParams): Promise<Paged<CreditNoteSummary>>

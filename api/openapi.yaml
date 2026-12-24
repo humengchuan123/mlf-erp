@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.7.0
+  version: 1.8.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -14,6 +14,9 @@ info:
     Stage 4B-2A adds credit note refund approval flows (`credit_note_refund`), generic approval
     executor action endpoints (`/approvals/requests/{id}/approve|reject|execute`), approval
     request execution status fields, and pending-approval refund responses (HTTP 202).
+    Stage 4B-2B adds payment unallocation approval flows (`payment_unallocate`), pending
+    unallocation responses (HTTP 202) that block new allocations and unallocations for the
+    payment until approval completes, and reuses the generic approval executor action endpoints.
     Stage 4C-1 adds inventory cost adjustments, inventory valuation, COGS detail, and
     inventory-to-GL reconciliation report endpoints under /inventory.
     Stage 4C-2A adds monthly inventory cost period snapshots, idempotent close/reopen, and
@@ -163,7 +166,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [sales_order, purchase_order, credit_note_refund]
+            enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
         - in: query
           name: active
           required: false
@@ -373,7 +376,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [sales_order, purchase_order, credit_note_refund]
+            enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
         - in: query
           name: document_id
           required: false
@@ -433,7 +436,7 @@ paths:
       summary: Approve the current step of an approval request through the generic executor
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund`) are supported; order approvals continue to use the
+        (such as `credit_note_refund` and `payment_unallocate`) are supported; order approvals continue to use the
         sales/purchase order approve endpoints. Requires a pending request where the caller
         is the current step approver (or a super administrator fallback). Non-final steps
         keep the request pending without executing. Final approval runs the executor and
@@ -484,9 +487,9 @@ paths:
       summary: Reject an approval request and run the executor rejection hook
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund`) are supported. A non-empty `comment` is required.
+        (such as `credit_note_refund` and `payment_unallocate`) are supported. A non-empty `comment` is required.
         On rejection the request becomes `rejected` and the executor rejection hook runs
-        (for example, marking a pending refund `rejected` without balance or GL changes).
+        (for example, marking a pending refund or unallocation rejected without balance or GL changes).
         Execution outcome is recorded in `execution_status`/`execution_error`; execution
         failure still returns HTTP 200 with `execution_status: failed`.
       requestBody:
@@ -533,7 +536,7 @@ paths:
       summary: Retry execution of an approved approval request
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund`) are supported. Allowed when `status=approved`;
+        (such as `credit_note_refund` and `payment_unallocate`) are supported. Allowed when `status=approved`;
         retries the executor when execution previously failed or has not run. Calling it
         again for an already `executed` request is idempotent and returns the current
         request without executing again.
@@ -2422,7 +2425,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'Idempotency key reuse conflict: IDEMPOTENCY_CONFLICT when the same key was used with a different payload, IDEMPOTENCY_IN_PROGRESS while the original request is still running, or IDEMPOTENCY_RESPONSE_UNAVAILABLE when the stored response is too large to replay.'
+          description: 'Payment has a pending unallocation approval, or idempotency key reuse conflict: UNALLOCATE_APPROVAL_PENDING while a pending unallocation approval blocks new allocations; IDEMPOTENCY_CONFLICT when the same key was used with a different payload, IDEMPOTENCY_IN_PROGRESS while the original request is still running, or IDEMPOTENCY_RESPONSE_UNAVAILABLE when the stored response is too large to replay.'
           content:
             application/json:
               schema:
@@ -2431,7 +2434,16 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Reverse receipt/payment allocations
+      summary: Reverse receipt/payment allocations or submit a pending unallocation approval
+      description: |
+        Reverses selected allocation rows. When an active `payment_unallocate` approval flow
+        matches, a pending unallocation request is created with no allocation, invoice balance
+        or GL side effects and the endpoint responds with HTTP 202 and a pending unallocation
+        payload; approval executes the reversal through the generic approval executor endpoints.
+        When no flow matches, the reversal executes immediately and responds with HTTP 200 and
+        the updated payment detail (legacy behavior). While a pending unallocation approval
+        exists, new allocations and further unallocations for the same payment are blocked with
+        HTTP 409 `UNALLOCATE_APPROVAL_PENDING`. Idempotency is enforced via `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -2442,11 +2454,22 @@ paths:
               $ref: '#/components/schemas/UnallocatePaymentInput'
       responses:
         '200':
-          description: Reversed
+          description: Reversed immediately (no matching approval flow)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentDetailResponse'
+        '202':
+          description: Accepted for approval — a matching `payment_unallocate` approval flow exists; no allocation, balance or GL side effects yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UnallocatePendingResponse'
         '400':
           description: 'Invalid input or allocation mismatch: BAD_REQUEST, PAYMENT_TYPE_MISMATCH, PARTNER_MISMATCH, CURRENCY_MISMATCH, DUPLICATE_INVOICE, REASON_REQUIRED; also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency key validation failures.'
           content:
@@ -2460,7 +2483,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'Payment not allocated, allocation not found, or accounting period closed: PAYMENT_NOT_ALLOCATED, ALLOCATION_NOT_FOUND, PERIOD_CLOSED; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.'
+          description: 'Payment not allocated, allocation not found, accounting period closed, or approval blocking: PAYMENT_NOT_ALLOCATED, ALLOCATION_NOT_FOUND, PERIOD_CLOSED, UNALLOCATE_APPROVAL_PENDING when the payment already has a pending unallocation approval, UNALLOCATE_NOT_PENDING, PENDING_APPROVAL_EXISTS, or approval flow errors; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.'
           content:
             application/json:
               schema:
@@ -5154,6 +5177,38 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/PaymentDetail'
+    UnallocatePendingResponse:
+      type: object
+      description: Returned with HTTP 202 when a matching `payment_unallocate` approval flow defers the reversal until approval.
+      required:
+        - status
+        - payment_id
+        - payment_code
+        - request_id
+        - amount
+        - currency
+        - approval_pending
+      properties:
+        status:
+          type: string
+          enum: [pending_approval]
+        payment_id:
+          type: string
+          format: uuid
+        payment_code:
+          type: string
+        request_id:
+          type: string
+          format: uuid
+          description: Identifier of the pending payment unallocation request.
+        amount:
+          type: string
+        currency:
+          type: string
+        approval_pending:
+          type: boolean
+          const: true
+          description: Always true; the unallocation awaits approval and has not changed allocations or posted GL entries.
     PaymentResponse:
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
@@ -5773,7 +5828,7 @@ components:
           type: string
         document_type:
           type: string
-          enum: [sales_order, purchase_order, credit_note_refund]
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
         condition_type:
           type: string
           enum: [always, amount_gte]
@@ -5820,7 +5875,7 @@ components:
           type: string
         document_type:
           type: string
-          enum: [sales_order, purchase_order, credit_note_refund]
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
         org_id:
           type: string
           description: Omit or leave empty for tenant-level; otherwise the organization scope.
@@ -5895,7 +5950,7 @@ components:
           format: uuid
         document_type:
           type: string
-          enum: [sales_order, purchase_order, credit_note_refund]
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
         document_id:
           type: string
           format: uuid
@@ -5922,7 +5977,7 @@ components:
         execution_status:
           type: string
           enum: [none, executed, failed]
-          description: Execution state for registered executors (such as `credit_note_refund`); stays `none` for order approvals without an executor.
+          description: Execution state for registered executors (such as `credit_note_refund` and `payment_unallocate`); stays `none` for order approvals without an executor.
         execution_error:
           type: string
           description: Most recent executor error; empty string when execution has not failed.
