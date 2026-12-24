@@ -2,10 +2,10 @@
 
 > 日期：2026-12-24
 > 分支：`stage-4b2a-refund-approval`
-> 功能/修复 HEAD：`bdfc184`（功能 `dbbcdcf`/`d35c68f`/`fefd72f`；审核修复 `026acba`、`bdfc184`；本报告随测试/文档提交）
+> 功能/修复 HEAD：`e53fda0`（功能 `dbbcdcf`/`d35c68f`/`fefd72f`；审核修复 `026acba`、`bdfc184`；测试补充 `e53fda0`）
 > 设计：`docs/superpowers/specs/2026-12-24-stage-4b2a-refund-approval-design.md`
 > 计划：`docs/superpowers/plans/2026-12-24-stage-4b2a-refund-approval.md`
-> 状态：实现、单元测试、专用库接口测试、脚本、文档、干净库回归与数据核对完成；质量复核补充测试与 Stage 4C 分页修复已完成，最终审核与用户审阅待完成。
+> 状态：实现、单元测试、专用库接口测试、脚本、文档、干净库回归与数据核对完成；最终规格审核 **SPEC COMPLIANT**、质量审核 **APPROVED**，无阻塞问题；待用户审阅。
 
 ---
 
@@ -199,7 +199,8 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 
 ## 6. 审核状态与重点关注
 
-- **最终规格审核 / 质量审核 / 用户审阅：待完成。** 质量复核提出的两项测试补充（待审批退款阻止抵用、并发重复退款/审批）与 Stage 4C 库存流水分页修复已完成；审核修复提交 `026acba`（通用审批动作绑定路径请求 ID，旧请求 ID 不能审批新 pending 请求）和 `bdfc184`（待审批退款阻止贷项抵用）已纳入测试覆盖。实现代码位于 `dbbcdcf`/`d35c68f`/`fefd72f`，需由审核人最终复核。
+- **最终规格审核：SPEC COMPLIANT；最终质量审核：APPROVED。** 审核确认：通用审批动作绑定路径请求 ID（旧请求 ID 不能审批新 pending 请求）；待审批退款阻止贷项抵用；并发重复退款与并发审批只成功一次、不重复退款/凭证；Stage 4C 交易跨页查找修复后干净库全链路通过。
+- 审核修复提交：`026acba`（request ID 绑定）、`bdfc184`（抵用阻塞）、`e53fda0`（并发/抵用测试与 Stage 4C 分页）；实现代码 `dbbcdcf`/`d35c68f`/`fefd72f`。
 - 建议审核重点关注：
   - 审批通过/拒绝与执行器副作用处于不同事务：审批状态先提交，执行失败仅记录 `failed`；该语义是否符合资金操作要求及错误处理预期。
   - `/execute` 对已执行请求直接返回当前请求且不记审计（幂等），对已拒绝/待审批请求返回 409 `INVALID_STATUS`。
@@ -233,4 +234,5 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - [x] Stage 4C 成本调整交易跨页查找，干净库全链路 `TestStage4C` 与 `TestStage4B2A` 均通过。
 - [x] 专用库接口测试与 Stage 3B–4B2A 干净库全链路通过。
 - [x] README、approval/finance 模块 README、路线图、OpenAPI/前端同步（SDK/OpenAPI/前端由前序提交完成）。
-- [ ] 规格审核/质量审核与用户审阅（待完成）。
+- [x] 最终规格审核 **SPEC COMPLIANT**；最终质量审核 **APPROVED**。
+- [ ] 用户审阅。
