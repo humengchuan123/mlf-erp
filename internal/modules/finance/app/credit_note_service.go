@@ -193,3 +193,107 @@ func (s *CreditNoteService) Refund(ctx context.Context, id string, input domain.
 		voucherCode,
 	)
 }
+
+func (s *CreditNoteService) PrepareRefund(
+	ctx context.Context,
+	id string,
+	input domain.RefundInput,
+) (*domain.CreditNoteRefund, *domain.CreditNote, error) {
+	tenantID, _, userID := tenantActor(ctx)
+	noteID, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return nil, nil, domain.ErrInvalidInput
+	}
+
+	amount := input.Amount.Round(4)
+	if !amount.IsPositive() {
+		return nil, nil, domain.ErrInvalidInput
+	}
+	method := strings.ToLower(strings.TrimSpace(input.Method))
+	if method == "" {
+		method = "bank"
+	}
+	if method != "bank" && method != "cash" {
+		return nil, nil, domain.ErrInvalidInput
+	}
+	refundDate := input.RefundDate
+	if refundDate.IsZero() {
+		refundDate = time.Now()
+	}
+
+	filter := scope.FromActor(ctx, tenantID)
+	note, err := s.notes.Get(ctx, filter, tenantID, noteID.String())
+	if err != nil {
+		return nil, nil, err
+	}
+	if note.Status != domain.CreditNoteStatusOpen || !note.RemainingAmount.IsPositive() {
+		return nil, nil, domain.ErrCreditNoteClosed
+	}
+	rate, err := fx.Resolve(ctx, s.rates, tenantID, note.Currency, refundDate, input.ExchangeRate)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !domain.CashBase(amount, rate).IsPositive() {
+		return nil, nil, domain.ErrRefundAmountTooSmall
+	}
+
+	code, err := s.codes.Next(ctx, tenantID, "credit_note_refund")
+	if err != nil {
+		return nil, nil, err
+	}
+	refund, err := s.notes.PrepareRefund(
+		ctx,
+		filter,
+		tenantID,
+		noteID.String(),
+		userID,
+		domain.RefundInput{
+			RefundDate:   refundDate,
+			Amount:       amount,
+			ExchangeRate: rate,
+			Method:       method,
+			Reference:    strings.TrimSpace(input.Reference),
+			Remark:       strings.TrimSpace(input.Remark),
+		},
+		code,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	return refund, note, nil
+}
+
+func (s *CreditNoteService) ExecuteRefund(ctx context.Context, refundID string) (*domain.CreditNoteRefund, error) {
+	tenantID, _, userID := tenantActor(ctx)
+	parsed, err := uuid.Parse(strings.TrimSpace(refundID))
+	if err != nil {
+		return nil, domain.ErrInvalidInput
+	}
+	voucherCode, err := s.codes.Next(ctx, tenantID, "gl_voucher")
+	if err != nil {
+		return nil, err
+	}
+	return s.notes.ExecutePendingRefund(ctx, tenantID, parsed.String(), userID, voucherCode)
+}
+
+func (s *CreditNoteService) ExecuteRefundForApproval(ctx context.Context, refundID string) error {
+	_, err := s.ExecuteRefund(ctx, refundID)
+	return err
+}
+
+func (s *CreditNoteService) RejectRefundForApproval(ctx context.Context, refundID string) error {
+	return s.setRefundStatus(ctx, refundID, domain.CreditNoteRefundStatusRejected)
+}
+
+func (s *CreditNoteService) CancelRefund(ctx context.Context, refundID string) error {
+	return s.setRefundStatus(ctx, refundID, domain.CreditNoteRefundStatusCancelled)
+}
+
+func (s *CreditNoteService) setRefundStatus(ctx context.Context, refundID, status string) error {
+	tenantID, _, _ := tenantActor(ctx)
+	parsed, err := uuid.Parse(strings.TrimSpace(refundID))
+	if err != nil {
+		return domain.ErrInvalidInput
+	}
+	return s.notes.SetRefundStatus(ctx, tenantID, parsed.String(), status)
+}

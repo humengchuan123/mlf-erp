@@ -40,6 +40,10 @@ func Created(c *gin.Context, data any) {
 	c.JSON(http.StatusCreated, newResponse(c, CodeOK, "created", data))
 }
 
+func Accepted(c *gin.Context, data any) {
+	c.JSON(http.StatusAccepted, newResponse(c, CodeOK, "accepted", data))
+}
+
 func Error(c *gin.Context, status int, code, message string) {
 	c.JSON(status, newResponse(c, code, message, nil))
 }

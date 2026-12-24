@@ -12,6 +12,7 @@ import (
 
 	"github.com/joho/godotenv"
 	approvalapp "github.com/mlf-erp/mlf-erp/internal/modules/approval/app"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	approvalhttp "github.com/mlf-erp/mlf-erp/internal/modules/approval/http"
 	approvalpostgres "github.com/mlf-erp/mlf-erp/internal/modules/approval/infra/postgres"
 	financeapp "github.com/mlf-erp/mlf-erp/internal/modules/finance/app"
@@ -169,7 +170,6 @@ func main() {
 	approvalFlowService := approvalapp.NewFlowService(approvalFlowRepository, approvalValidator)
 	approvalRequestService := approvalapp.NewRequestService(approvalFlowRepository, approvalRequestRepository)
 	approvalExecutors := approvalapp.NewExecutorRegistry()
-	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, approvalExecutors, auditService, log)
 
 	exchangeRateRepository := financepostgres.NewExchangeRateRepository(db)
 	purchaseRepository := purchasepostgres.NewRepository(db)
@@ -222,7 +222,9 @@ func main() {
 	creditNoteService := financeapp.NewCreditNoteService(creditNoteRepository, codeRuleService, exchangeRateRepository)
 	paymentService := financeapp.NewPaymentService(paymentRepository, codeRuleService, partnerRepository, exchangeRateRepository)
 	exchangeRateService := financeapp.NewExchangeRateService(exchangeRateRepository)
-	financehttp.Register(protected, invoiceService, creditNoteService, paymentService, exchangeRateService, auditService, log)
+	approvalExecutors.Register(approvaldomain.DocumentCreditNoteRefund, refundApprovalExecutor{service: creditNoteService})
+	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, approvalExecutors, auditService, log)
+	financehttp.Register(protected, invoiceService, creditNoteService, approvalRequestService, paymentService, exchangeRateService, auditService, log)
 
 	glAccountRepository := glpostgres.NewAccountRepository(db)
 	glPeriodRepository := glpostgres.NewPeriodRepository(db)
@@ -266,4 +268,16 @@ func main() {
 	}
 
 	log.Info("api stopped")
+}
+
+type refundApprovalExecutor struct {
+	service *financeapp.CreditNoteService
+}
+
+func (e refundApprovalExecutor) ExecuteApproved(ctx context.Context, documentID, requestID string) error {
+	return e.service.ExecuteRefundForApproval(ctx, documentID)
+}
+
+func (e refundApprovalExecutor) ExecuteRejected(ctx context.Context, documentID, requestID string) error {
+	return e.service.RejectRefundForApproval(ctx, documentID)
 }

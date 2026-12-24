@@ -13,7 +13,10 @@ const (
 	CreditNoteTypeSalesReturn    = "sales_return"
 	CreditNoteTypePurchaseReturn = "purchase_return"
 
-	CreditNoteRefundStatusPosted = "posted"
+	CreditNoteRefundStatusPendingApproval = "pending_approval"
+	CreditNoteRefundStatusPosted          = "posted"
+	CreditNoteRefundStatusRejected        = "rejected"
+	CreditNoteRefundStatusCancelled       = "cancelled"
 )
 
 type CreditNote struct {

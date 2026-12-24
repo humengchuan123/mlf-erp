@@ -26,6 +26,10 @@ type CreditNoteRepository interface {
 	AllocationCandidates(ctx context.Context, filter scope.Filter, tenantID, creditNoteID string) ([]*Invoice, error)
 	Refund(ctx context.Context, filter scope.Filter, tenantID, creditNoteID, userID string,
 		input RefundInput, code, voucherCode string) (*CreditNote, error)
+	PrepareRefund(ctx context.Context, filter scope.Filter, tenantID, creditNoteID, userID string,
+		input RefundInput, code string) (*CreditNoteRefund, error)
+	ExecutePendingRefund(ctx context.Context, tenantID, refundID, userID, voucherCode string) (*CreditNoteRefund, error)
+	SetRefundStatus(ctx context.Context, tenantID, refundID, status string) error
 }
 
 type PaymentRepository interface {

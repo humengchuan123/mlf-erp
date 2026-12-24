@@ -2,17 +2,22 @@ package financehttp
 
 import (
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	approvalapp "github.com/mlf-erp/mlf-erp/internal/modules/approval/app"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	"github.com/mlf-erp/mlf-erp/internal/modules/finance/app"
 	"github.com/mlf-erp/mlf-erp/internal/modules/finance/domain"
 	gldomain "github.com/mlf-erp/mlf-erp/internal/modules/gl/domain"
 	systemapp "github.com/mlf-erp/mlf-erp/internal/modules/system/app"
+	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
@@ -23,24 +28,31 @@ import (
 type Handler struct {
 	invoices      *app.InvoiceService
 	creditNotes   *app.CreditNoteService
+	approvals     *approvalapp.RequestService
 	payments      *app.PaymentService
 	exchangeRates *app.ExchangeRateService
 	audit         *systemapp.AuditService
 	log           *slog.Logger
+
+	// refundLocks serializes refund requests for the same credit note within
+	// this process so concurrent no-flow refunds keep the legacy
+	// CREDIT_NOTE_CLOSED behavior instead of racing on the pending index.
+	refundLocks [64]sync.Mutex
 }
 
 func Register(
 	group *gin.RouterGroup,
 	invoices *app.InvoiceService,
 	creditNotes *app.CreditNoteService,
+	approvals *approvalapp.RequestService,
 	payments *app.PaymentService,
 	exchangeRates *app.ExchangeRateService,
 	audit *systemapp.AuditService,
 	log *slog.Logger,
 ) {
 	handler := &Handler{
-		invoices: invoices, creditNotes: creditNotes, payments: payments,
-		exchangeRates: exchangeRates, audit: audit, log: log,
+		invoices: invoices, creditNotes: creditNotes, approvals: approvals,
+		payments: payments, exchangeRates: exchangeRates, audit: audit, log: log,
 	}
 	finance := group.Group("/finance")
 	finance.GET("/invoices", authmw.RequirePermission("finance.invoice.read"), handler.listInvoices)
@@ -207,6 +219,17 @@ type creditNoteRefundRequest struct {
 	Method       string `json:"method"`
 	Reference    string `json:"reference"`
 	Remark       string `json:"remark"`
+}
+
+type refundPendingResponse struct {
+	Status          string `json:"status"`
+	CreditNoteID    string `json:"credit_note_id"`
+	CreditNoteCode  string `json:"credit_note_code"`
+	RefundID        string `json:"refund_id"`
+	RefundCode      string `json:"refund_code"`
+	Amount          string `json:"amount"`
+	Currency        string `json:"currency"`
+	ApprovalPending bool   `json:"approval_pending"`
 }
 
 type paymentResponse struct {
@@ -652,7 +675,10 @@ func (h *Handler) refundCreditNote(c *gin.Context) {
 		}
 	}
 
-	note, err := h.creditNotes.Refund(c.Request.Context(), c.Param("id"), domain.RefundInput{
+	unlock := h.lockCreditNoteRefund(c.Param("id"))
+	defer unlock()
+
+	prepared, note, err := h.creditNotes.PrepareRefund(c.Request.Context(), c.Param("id"), domain.RefundInput{
 		RefundDate:   refundDate,
 		Amount:       amount,
 		ExchangeRate: exchangeRate,
@@ -664,9 +690,62 @@ func (h *Handler) refundCreditNote(c *gin.Context) {
 		h.handleError(c, err)
 		return
 	}
-	response := toCreditNoteResponse(note)
-	h.recordAudit(c, "finance.credit_note.refund", "finance_credit_note", note.ID, response)
-	httpx.OK(c, response)
+
+	ctx := c.Request.Context()
+	actor, _ := auth.ActorFrom(ctx)
+	started, err := h.approvals.Start(ctx, approvaldomain.StartInput{
+		TenantID:     actor.TenantID,
+		OrgID:        prepared.OrgID,
+		DocumentType: approvaldomain.DocumentCreditNoteRefund,
+		DocumentID:   prepared.ID,
+		DocumentCode: prepared.Code,
+		RequestedBy:  actor.UserID,
+		Amount:       prepared.Amount,
+		BaseAmount:   prepared.BaseAmount,
+		Currency:     prepared.Currency,
+	})
+	if err != nil {
+		_ = h.creditNotes.CancelRefund(ctx, prepared.ID)
+		h.handleError(c, err)
+		return
+	}
+	if !started {
+		if _, err := h.creditNotes.ExecuteRefund(ctx, prepared.ID); err != nil {
+			_ = h.creditNotes.CancelRefund(ctx, prepared.ID)
+			h.handleError(c, err)
+			return
+		}
+		noteDetail, err := h.creditNotes.Get(ctx, note.ID)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		response := toCreditNoteResponse(noteDetail)
+		h.recordAudit(c, "finance.credit_note.refund", "finance_credit_note", noteDetail.ID, response)
+		httpx.OK(c, response)
+		return
+	}
+
+	response := refundPendingResponse{
+		Status:          domain.CreditNoteRefundStatusPendingApproval,
+		CreditNoteID:    note.ID,
+		CreditNoteCode:  note.Code,
+		RefundID:        prepared.ID,
+		RefundCode:      prepared.Code,
+		Amount:          prepared.Amount.StringFixed(4),
+		Currency:        prepared.Currency,
+		ApprovalPending: true,
+	}
+	h.recordAudit(c, "finance.credit_note.refund_request", "finance_credit_note", note.ID, response)
+	httpx.Accepted(c, response)
+}
+
+func (h *Handler) lockCreditNoteRefund(id string) func() {
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(id))
+	mu := &h.refundLocks[int(hasher.Sum32()%uint32(len(h.refundLocks)))]
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (h *Handler) listPayments(c *gin.Context) {
@@ -874,6 +953,18 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "OVER_APPLY", "credit note allocation exceeds invoice outstanding amount")
 	case errors.Is(err, domain.ErrOverRefund):
 		httpx.Error(c, http.StatusConflict, "OVER_REFUND", "credit note refund exceeds remaining amount")
+	case errors.Is(err, domain.ErrRefundApprovalPending):
+		httpx.Error(c, http.StatusConflict, "REFUND_APPROVAL_PENDING", "credit note already has a pending refund approval")
+	case errors.Is(err, domain.ErrRefundNotPending):
+		httpx.Error(c, http.StatusConflict, "REFUND_NOT_PENDING", "credit note refund is not pending approval")
+	case errors.Is(err, approvaldomain.ErrPendingExists):
+		httpx.Error(c, http.StatusConflict, "PENDING_APPROVAL_EXISTS", "pending approval already exists")
+	case errors.Is(err, approvaldomain.ErrNoPending):
+		httpx.Error(c, http.StatusConflict, "NO_PENDING_APPROVAL", "no pending approval")
+	case errors.Is(err, approvaldomain.ErrNoApprover):
+		httpx.Error(c, http.StatusConflict, "APPROVAL_NO_APPROVER", "no eligible approver")
+	case errors.Is(err, approvaldomain.ErrInvalidFlow):
+		httpx.Error(c, http.StatusBadRequest, "INVALID_APPROVAL_FLOW", "invalid approval flow")
 	case errors.Is(err, domain.ErrInsufficientInvoiceBase):
 		httpx.Error(c, http.StatusConflict, "INSUFFICIENT_INVOICE_BASE", "insufficient invoice base amount")
 	case errors.Is(err, domain.ErrRefundAmountTooSmall):
