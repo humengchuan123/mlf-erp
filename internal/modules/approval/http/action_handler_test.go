@@ -1,0 +1,588 @@
+package approvalhttp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/mlf-erp/mlf-erp/internal/modules/approval/app"
+	"github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
+	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
+	"github.com/shopspring/decimal"
+)
+
+type fakeActionExecutor struct {
+	approvedErr   error
+	rejectedErr   error
+	approvedCalls []executorCall
+	rejectedCalls []executorCall
+}
+
+type executorCall struct {
+	documentID string
+	requestID  string
+}
+
+func (f *fakeActionExecutor) ExecuteApproved(_ context.Context, documentID, requestID string) error {
+	f.approvedCalls = append(f.approvedCalls, executorCall{documentID: documentID, requestID: requestID})
+	return f.approvedErr
+}
+
+func (f *fakeActionExecutor) ExecuteRejected(_ context.Context, documentID, requestID string) error {
+	f.rejectedCalls = append(f.rejectedCalls, executorCall{documentID: documentID, requestID: requestID})
+	return f.rejectedErr
+}
+
+type actionCall struct {
+	tenantID  string
+	requestID string
+	actor     domain.Actor
+	comment   string
+}
+
+type markActionCall struct {
+	tenantID  string
+	requestID string
+	status    string
+	errMsg    string
+	actorID   string
+}
+
+type fakeActionRequestRepo struct {
+	requests     map[string]*domain.Request
+	approveFinal bool
+	approveErr   error
+	rejectErr    error
+	markErr      error
+	approveCalls []actionCall
+	rejectCalls  []actionCall
+	markCalls    []markActionCall
+}
+
+func newFakeActionRequestRepo(requests ...*domain.Request) *fakeActionRequestRepo {
+	repo := &fakeActionRequestRepo{
+		requests:     make(map[string]*domain.Request, len(requests)),
+		approveFinal: true,
+	}
+	for _, request := range requests {
+		repo.requests[request.ID] = cloneActionRequest(request)
+	}
+	return repo
+}
+
+func cloneActionRequest(request *domain.Request) *domain.Request {
+	if request == nil {
+		return nil
+	}
+	copied := *request
+	return &copied
+}
+
+func (r *fakeActionRequestRepo) Create(context.Context, *domain.Request) error { return nil }
+
+func (r *fakeActionRequestRepo) Get(_ context.Context, _ scope.Filter, tenantID, id string) (*domain.Request, error) {
+	request, ok := r.requests[id]
+	if !ok || request.TenantID != tenantID {
+		return nil, domain.ErrNotFound
+	}
+	return cloneActionRequest(request), nil
+}
+
+func (r *fakeActionRequestRepo) List(context.Context, scope.Filter, string, domain.DocumentType, string, string, int, int) ([]*domain.Request, int, error) {
+	return nil, 0, nil
+}
+
+func (r *fakeActionRequestRepo) ListPending(context.Context, scope.Filter, string, domain.Actor) ([]*domain.Request, error) {
+	return nil, nil
+}
+
+func (r *fakeActionRequestRepo) GetPendingByDocument(_ context.Context, tenantID string, documentType domain.DocumentType, documentID string) (*domain.Request, error) {
+	for _, request := range r.requests {
+		if request.TenantID == tenantID && request.DocumentType == documentType &&
+			request.DocumentID == documentID && request.Status == domain.RequestPending {
+			return cloneActionRequest(request), nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (r *fakeActionRequestRepo) Approve(_ context.Context, tenantID, requestID string, actor domain.Actor, comment string) (bool, error) {
+	r.approveCalls = append(r.approveCalls, actionCall{
+		tenantID: tenantID, requestID: requestID, actor: actor, comment: comment,
+	})
+	if r.approveErr != nil {
+		return false, r.approveErr
+	}
+	request, ok := r.requests[requestID]
+	if !ok || request.TenantID != tenantID {
+		return false, domain.ErrNotFound
+	}
+	if request.Status != domain.RequestPending {
+		return false, domain.ErrInvalidStatus
+	}
+	if r.approveFinal {
+		request.Status = domain.RequestApproved
+		now := time.Now()
+		request.CompletedAt = &now
+	} else {
+		request.CurrentStep++
+	}
+	return r.approveFinal, nil
+}
+
+func (r *fakeActionRequestRepo) Reject(_ context.Context, tenantID, requestID string, actor domain.Actor, comment string) error {
+	r.rejectCalls = append(r.rejectCalls, actionCall{
+		tenantID: tenantID, requestID: requestID, actor: actor, comment: comment,
+	})
+	if r.rejectErr != nil {
+		return r.rejectErr
+	}
+	request, ok := r.requests[requestID]
+	if !ok || request.TenantID != tenantID {
+		return domain.ErrNotFound
+	}
+	if request.Status != domain.RequestPending {
+		return domain.ErrInvalidStatus
+	}
+	request.Status = domain.RequestRejected
+	now := time.Now()
+	request.CompletedAt = &now
+	return nil
+}
+
+func (r *fakeActionRequestRepo) CancelByDocument(context.Context, string, domain.DocumentType, string, string, string) error {
+	return nil
+}
+
+func (r *fakeActionRequestRepo) MarkExecution(_ context.Context, tenantID, requestID, status, errMsg, actorID string) error {
+	r.markCalls = append(r.markCalls, markActionCall{
+		tenantID: tenantID, requestID: requestID, status: status, errMsg: errMsg, actorID: actorID,
+	})
+	if r.markErr != nil {
+		return r.markErr
+	}
+	request, ok := r.requests[requestID]
+	if !ok || request.TenantID != tenantID {
+		return domain.ErrNotFound
+	}
+	request.ExecutionStatus = status
+	request.ExecutionError = errMsg
+	if status == domain.ExecutionExecuted {
+		now := time.Now()
+		request.ExecutedAt = &now
+		request.ExecutedBy = actorID
+	}
+	return nil
+}
+
+func actionTestRequest() *domain.Request {
+	return &domain.Request{
+		ID:              "req-1",
+		TenantID:        "tenant-1",
+		OrgID:           "org-1",
+		DocumentType:    domain.DocumentCreditNoteRefund,
+		DocumentID:      "refund-1",
+		DocumentCode:    "RF-001",
+		FlowID:          "flow-1",
+		Status:          domain.RequestPending,
+		CurrentStep:     1,
+		RequestedBy:     "requester-1",
+		RequestedAt:     time.Unix(1700000000, 0),
+		ExecutionStatus: domain.ExecutionNone,
+		Amount:          decimal.RequireFromString("100.0000"),
+		BaseAmount:      decimal.RequireFromString("100.0000"),
+		Currency:        "CNY",
+		CreatedAt:       time.Unix(1700000000, 0),
+		UpdatedAt:       time.Unix(1700000000, 0),
+	}
+}
+
+func newActionTestHandler(repo *fakeActionRequestRepo, executors app.ExecutorRegistry) *Handler {
+	return &Handler{
+		requests:  app.NewRequestService(nil, repo),
+		executors: executors,
+		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+func creditNoteExecutorRegistry(executor app.Executor) app.ExecutorRegistry {
+	return app.ExecutorRegistry{domain.DocumentCreditNoteRefund: executor}
+}
+
+func callActionHandler(t *testing.T, h *Handler, handler gin.HandlerFunc, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/requests/"+id+"/action", reader)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	ctx := tenant.With(context.Background(), tenant.Info{ID: "tenant-1", OrgID: "org-1"})
+	ctx = auth.WithActor(ctx, auth.Actor{
+		UserID:    "user-1",
+		TenantID:  "tenant-1",
+		OrgID:     "org-1",
+		DataScope: "all",
+	})
+	c.Request = req.WithContext(ctx)
+	c.Params = gin.Params{{Key: "id", Value: id}}
+	handler(c)
+	return rec
+}
+
+func decodeActionResponse(t *testing.T, rec *httptest.ResponseRecorder) requestResponse {
+	t.Helper()
+	var envelope struct {
+		Code string          `json:"code"`
+		Data requestResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode response %q: %v", rec.Body.String(), err)
+	}
+	return envelope.Data
+}
+
+func decodeActionCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var envelope struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode response %q: %v", rec.Body.String(), err)
+	}
+	return envelope.Code
+}
+
+func TestActionHandlerRejectsUnregisteredDocumentType(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler func(*Handler) gin.HandlerFunc
+		body    string
+	}{
+		{name: "approve", handler: func(h *Handler) gin.HandlerFunc { return h.approveRequest }, body: `{"comment":"ok"}`},
+		{name: "reject", handler: func(h *Handler) gin.HandlerFunc { return h.rejectRequest }, body: `{"comment":"no"}`},
+		{name: "execute", handler: func(h *Handler) gin.HandlerFunc { return h.executeRequest }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := actionTestRequest()
+			request.DocumentType = domain.DocumentSalesOrder
+			repo := newFakeActionRequestRepo(request)
+			executor := &fakeActionExecutor{}
+			h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+			rec := callActionHandler(t, h, tt.handler(h), request.ID, tt.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+			}
+			if code := decodeActionCode(t, rec); code != codeExecutorNotFound {
+				t.Fatalf("code = %q, want %q", code, codeExecutorNotFound)
+			}
+			if len(repo.approveCalls) != 0 || len(repo.rejectCalls) != 0 || len(repo.markCalls) != 0 {
+				t.Fatalf("repository actions = approve:%d reject:%d mark:%d, want none",
+					len(repo.approveCalls), len(repo.rejectCalls), len(repo.markCalls))
+			}
+			if len(executor.approvedCalls) != 0 || len(executor.rejectedCalls) != 0 {
+				t.Fatal("executor was called for unregistered document type")
+			}
+		})
+	}
+}
+
+func TestActionHandlerApproveFinalExecutesAndRecordsSuccess(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	repo.approveFinal = true
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.approveRequest, request.ID, `{"comment":"  looks good  "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestApproved) {
+		t.Fatalf("status = %q, want approved", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("execution_status = %q, want executed", data.ExecutionStatus)
+	}
+	if data.ExecutionError != "" {
+		t.Fatalf("execution_error = %q, want empty", data.ExecutionError)
+	}
+	if data.ExecutedBy != "user-1" {
+		t.Fatalf("executed_by = %q, want user-1", data.ExecutedBy)
+	}
+	if data.ExecutedAt == nil {
+		t.Fatal("executed_at is nil, want timestamp")
+	}
+
+	if len(repo.approveCalls) != 1 {
+		t.Fatalf("approve calls = %d, want 1", len(repo.approveCalls))
+	}
+	if repo.approveCalls[0].comment != "looks good" {
+		t.Fatalf("approve comment = %q, want trimmed", repo.approveCalls[0].comment)
+	}
+	if repo.approveCalls[0].actor.UserID != "user-1" || repo.approveCalls[0].requestID != "req-1" {
+		t.Fatalf("unexpected approve call: %+v", repo.approveCalls[0])
+	}
+	if len(executor.approvedCalls) != 1 {
+		t.Fatalf("ExecuteApproved calls = %d, want 1", len(executor.approvedCalls))
+	}
+	if executor.approvedCalls[0].documentID != "refund-1" || executor.approvedCalls[0].requestID != "req-1" {
+		t.Fatalf("unexpected ExecuteApproved call: %+v", executor.approvedCalls[0])
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted {
+		t.Fatalf("mark execution calls = %+v, want one executed", repo.markCalls)
+	}
+	if repo.markCalls[0].actorID != "user-1" || repo.markCalls[0].errMsg != "" {
+		t.Fatalf("unexpected mark execution payload: %+v", repo.markCalls[0])
+	}
+}
+
+func TestActionHandlerApproveNonFinalDoesNotExecute(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	repo.approveFinal = false
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.approveRequest, request.ID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestPending) {
+		t.Fatalf("status = %q, want pending", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionNone {
+		t.Fatalf("execution_status = %q, want none", data.ExecutionStatus)
+	}
+	if data.CurrentStep != 2 {
+		t.Fatalf("current_step = %d, want 2", data.CurrentStep)
+	}
+	if len(executor.approvedCalls) != 0 {
+		t.Fatalf("ExecuteApproved calls = %d, want 0", len(executor.approvedCalls))
+	}
+	if len(repo.markCalls) != 0 {
+		t.Fatalf("mark execution calls = %d, want 0", len(repo.markCalls))
+	}
+	if len(repo.approveCalls) != 1 || repo.approveCalls[0].comment != "" {
+		t.Fatalf("approve calls = %+v, want one empty comment", repo.approveCalls)
+	}
+}
+
+func TestActionHandlerApproveExecutionFailureAndExecuteRetry(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	repo.approveFinal = true
+	executor := &fakeActionExecutor{approvedErr: errors.New("period closed")}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.approveRequest, request.ID, `{"comment":"ok"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestApproved) {
+		t.Fatalf("approve status = %q, want approved", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionFailed {
+		t.Fatalf("approve execution_status = %q, want failed", data.ExecutionStatus)
+	}
+	if data.ExecutionError != "period closed" {
+		t.Fatalf("approve execution_error = %q, want period closed", data.ExecutionError)
+	}
+	if data.ExecutedAt != nil || data.ExecutedBy != "" {
+		t.Fatalf("failed execution recorded executed_at/by: %v/%q", data.ExecutedAt, data.ExecutedBy)
+	}
+	if len(executor.approvedCalls) != 1 {
+		t.Fatalf("ExecuteApproved calls = %d, want 1", len(executor.approvedCalls))
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionFailed || repo.markCalls[0].errMsg != "period closed" {
+		t.Fatalf("mark calls = %+v, want failed with error", repo.markCalls)
+	}
+
+	executor.approvedErr = nil
+	rec = callActionHandler(t, h, h.executeRequest, request.ID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data = decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestApproved) || data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("retry response status/execution = %q/%q, want approved/executed", data.Status, data.ExecutionStatus)
+	}
+	if data.ExecutionError != "" {
+		t.Fatalf("retry execution_error = %q, want cleared", data.ExecutionError)
+	}
+	if data.ExecutedAt == nil || data.ExecutedBy != "user-1" {
+		t.Fatalf("retry executed_at/by = %v/%q, want timestamp/user-1", data.ExecutedAt, data.ExecutedBy)
+	}
+	if len(executor.approvedCalls) != 2 {
+		t.Fatalf("ExecuteApproved calls after retry = %d, want 2", len(executor.approvedCalls))
+	}
+	if len(repo.markCalls) != 2 || repo.markCalls[1].status != domain.ExecutionExecuted || repo.markCalls[1].errMsg != "" {
+		t.Fatalf("mark calls after retry = %+v, want executed", repo.markCalls)
+	}
+
+	rec = callActionHandler(t, h, h.executeRequest, request.ID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idempotent execute status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data = decodeActionResponse(t, rec)
+	if data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("idempotent execution_status = %q, want executed", data.ExecutionStatus)
+	}
+	if len(executor.approvedCalls) != 2 {
+		t.Fatalf("ExecuteApproved calls after idempotent execute = %d, want 2", len(executor.approvedCalls))
+	}
+	if len(repo.markCalls) != 2 {
+		t.Fatalf("mark calls after idempotent execute = %d, want 2", len(repo.markCalls))
+	}
+}
+
+func TestActionHandlerRejectRequiresReasonAndExecutes(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.rejectRequest, request.ID, `{"comment":"   "}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty reason status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeActionCode(t, rec); code != "REASON_REQUIRED" {
+		t.Fatalf("empty reason code = %q, want REASON_REQUIRED", code)
+	}
+	if len(repo.rejectCalls) != 0 || len(executor.rejectedCalls) != 0 {
+		t.Fatal("empty rejection reason still called repository or executor")
+	}
+
+	rec = callActionHandler(t, h, h.rejectRequest, request.ID, `{"comment":"  wrong amount  "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reject status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestRejected) {
+		t.Fatalf("reject status = %q, want rejected", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("reject execution_status = %q, want executed", data.ExecutionStatus)
+	}
+	if len(repo.rejectCalls) != 1 || repo.rejectCalls[0].comment != "wrong amount" {
+		t.Fatalf("reject calls = %+v, want one trimmed comment", repo.rejectCalls)
+	}
+	if len(executor.rejectedCalls) != 1 {
+		t.Fatalf("ExecuteRejected calls = %d, want 1", len(executor.rejectedCalls))
+	}
+	if executor.rejectedCalls[0].documentID != "refund-1" || executor.rejectedCalls[0].requestID != "req-1" {
+		t.Fatalf("unexpected ExecuteRejected call: %+v", executor.rejectedCalls[0])
+	}
+	if len(executor.approvedCalls) != 0 {
+		t.Fatal("ExecuteApproved called on rejection")
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted {
+		t.Fatalf("mark calls = %+v, want one executed", repo.markCalls)
+	}
+}
+
+func TestActionHandlerRejectExecutionFailureRecordsFailed(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeActionExecutor{rejectedErr: errors.New("refund not pending")}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.rejectRequest, request.ID, `{"comment":"reject"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestRejected) {
+		t.Fatalf("status = %q, want rejected", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionFailed || data.ExecutionError != "refund not pending" {
+		t.Fatalf("execution = %q/%q, want failed/refund not pending", data.ExecutionStatus, data.ExecutionError)
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionFailed {
+		t.Fatalf("mark calls = %+v, want one failed", repo.markCalls)
+	}
+}
+
+func TestActionHandlerExecuteRequiresApprovedStatus(t *testing.T) {
+	statuses := []domain.RequestStatus{domain.RequestPending, domain.RequestRejected, domain.RequestCancelled}
+	for _, status := range statuses {
+		t.Run(string(status), func(t *testing.T) {
+			request := actionTestRequest()
+			request.Status = status
+			repo := newFakeActionRequestRepo(request)
+			executor := &fakeActionExecutor{}
+			h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+			rec := callActionHandler(t, h, h.executeRequest, request.ID, "")
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+			}
+			if code := decodeActionCode(t, rec); code != "INVALID_STATUS" {
+				t.Fatalf("code = %q, want INVALID_STATUS", code)
+			}
+			if len(executor.approvedCalls) != 0 {
+				t.Fatalf("ExecuteApproved calls = %d, want 0", len(executor.approvedCalls))
+			}
+		})
+	}
+}
+
+func TestActionHandlerApproveCompletedRequestReturnsNoPending(t *testing.T) {
+	request := actionTestRequest()
+	request.Status = domain.RequestApproved
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.approveRequest, request.ID, `{"comment":"ok"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeActionCode(t, rec); code != "NO_PENDING_APPROVAL" {
+		t.Fatalf("code = %q, want NO_PENDING_APPROVAL", code)
+	}
+	if len(executor.approvedCalls) != 0 {
+		t.Fatal("executor called without a pending approval")
+	}
+}
+
+func TestActionHandlerMapsApproverErrors(t *testing.T) {
+	request := actionTestRequest()
+	repo := newFakeActionRequestRepo(request)
+	repo.approveErr = domain.ErrNotApprover
+	executor := &fakeActionExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.approveRequest, request.ID, `{"comment":"ok"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeActionCode(t, rec); code != "NOT_APPROVER" {
+		t.Fatalf("code = %q, want NOT_APPROVER", code)
+	}
+	if len(executor.approvedCalls) != 0 || len(repo.markCalls) != 0 {
+		t.Fatal("executor or mark called after approver error")
+	}
+}

@@ -44,23 +44,24 @@ func (s *RequestService) Start(ctx context.Context, input domain.StartInput) (bo
 
 	now := time.Now()
 	request := &domain.Request{
-		ID:           uuid.NewString(),
-		TenantID:     tenantID,
-		OrgID:        input.OrgID,
-		DocumentType: input.DocumentType,
-		DocumentID:   input.DocumentID,
-		DocumentCode: input.DocumentCode,
-		FlowID:       flow.ID,
-		Status:       domain.RequestPending,
-		CurrentStep:  resolved.CurrentStep,
-		RequestedBy:  input.RequestedBy,
-		RequestedAt:  now,
-		Amount:       input.Amount,
-		BaseAmount:   input.BaseAmount,
-		Currency:     input.Currency,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		Steps:        flow.Steps,
+		ID:              uuid.NewString(),
+		TenantID:        tenantID,
+		OrgID:           input.OrgID,
+		DocumentType:    input.DocumentType,
+		DocumentID:      input.DocumentID,
+		DocumentCode:    input.DocumentCode,
+		FlowID:          flow.ID,
+		Status:          domain.RequestPending,
+		CurrentStep:     resolved.CurrentStep,
+		RequestedBy:     input.RequestedBy,
+		RequestedAt:     now,
+		ExecutionStatus: domain.ExecutionNone,
+		Amount:          input.Amount,
+		BaseAmount:      input.BaseAmount,
+		Currency:        input.Currency,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Steps:           flow.Steps,
 	}
 	if err := s.requests.Create(ctx, request); err != nil {
 		return false, err
@@ -139,6 +140,10 @@ func (s *RequestService) ListPending(ctx context.Context, actor domain.Actor) ([
 func (s *RequestService) Get(ctx context.Context, id string) (*domain.Request, error) {
 	tenantID := currentTenantID(ctx)
 	return s.requests.Get(ctx, scope.FromActor(ctx, tenantID), tenantID, id)
+}
+
+func (s *RequestService) MarkExecution(ctx context.Context, requestID, status, errMsg, actorID string) error {
+	return s.requests.MarkExecution(ctx, currentTenantID(ctx), requestID, status, errMsg, actorID)
 }
 
 func normalizePage(page, pageSize int) (int, int) {

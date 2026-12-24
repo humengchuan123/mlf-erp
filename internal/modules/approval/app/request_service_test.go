@@ -402,6 +402,31 @@ func TestRequestServiceCancelPropagatesError(t *testing.T) {
 	}
 }
 
+func TestRequestServiceMarkExecutionDelegates(t *testing.T) {
+	requestRepo := newFakeRequestRepo()
+	service := NewRequestService(newFakeFlowRepo(), requestRepo)
+
+	if err := service.MarkExecution(testContext(), "req-1", domain.ExecutionFailed, "period closed", "actor-1"); err != nil {
+		t.Fatalf("MarkExecution() error = %v", err)
+	}
+	if len(requestRepo.markExecutionCalls) != 1 {
+		t.Fatalf("MarkExecution() calls = %d, want 1", len(requestRepo.markExecutionCalls))
+	}
+	call := requestRepo.markExecutionCalls[0]
+	if call.tenantID != "tenant-1" || call.requestID != "req-1" {
+		t.Fatalf("unexpected mark execution call: %+v", call)
+	}
+	if call.status != domain.ExecutionFailed || call.errMsg != "period closed" || call.actorID != "actor-1" {
+		t.Fatalf("unexpected mark execution payload: %+v", call)
+	}
+
+	repoErr := errors.New("mark failed")
+	requestRepo.markExecutionErr = repoErr
+	if err := service.MarkExecution(testContext(), "req-1", domain.ExecutionExecuted, "", "actor-1"); !errors.Is(err, repoErr) {
+		t.Fatalf("MarkExecution() error = %v, want repository error", err)
+	}
+}
+
 func TestRequestServiceGetAndListDelegate(t *testing.T) {
 	requestRepo := newFakeRequestRepo()
 	requestRepo.addPending(pendingRequest())

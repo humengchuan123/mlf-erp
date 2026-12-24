@@ -232,27 +232,37 @@ type cancelCall struct {
 	reason       string
 }
 
+type markExecutionCall struct {
+	tenantID  string
+	requestID string
+	status    string
+	errMsg    string
+	actorID   string
+}
+
 type fakeRequestRepo struct {
-	requests          map[string]*domain.Request
-	pending           map[string]string
-	createErr         error
-	getErr            error
-	listErr           error
-	listPendingErr    error
-	getPendingErr     error
-	approveFinal      bool
-	approveErr        error
-	rejectErr         error
-	cancelErr         error
-	createCalls       int
-	listPendingCalls  int
-	approveCalls      []approveCall
-	rejectCalls       []rejectCall
-	cancelCalls       []cancelCall
-	listPendingResult []*domain.Request
-	lastListFilter    scope.Filter
-	lastListPage      int
-	lastListPageSize  int
+	requests           map[string]*domain.Request
+	pending            map[string]string
+	createErr          error
+	getErr             error
+	listErr            error
+	listPendingErr     error
+	getPendingErr      error
+	approveFinal       bool
+	approveErr         error
+	rejectErr          error
+	cancelErr          error
+	markExecutionErr   error
+	createCalls        int
+	listPendingCalls   int
+	approveCalls       []approveCall
+	rejectCalls        []rejectCall
+	cancelCalls        []cancelCall
+	markExecutionCalls []markExecutionCall
+	listPendingResult  []*domain.Request
+	lastListFilter     scope.Filter
+	lastListPage       int
+	lastListPageSize   int
 }
 
 func newFakeRequestRepo() *fakeRequestRepo {
@@ -408,6 +418,13 @@ func (r *fakeRequestRepo) CancelByDocument(_ context.Context, tenantID string, d
 	return nil
 }
 
+func (r *fakeRequestRepo) MarkExecution(_ context.Context, tenantID, requestID, status, errMsg, actorID string) error {
+	r.markExecutionCalls = append(r.markExecutionCalls, markExecutionCall{
+		tenantID: tenantID, requestID: requestID, status: status, errMsg: errMsg, actorID: actorID,
+	})
+	return r.markExecutionErr
+}
+
 func (r *fakeRequestRepo) addPending(request *domain.Request) {
 	r.requests[requestKey(request.TenantID, request.ID)] = cloneRequest(request)
 	r.pending[pendingKey(request.TenantID, request.DocumentType, request.DocumentID)] = request.ID
@@ -484,6 +501,21 @@ func TestFlowServiceCreateValidFlow(t *testing.T) {
 	}
 	if _, ok := repo.flows[flowKey("tenant-1", flow.ID)]; !ok {
 		t.Fatal("flow was not persisted")
+	}
+}
+
+func TestFlowServiceCreateAllowsCreditNoteRefund(t *testing.T) {
+	repo := newFakeFlowRepo()
+	service := NewFlowService(repo, newFakeApproverValidator())
+	input := validFlowInput()
+	input.DocumentType = domain.DocumentCreditNoteRefund
+
+	flow, err := service.Create(testContext(), input)
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if flow.DocumentType != domain.DocumentCreditNoteRefund {
+		t.Fatalf("DocumentType = %q, want %q", flow.DocumentType, domain.DocumentCreditNoteRefund)
 	}
 }
 

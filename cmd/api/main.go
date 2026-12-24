@@ -168,7 +168,8 @@ func main() {
 	approvalValidator := approvalpostgres.NewValidator(db)
 	approvalFlowService := approvalapp.NewFlowService(approvalFlowRepository, approvalValidator)
 	approvalRequestService := approvalapp.NewRequestService(approvalFlowRepository, approvalRequestRepository)
-	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, auditService, log)
+	approvalExecutors := approvalapp.NewExecutorRegistry()
+	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, approvalExecutors, auditService, log)
 
 	exchangeRateRepository := financepostgres.NewExchangeRateRepository(db)
 	purchaseRepository := purchasepostgres.NewRepository(db)

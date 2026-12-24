@@ -20,20 +20,22 @@ import (
 )
 
 type Handler struct {
-	flows    *app.FlowService
-	requests *app.RequestService
-	audit    *systemapp.AuditService
-	log      *slog.Logger
+	flows     *app.FlowService
+	requests  *app.RequestService
+	executors app.ExecutorRegistry
+	audit     *systemapp.AuditService
+	log       *slog.Logger
 }
 
 func Register(
 	group *gin.RouterGroup,
 	flows *app.FlowService,
 	requests *app.RequestService,
+	executors app.ExecutorRegistry,
 	audit *systemapp.AuditService,
 	log *slog.Logger,
 ) {
-	h := &Handler{flows: flows, requests: requests, audit: audit, log: log}
+	h := &Handler{flows: flows, requests: requests, executors: executors, audit: audit, log: log}
 
 	system := group.Group("/system")
 	system.GET("/approval-flows", authmw.RequirePermission("system.approval.read"), h.listFlows)
@@ -47,6 +49,9 @@ func Register(
 	approvals.GET("/pending", authmw.RequirePermission("system.approval.read"), h.listPending)
 	approvals.GET("/requests", authmw.RequirePermission("system.approval.read"), h.listRequests)
 	approvals.GET("/requests/:id", authmw.RequirePermission("system.approval.read"), h.getRequest)
+	approvals.POST("/requests/:id/approve", authmw.RequirePermission("system.approval.act"), h.approveRequest)
+	approvals.POST("/requests/:id/reject", authmw.RequirePermission("system.approval.act"), h.rejectRequest)
+	approvals.POST("/requests/:id/execute", authmw.RequirePermission("system.approval.act"), h.executeRequest)
 }
 
 type flowActiveRequest struct {
@@ -104,23 +109,27 @@ type requestListResponse struct {
 }
 
 type requestResponse struct {
-	ID           string             `json:"id"`
-	TenantID     string             `json:"tenant_id"`
-	OrgID        string             `json:"org_id"`
-	DocumentType string             `json:"document_type"`
-	DocumentID   string             `json:"document_id"`
-	DocumentCode string             `json:"document_code"`
-	FlowID       string             `json:"flow_id"`
-	Status       string             `json:"status"`
-	CurrentStep  int                `json:"current_step"`
-	RequestedBy  string             `json:"requested_by"`
-	RequestedAt  time.Time          `json:"requested_at"`
-	CompletedAt  *time.Time         `json:"completed_at"`
-	Amount       string             `json:"amount"`
-	Currency     string             `json:"currency"`
-	BaseAmount   string             `json:"base_amount"`
-	Steps        []flowStepResponse `json:"steps"`
-	Actions      []actionResponse   `json:"actions"`
+	ID              string             `json:"id"`
+	TenantID        string             `json:"tenant_id"`
+	OrgID           string             `json:"org_id"`
+	DocumentType    string             `json:"document_type"`
+	DocumentID      string             `json:"document_id"`
+	DocumentCode    string             `json:"document_code"`
+	FlowID          string             `json:"flow_id"`
+	Status          string             `json:"status"`
+	CurrentStep     int                `json:"current_step"`
+	RequestedBy     string             `json:"requested_by"`
+	RequestedAt     time.Time          `json:"requested_at"`
+	CompletedAt     *time.Time         `json:"completed_at"`
+	ExecutionStatus string             `json:"execution_status"`
+	ExecutionError  string             `json:"execution_error"`
+	ExecutedAt      *time.Time         `json:"executed_at"`
+	ExecutedBy      string             `json:"executed_by"`
+	Amount          string             `json:"amount"`
+	Currency        string             `json:"currency"`
+	BaseAmount      string             `json:"base_amount"`
+	Steps           []flowStepResponse `json:"steps"`
+	Actions         []actionResponse   `json:"actions"`
 }
 
 type actionResponse struct {
@@ -382,6 +391,10 @@ func toFlowStepResponse(step domain.FlowStep) flowStepResponse {
 }
 
 func toRequestResponse(request *domain.Request) requestResponse {
+	executionStatus := request.ExecutionStatus
+	if executionStatus == "" {
+		executionStatus = domain.ExecutionNone
+	}
 	steps := make([]flowStepResponse, 0, len(request.Steps))
 	for _, step := range request.Steps {
 		steps = append(steps, toFlowStepResponse(step))
@@ -398,23 +411,27 @@ func toRequestResponse(request *domain.Request) requestResponse {
 		})
 	}
 	return requestResponse{
-		ID:           request.ID,
-		TenantID:     request.TenantID,
-		OrgID:        request.OrgID,
-		DocumentType: string(request.DocumentType),
-		DocumentID:   request.DocumentID,
-		DocumentCode: request.DocumentCode,
-		FlowID:       request.FlowID,
-		Status:       string(request.Status),
-		CurrentStep:  request.CurrentStep,
-		RequestedBy:  request.RequestedBy,
-		RequestedAt:  request.RequestedAt,
-		CompletedAt:  request.CompletedAt,
-		Amount:       request.Amount.StringFixed(4),
-		Currency:     request.Currency,
-		BaseAmount:   request.BaseAmount.StringFixed(4),
-		Steps:        steps,
-		Actions:      actions,
+		ID:              request.ID,
+		TenantID:        request.TenantID,
+		OrgID:           request.OrgID,
+		DocumentType:    string(request.DocumentType),
+		DocumentID:      request.DocumentID,
+		DocumentCode:    request.DocumentCode,
+		FlowID:          request.FlowID,
+		Status:          string(request.Status),
+		CurrentStep:     request.CurrentStep,
+		RequestedBy:     request.RequestedBy,
+		RequestedAt:     request.RequestedAt,
+		CompletedAt:     request.CompletedAt,
+		ExecutionStatus: executionStatus,
+		ExecutionError:  request.ExecutionError,
+		ExecutedAt:      request.ExecutedAt,
+		ExecutedBy:      request.ExecutedBy,
+		Amount:          request.Amount.StringFixed(4),
+		Currency:        request.Currency,
+		BaseAmount:      request.BaseAmount.StringFixed(4),
+		Steps:           steps,
+		Actions:         actions,
 	}
 }
 

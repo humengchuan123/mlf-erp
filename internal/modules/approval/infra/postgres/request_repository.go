@@ -289,6 +289,35 @@ func (r *RequestRepository) Reject(
 	return err
 }
 
+func (r *RequestRepository) MarkExecution(
+	ctx context.Context,
+	tenantID, requestID, status, errMsg, actorID string,
+) error {
+	switch status {
+	case domain.ExecutionExecuted, domain.ExecutionFailed:
+	default:
+		return domain.ErrInvalidStatus
+	}
+
+	tag, err := r.db.Exec(ctx, `
+		UPDATE erp.approval_requests
+		SET execution_status = $3,
+		    execution_error = $4,
+		    executed_at = CASE WHEN $3 = 'executed' THEN now() ELSE executed_at END,
+		    executed_by = CASE WHEN $3 = 'executed' THEN $5::uuid ELSE executed_by END,
+		    updated_at = now()
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, requestID, status, errMsg, nullableUUID(actorID),
+	)
+	if err != nil {
+		return fmt.Errorf("mark approval request execution: %w", mapRequestWriteError(err))
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func (r *RequestRepository) act(
 	ctx context.Context,
 	tenantID, requestID string,
@@ -609,6 +638,8 @@ const requestSelectSQL = `
 	SELECT r.id::text, r.tenant_id::text, r.org_id::text, r.document_type,
 	       r.document_id::text, r.document_code, r.flow_id::text, r.status,
 	       r.current_step, r.requested_by::text, r.requested_at, r.completed_at,
+	       r.execution_status, r.execution_error, r.executed_at,
+	       COALESCE(r.executed_by::text, ''),
 	       r.amount::text, r.currency, r.base_amount::text, r.created_at, r.updated_at
 	FROM erp.approval_requests r`
 
@@ -616,14 +647,15 @@ func scanRequest(row rowScanner) (*domain.Request, error) {
 	var request domain.Request
 	var documentType, status string
 	var amount, baseAmount string
-	var completedAt *time.Time
+	var completedAt, executedAt *time.Time
 
 	err := row.Scan(
 		&request.ID, &request.TenantID, &request.OrgID, &documentType,
 		&request.DocumentID, &request.DocumentCode, &request.FlowID, &status,
 		&request.CurrentStep, &request.RequestedBy, &request.RequestedAt,
-		&completedAt, &amount, &request.Currency, &baseAmount,
-		&request.CreatedAt, &request.UpdatedAt,
+		&completedAt, &request.ExecutionStatus, &request.ExecutionError,
+		&executedAt, &request.ExecutedBy, &amount, &request.Currency,
+		&baseAmount, &request.CreatedAt, &request.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -634,6 +666,7 @@ func scanRequest(row rowScanner) (*domain.Request, error) {
 	request.DocumentType = domain.DocumentType(documentType)
 	request.Status = domain.RequestStatus(status)
 	request.CompletedAt = completedAt
+	request.ExecutedAt = executedAt
 	request.Amount = decimal.RequireFromString(amount)
 	request.BaseAmount = decimal.RequireFromString(baseAmount)
 	return &request, nil
