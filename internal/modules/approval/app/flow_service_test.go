@@ -519,6 +519,21 @@ func TestFlowServiceCreateAllowsCreditNoteRefund(t *testing.T) {
 	}
 }
 
+func TestFlowServiceCreateAllowsPaymentUnallocate(t *testing.T) {
+	repo := newFakeFlowRepo()
+	service := NewFlowService(repo, newFakeApproverValidator())
+	input := validFlowInput()
+	input.DocumentType = domain.DocumentPaymentUnallocate
+
+	flow, err := service.Create(testContext(), input)
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if flow.DocumentType != domain.DocumentPaymentUnallocate {
+		t.Fatalf("DocumentType = %q, want %q", flow.DocumentType, domain.DocumentPaymentUnallocate)
+	}
+}
+
 func TestFlowServiceCreateValidatesInput(t *testing.T) {
 	tests := []struct {
 		name   string

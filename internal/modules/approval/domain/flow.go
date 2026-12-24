@@ -10,9 +10,10 @@ import (
 type DocumentType string
 
 const (
-	DocumentSalesOrder       DocumentType = "sales_order"
-	DocumentPurchaseOrder    DocumentType = "purchase_order"
-	DocumentCreditNoteRefund DocumentType = "credit_note_refund"
+	DocumentSalesOrder        DocumentType = "sales_order"
+	DocumentPurchaseOrder     DocumentType = "purchase_order"
+	DocumentCreditNoteRefund  DocumentType = "credit_note_refund"
+	DocumentPaymentUnallocate DocumentType = "payment_unallocate"
 )
 
 type ConditionType string

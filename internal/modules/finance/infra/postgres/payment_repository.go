@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mlf-erp/mlf-erp/internal/modules/finance/domain"
@@ -181,6 +183,18 @@ func (r *PaymentRepository) Allocate(
 	}
 	if status == domain.PaymentStatusAllocated {
 		return domain.ErrPaymentAllocated
+	}
+
+	var pendingUnallocation bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM erp.finance_payment_unallocation_requests
+			WHERE tenant_id = $1 AND payment_id = $2 AND status = 'pending_approval'
+		)`, tenantID, paymentID).Scan(&pendingUnallocation); err != nil {
+		return fmt.Errorf("check pending payment unallocation: %w", err)
+	}
+	if pendingUnallocation {
+		return domain.ErrUnallocateApprovalPending
 	}
 
 	amount := decimal.RequireFromString(amountRaw)
@@ -849,6 +863,316 @@ func (r *PaymentRepository) ListReversals(ctx context.Context, filter scope.Filt
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// CreateUnallocationRequest validates the payment, selected invoices and
+// active whole-allocation lines under row locks and inserts a pending
+// unallocation intent. The partial unique pending index guarantees at most
+// one pending intent per payment.
+func (r *PaymentRepository) CreateUnallocationRequest(
+	ctx context.Context,
+	filter scope.Filter,
+	tenantID, paymentID, userID string,
+	input domain.UnallocateInput,
+	amount, base decimal.Decimal,
+) (*domain.PaymentUnallocationRequest, error) {
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		return nil, domain.ErrReasonRequired
+	}
+	if len(input.InvoiceIDs) == 0 {
+		return nil, domain.ErrInvalidInput
+	}
+	parsedPaymentID, err := uuid.Parse(strings.TrimSpace(paymentID))
+	if err != nil {
+		return nil, domain.ErrInvalidInput
+	}
+	paymentID = parsedPaymentID.String()
+
+	seen := make(map[string]struct{}, len(input.InvoiceIDs))
+	invoiceIDs := make([]string, 0, len(input.InvoiceIDs))
+	for _, raw := range input.InvoiceIDs {
+		parsed, parseErr := uuid.Parse(strings.TrimSpace(raw))
+		if parseErr != nil {
+			return nil, domain.ErrInvalidInput
+		}
+		invoiceID := parsed.String()
+		if _, exists := seen[invoiceID]; exists {
+			return nil, domain.ErrDuplicateInvoice
+		}
+		seen[invoiceID] = struct{}{}
+		invoiceIDs = append(invoiceIDs, invoiceID)
+	}
+	sort.Strings(invoiceIDs)
+
+	invoiceUUIDs := make([]pgtype.UUID, len(invoiceIDs))
+	for i, invoiceID := range invoiceIDs {
+		invoiceUUIDs[i] = pgtype.UUID{Bytes: uuid.MustParse(invoiceID), Valid: true}
+	}
+
+	reversalDate := input.ReversalDate
+	if reversalDate.IsZero() {
+		reversalDate = time.Now()
+	}
+	reversalDate = dateOnlyUTC(reversalDate)
+	amount = amount.Round(4)
+	base = base.Round(4)
+	if amount.IsNegative() || base.IsNegative() {
+		return nil, domain.ErrInvalidInput
+	}
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin create payment unallocation request: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	args := []any{tenantID, paymentID}
+	where := "p.tenant_id = $1 AND p.id = $2"
+	appendScope(&where, &args, "p", filter)
+
+	var paymentType, partnerID, currency, status, orgID, paymentCode string
+	var paymentDate time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT p.payment_type, p.partner_id::text, p.currency, p.status,
+		       p.org_id::text, p.code, p.payment_date
+		FROM erp.finance_payments p
+		WHERE `+where+`
+		FOR UPDATE OF p`, args...).Scan(
+		&paymentType, &partnerID, &currency, &status, &orgID, &paymentCode, &paymentDate,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock payment for unallocation request: %w", err)
+	}
+	if status != domain.PaymentStatusAllocated && status != domain.PaymentStatusPartiallyAllocated {
+		return nil, domain.ErrPaymentNotAllocated
+	}
+	if reversalDate.Before(dateOnlyUTC(paymentDate)) {
+		return nil, domain.ErrInvalidInput
+	}
+
+	for _, invoiceID := range invoiceIDs {
+		invoiceArgs := []any{tenantID, invoiceID}
+		invoiceWhere := "i.tenant_id = $1 AND i.id = $2"
+		appendScope(&invoiceWhere, &invoiceArgs, "i", filter)
+
+		var invoiceType, invoicePartnerID, invoiceCurrency string
+		err = tx.QueryRow(ctx, `
+			SELECT i.invoice_type, i.partner_id::text, i.currency
+			FROM erp.finance_invoices i
+			WHERE `+invoiceWhere+`
+			FOR UPDATE OF i`, invoiceArgs...).Scan(
+			&invoiceType, &invoicePartnerID, &invoiceCurrency,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("lock invoice for unallocation request: %w", err)
+		}
+		switch paymentType {
+		case domain.PaymentTypeReceipt:
+			if invoiceType != domain.InvoiceTypeReceivable {
+				return nil, domain.ErrTypeMismatch
+			}
+		case domain.PaymentTypePayment:
+			if invoiceType != domain.InvoiceTypePayable {
+				return nil, domain.ErrTypeMismatch
+			}
+		default:
+			return nil, domain.ErrInvalidInput
+		}
+		if invoicePartnerID != partnerID {
+			return nil, domain.ErrPartnerMismatch
+		}
+		if invoiceCurrency != currency {
+			return nil, domain.ErrCurrencyMismatch
+		}
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT invoice_id::text, amount::text, base_amount::text
+		FROM erp.finance_payment_allocations
+		WHERE tenant_id = $1 AND payment_id = $2 AND invoice_id = ANY($3::uuid[])
+		FOR UPDATE`, tenantID, paymentID, invoiceUUIDs)
+	if err != nil {
+		return nil, fmt.Errorf("lock payment allocations for unallocation request: %w", err)
+	}
+	found := make(map[string]struct{}, len(invoiceIDs))
+	totalAmount := decimal.Zero
+	totalBase := decimal.Zero
+	for rows.Next() {
+		var invoiceID, amountRaw, baseRaw string
+		if scanErr := rows.Scan(&invoiceID, &amountRaw, &baseRaw); scanErr != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan payment allocation for unallocation request: %w", scanErr)
+		}
+		found[invoiceID] = struct{}{}
+		totalAmount = totalAmount.Add(decimal.RequireFromString(amountRaw))
+		totalBase = totalBase.Add(decimal.RequireFromString(baseRaw))
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate payment allocations for unallocation request: %w", err)
+	}
+	rows.Close()
+	for _, invoiceID := range invoiceIDs {
+		if _, ok := found[invoiceID]; !ok {
+			return nil, domain.ErrAllocationNotFound
+		}
+	}
+	if !totalAmount.Equal(amount) || !totalBase.Equal(base) {
+		return nil, domain.ErrConflict
+	}
+
+	request := &domain.PaymentUnallocationRequest{
+		ID:                  uuid.NewString(),
+		TenantID:            tenantID,
+		OrgID:               orgID,
+		PaymentID:           paymentID,
+		PaymentCode:         paymentCode,
+		Currency:            currency,
+		RequestedAmount:     totalAmount,
+		RequestedBaseAmount: totalBase,
+		ReversalDate:        reversalDate,
+		Reason:              reason,
+		InvoiceIDs:          invoiceIDs,
+		Status:              domain.PaymentUnallocationStatusPendingApproval,
+		CreatedBy:           userID,
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO erp.finance_payment_unallocation_requests (
+			id, tenant_id, org_id, payment_id, payment_code, currency,
+			requested_amount, requested_base_amount, reversal_date, reason,
+			invoice_ids, status, created_by
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13)
+		RETURNING created_at`,
+		request.ID, tenantID, orgID, paymentID, paymentCode, currency,
+		request.RequestedAmount.String(), request.RequestedBaseAmount.String(),
+		request.ReversalDate, request.Reason, invoiceUUIDs, request.Status, userID,
+	).Scan(&request.CreatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("insert payment unallocation request: %w", mapUnallocationPendingError(err))
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit payment unallocation request: %w", err)
+	}
+	return request, nil
+}
+
+func (r *PaymentRepository) GetUnallocationRequest(ctx context.Context, tenantID, id string) (*domain.PaymentUnallocationRequest, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return nil, domain.ErrInvalidInput
+	}
+	row := r.db.QueryRow(ctx, paymentUnallocationRequestSelectSQL+`
+		WHERE r.tenant_id = $1 AND r.id = $2`, tenantID, parsed.String())
+	return scanPaymentUnallocationRequest(row)
+}
+
+func (r *PaymentRepository) MarkUnallocationStatus(ctx context.Context, tenantID, id, status, userID string) error {
+	switch status {
+	case domain.PaymentUnallocationStatusExecuted,
+		domain.PaymentUnallocationStatusRejected,
+		domain.PaymentUnallocationStatusCancelled:
+	default:
+		return domain.ErrInvalidInput
+	}
+	parsed, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return domain.ErrInvalidInput
+	}
+	id = parsed.String()
+
+	var tag pgconn.CommandTag
+	if status == domain.PaymentUnallocationStatusExecuted {
+		var executedBy any
+		if strings.TrimSpace(userID) != "" {
+			executedBy = userID
+		}
+		tag, err = r.db.Exec(ctx, `
+			UPDATE erp.finance_payment_unallocation_requests
+			SET status = $3, executed_at = now(), executed_by = $4
+			WHERE tenant_id = $1 AND id = $2 AND status = 'pending_approval'`,
+			tenantID, id, status, executedBy)
+	} else {
+		tag, err = r.db.Exec(ctx, `
+			UPDATE erp.finance_payment_unallocation_requests
+			SET status = $3
+			WHERE tenant_id = $1 AND id = $2 AND status = 'pending_approval'`,
+			tenantID, id, status)
+	}
+	if err != nil {
+		return fmt.Errorf("mark payment unallocation status: %w", mapDBError(err))
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+
+	var current string
+	err = r.db.QueryRow(ctx, `
+		SELECT status FROM erp.finance_payment_unallocation_requests
+		WHERE tenant_id = $1 AND id = $2`, tenantID, id).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load payment unallocation request status: %w", err)
+	}
+	if current == status {
+		return nil
+	}
+	return domain.ErrUnallocateNotPending
+}
+
+const paymentUnallocationRequestSelectSQL = `
+	SELECT r.id::text, r.tenant_id::text, r.org_id::text, r.payment_id::text,
+	       r.payment_code, r.currency, r.requested_amount::text,
+	       r.requested_base_amount::text, r.reversal_date, r.reason,
+	       r.invoice_ids::text[], r.status, r.created_by::text, r.created_at,
+	       r.executed_at, COALESCE(r.executed_by::text, '')
+	FROM erp.finance_payment_unallocation_requests r`
+
+func scanPaymentUnallocationRequest(row rowScanner) (*domain.PaymentUnallocationRequest, error) {
+	item := &domain.PaymentUnallocationRequest{}
+	var amountRaw, baseAmountRaw string
+	var executedAt sql.NullTime
+	err := row.Scan(
+		&item.ID, &item.TenantID, &item.OrgID, &item.PaymentID,
+		&item.PaymentCode, &item.Currency, &amountRaw, &baseAmountRaw,
+		&item.ReversalDate, &item.Reason, &item.InvoiceIDs, &item.Status,
+		&item.CreatedBy, &item.CreatedAt, &executedAt, &item.ExecutedBy,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scan payment unallocation request: %w", err)
+	}
+	item.RequestedAmount = decimal.RequireFromString(amountRaw)
+	item.RequestedBaseAmount = decimal.RequireFromString(baseAmountRaw)
+	if executedAt.Valid {
+		value := executedAt.Time
+		item.ExecutedAt = &value
+	}
+	if item.InvoiceIDs == nil {
+		item.InvoiceIDs = []string{}
+	}
+	return item, nil
+}
+
+func mapUnallocationPendingError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		(pgErr.ConstraintName == "finance_payment_unallocation_requests_pending_idx" ||
+			strings.Contains(pgErr.Message, "finance_payment_unallocation_requests_pending_idx")) {
+		return domain.ErrUnallocateApprovalPending
+	}
+	return mapDBError(err)
 }
 
 const paymentAllocationReversalSelectSQL = `

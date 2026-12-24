@@ -38,6 +38,12 @@ type Handler struct {
 	// this process so concurrent no-flow refunds keep the legacy
 	// CREDIT_NOTE_CLOSED behavior instead of racing on the pending index.
 	refundLocks [64]sync.Mutex
+	// paymentLocks serializes payment allocation changes (allocate and
+	// unallocate) for the same payment within this process so concurrent
+	// no-flow reversals keep their legacy conflict codes and do not observe
+	// transient pending intents; cross-process races are guarded by row locks
+	// and the partial unique pending index.
+	paymentLocks [64]sync.Mutex
 }
 
 func Register(
@@ -227,6 +233,16 @@ type refundPendingResponse struct {
 	CreditNoteCode  string `json:"credit_note_code"`
 	RefundID        string `json:"refund_id"`
 	RefundCode      string `json:"refund_code"`
+	Amount          string `json:"amount"`
+	Currency        string `json:"currency"`
+	ApprovalPending bool   `json:"approval_pending"`
+}
+
+type unallocatePendingResponse struct {
+	Status          string `json:"status"`
+	PaymentID       string `json:"payment_id"`
+	PaymentCode     string `json:"payment_code"`
+	RequestID       string `json:"request_id"`
 	Amount          string `json:"amount"`
 	Currency        string `json:"currency"`
 	ApprovalPending bool   `json:"approval_pending"`
@@ -825,7 +841,18 @@ func (h *Handler) createPayment(c *gin.Context) {
 	httpx.Created(c, response)
 }
 
+func (h *Handler) lockPayment(id string) func() {
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(id))
+	mu := &h.paymentLocks[int(hasher.Sum32()%uint32(len(h.paymentLocks)))]
+	mu.Lock()
+	return mu.Unlock
+}
+
 func (h *Handler) allocatePayment(c *gin.Context) {
+	unlock := h.lockPayment(c.Param("id"))
+	defer unlock()
+
 	var request allocatePaymentRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid allocation payload")
@@ -884,7 +911,11 @@ func (h *Handler) unallocatePayment(c *gin.Context) {
 		return
 	}
 
-	detail, err := h.payments.Unallocate(c.Request.Context(), c.Param("id"), domain.UnallocateInput{
+	unlock := h.lockPayment(c.Param("id"))
+	defer unlock()
+
+	ctx := c.Request.Context()
+	intent, payment, err := h.payments.PrepareUnallocate(ctx, c.Param("id"), domain.UnallocateInput{
 		InvoiceIDs:   invoiceIDs,
 		ReversalDate: reversalDate,
 		Reason:       reason,
@@ -893,9 +924,52 @@ func (h *Handler) unallocatePayment(c *gin.Context) {
 		h.handleError(c, err)
 		return
 	}
-	response := toPaymentDetailResponse(detail)
-	h.recordAudit(c, "finance.payment.unallocate", "finance_payment", detail.Payment.ID, response)
-	httpx.OK(c, response)
+
+	actor, _ := auth.ActorFrom(ctx)
+	started, err := h.approvals.Start(ctx, approvaldomain.StartInput{
+		TenantID:     actor.TenantID,
+		OrgID:        intent.OrgID,
+		DocumentType: approvaldomain.DocumentPaymentUnallocate,
+		DocumentID:   intent.ID,
+		DocumentCode: payment.Code,
+		RequestedBy:  actor.UserID,
+		Amount:       intent.RequestedAmount,
+		BaseAmount:   intent.RequestedBaseAmount,
+		Currency:     intent.Currency,
+	})
+	if err != nil {
+		_ = h.payments.CancelUnallocateRequest(ctx, intent.ID)
+		h.handleError(c, err)
+		return
+	}
+	if !started {
+		if err := h.payments.ExecuteUnallocateRequest(ctx, intent.ID); err != nil {
+			_ = h.payments.CancelUnallocateRequest(ctx, intent.ID)
+			h.handleError(c, err)
+			return
+		}
+		detail, err := h.payments.GetDetail(ctx, payment.ID)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		response := toPaymentDetailResponse(detail)
+		h.recordAudit(c, "finance.payment.unallocate", "finance_payment", detail.Payment.ID, response)
+		httpx.OK(c, response)
+		return
+	}
+
+	response := unallocatePendingResponse{
+		Status:          domain.PaymentUnallocationStatusPendingApproval,
+		PaymentID:       payment.ID,
+		PaymentCode:     payment.Code,
+		RequestID:       intent.ID,
+		Amount:          intent.RequestedAmount.StringFixed(4),
+		Currency:        intent.Currency,
+		ApprovalPending: true,
+	}
+	h.recordAudit(c, "finance.payment.unallocate_request", "finance_payment", payment.ID, response)
+	httpx.Accepted(c, response)
 }
 
 func parseDate(value string) (time.Time, error) {
@@ -957,6 +1031,10 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "REFUND_APPROVAL_PENDING", "credit note already has a pending refund approval")
 	case errors.Is(err, domain.ErrRefundNotPending):
 		httpx.Error(c, http.StatusConflict, "REFUND_NOT_PENDING", "credit note refund is not pending approval")
+	case errors.Is(err, domain.ErrUnallocateApprovalPending):
+		httpx.Error(c, http.StatusConflict, "UNALLOCATE_APPROVAL_PENDING", "payment already has a pending unallocation approval")
+	case errors.Is(err, domain.ErrUnallocateNotPending):
+		httpx.Error(c, http.StatusConflict, "UNALLOCATE_NOT_PENDING", "payment unallocation request is not pending approval")
 	case errors.Is(err, approvaldomain.ErrPendingExists):
 		httpx.Error(c, http.StatusConflict, "PENDING_APPROVAL_EXISTS", "pending approval already exists")
 	case errors.Is(err, approvaldomain.ErrNoPending):

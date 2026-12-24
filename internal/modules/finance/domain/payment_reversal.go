@@ -47,10 +47,39 @@ type PaymentAllocationReversal struct {
 	CreatedAt              time.Time
 }
 
+const (
+	PaymentUnallocationStatusPendingApproval = "pending_approval"
+	PaymentUnallocationStatusExecuted        = "executed"
+	PaymentUnallocationStatusRejected        = "rejected"
+	PaymentUnallocationStatusCancelled       = "cancelled"
+)
+
 type UnallocateInput struct {
 	InvoiceIDs   []string
 	ReversalDate time.Time
 	Reason       string
+}
+
+// PaymentUnallocationRequest is a pending or completed unallocation approval
+// intent. It captures the selected whole-allocation invoice lines and the
+// amount that will be reversed once the approval is executed.
+type PaymentUnallocationRequest struct {
+	ID                  string
+	TenantID            string
+	OrgID               string
+	PaymentID           string
+	PaymentCode         string
+	Currency            string
+	RequestedAmount     decimal.Decimal
+	RequestedBaseAmount decimal.Decimal
+	ReversalDate        time.Time
+	Reason              string
+	InvoiceIDs          []string
+	Status              string
+	CreatedBy           string
+	CreatedAt           time.Time
+	ExecutedAt          *time.Time
+	ExecutedBy          string
 }
 
 // PaymentStatusAfterReversal derives the payment status from the remaining

@@ -223,6 +223,7 @@ func main() {
 	paymentService := financeapp.NewPaymentService(paymentRepository, codeRuleService, partnerRepository, exchangeRateRepository)
 	exchangeRateService := financeapp.NewExchangeRateService(exchangeRateRepository)
 	approvalExecutors.Register(approvaldomain.DocumentCreditNoteRefund, refundApprovalExecutor{service: creditNoteService})
+	approvalExecutors.Register(approvaldomain.DocumentPaymentUnallocate, unallocateApprovalExecutor{service: paymentService})
 	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, approvalExecutors, auditService, log)
 	financehttp.Register(protected, invoiceService, creditNoteService, approvalRequestService, paymentService, exchangeRateService, auditService, log)
 
@@ -280,4 +281,16 @@ func (e refundApprovalExecutor) ExecuteApproved(ctx context.Context, documentID,
 
 func (e refundApprovalExecutor) ExecuteRejected(ctx context.Context, documentID, requestID string) error {
 	return e.service.RejectRefundForApproval(ctx, documentID)
+}
+
+type unallocateApprovalExecutor struct {
+	service *financeapp.PaymentService
+}
+
+func (e unallocateApprovalExecutor) ExecuteApproved(ctx context.Context, documentID, requestID string) error {
+	return e.service.ExecuteUnallocateForApproval(ctx, documentID)
+}
+
+func (e unallocateApprovalExecutor) ExecuteRejected(ctx context.Context, documentID, requestID string) error {
+	return e.service.RejectUnallocateForApproval(ctx, documentID)
 }

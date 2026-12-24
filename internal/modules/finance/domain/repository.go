@@ -40,6 +40,10 @@ type PaymentRepository interface {
 	Unallocate(ctx context.Context, filter scope.Filter, tenantID, paymentID, userID string, input UnallocateInput) (*Payment, error)
 	ListAllocations(ctx context.Context, filter scope.Filter, tenantID, paymentID string) ([]*PaymentAllocation, error)
 	ListReversals(ctx context.Context, filter scope.Filter, tenantID, paymentID string) ([]*PaymentAllocationReversal, error)
+	CreateUnallocationRequest(ctx context.Context, filter scope.Filter, tenantID, paymentID, userID string,
+		input UnallocateInput, amount, base decimal.Decimal) (*PaymentUnallocationRequest, error)
+	GetUnallocationRequest(ctx context.Context, tenantID, id string) (*PaymentUnallocationRequest, error)
+	MarkUnallocationStatus(ctx context.Context, tenantID, id, status, userID string) error
 }
 
 type ExchangeRateRepository interface {

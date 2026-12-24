@@ -31,4 +31,7 @@ var (
 	ErrCrossRateAllocation     = errors.New("cross-rate credit note allocation is not supported")
 	ErrRefundApprovalPending   = errors.New("credit note already has a pending refund approval")
 	ErrRefundNotPending        = errors.New("credit note refund is not pending approval")
+
+	ErrUnallocateApprovalPending = errors.New("payment already has a pending unallocation approval")
+	ErrUnallocateNotPending      = errors.New("payment unallocation request is not pending approval")
 )
