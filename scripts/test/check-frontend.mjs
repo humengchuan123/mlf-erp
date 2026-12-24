@@ -162,7 +162,14 @@ assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
   "execution_status === 'failed'",
   'canRetryExecution',
   'ElMessage.warning',
-  '重试执行'
+  '重试执行',
+  'canCancel',
+  'approvalApi.cancelRequest',
+  'openCancel',
+  'submitCancel',
+  '放弃执行',
+  '撤回申请',
+  '取消后申请终止，不执行任何业务或财务处理'
 ])
 
 assertFile('apps/web/src/views/finance/ExchangeRateListView.vue', [

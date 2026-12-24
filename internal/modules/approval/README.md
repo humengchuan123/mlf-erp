@@ -78,6 +78,11 @@ type Executor interface {
     ExecuteApproved(ctx context.Context, documentID, requestID string) error
     ExecuteRejected(ctx context.Context, documentID, requestID string) error
 }
+
+// 可选：未实现时取消动作回退调用 ExecuteRejected。
+type CancelExecutor interface {
+    ExecuteCancelled(ctx context.Context, documentID, requestID string) error
+}
 ```
 
 只有已注册执行器的单据类型可以使用通用端点；订单类型不注册执行器，继续使用专用订单端点。
@@ -87,21 +92,24 @@ type Executor interface {
 | POST | `/api/v1/approvals/requests/:id/approve` | `system.approval.act` | body `{comment?}`；审批当前步骤，最终通过执行 `ExecuteApproved` |
 | POST | `/api/v1/approvals/requests/:id/reject` | `system.approval.act` | body `{comment}` 必填；拒绝并执行 `ExecuteRejected` |
 | POST | `/api/v1/approvals/requests/:id/execute` | `system.approval.act` | 对已通过未执行/失败的请求重试 `ExecuteApproved` |
+| POST | `/api/v1/approvals/requests/:id/cancel` | `system.approval.act` | body `{comment}` 必填；取消 `pending` 或 `approved + execution_status=failed` 的请求，执行 `ExecuteCancelled`（或回退 `ExecuteRejected`） |
 
 规则：
 
 - 未注册执行器的类型（订单）调用任一通用端点返回 400 `APPROVAL_EXECUTOR_NOT_FOUND`，不写入动作或修改请求/订单。
 - 非最后一步通过返回 200 `status:"pending"`、`execution_status:"none"`，不调用执行器。
-- 最终通过：执行器成功则请求 `approved` + `execution_status:"executed"`，记录 `executed_at/executed_by`；失败则请求仍为 `approved` + `execution_status:"failed"`，记录 `execution_error`，不写 `executed_at/executed_by`，响应仍为 200（不返回 5xx），可调用 `/execute` 重试。
+- 最终通过：执行器成功则请求 `approved` + `execution_status:"executed"`，记录 `executed_at/executed_by`；失败则请求仍为 `approved` + `execution_status:"failed"`，记录 `execution_error`，不写 `executed_at/executed_by`，响应仍为 200（不返回 5xx），可调用 `/execute` 重试或 `/cancel` 取消。
 - 拒绝：请求 `rejected`；执行器成功记录 `execution_status:"executed"`，失败记录 `failed`；拒绝原因空白返回 400 `REASON_REQUIRED`。
+- 取消：仅允许 `pending` 的请求或 `approved` 且 `execution_status=failed` 的请求；请求置 `cancelled` 并记录 `cancel` 动作，`completed_at` 写入；随后执行 `ExecuteCancelled`（未实现则回退 `ExecuteRejected`），成功记录 `execution_status:"executed"`、`executed_at/executed_by` 并清空 `execution_error`；失败记录 `execution_status:"failed"`，响应仍为 200。其他状态（含 `approved/executed`、`rejected`、`cancelled`）返回 409 `INVALID_STATUS`；取消意见空白返回 400 `REASON_REQUIRED`。该路径用于放弃待审批申请或审批已通过但执行失败、无法再拒绝的请求，取消不产生业务/财务副作用（由执行器保证）。
 - `/execute` 仅允许 `status=approved` 且未 `executed`；已 `executed` 的请求重复调用直接返回当前请求（幂等，不重复执行/审计）。
-- 执行器失败只影响 `execution_status/execution_error`，审批状态不回滚；业务副作用由执行器自行事务回滚。
+- 执行器失败只影响 `execution_status/execution_error`，审批状态不回滚；业务副作用由执行器自行事务回滚。审计动作 `approval.request.approve/reject/execute/cancel`。
 
 ### 贷项退款审批（credit_note_refund）
 
 - 审批流 `document_type=credit_note_refund`，匹配后由 finance 模块创建 `pending_approval` 退款行并调用 `RequestService.Start`；申请单号/ID 为退款行 ID/编码。
 - 最终通过执行 finance 执行器：将退款行置 `posted`、重算并更新贷项余额、写入凭证号并生成 `credit_note_refund` 凭证；失败（如期间关闭）保持退款 `pending_approval` 且余额/凭证不变，可重试。
 - 拒绝执行 finance 执行器：退款行置 `rejected`，贷项余额与 GL 不变。
+- 取消执行 finance 执行器：`pending_approval` 退款行置 `cancelled`（贷项详情 `refunds` 不返回已取消行），贷项余额与 GL 不变；只要审批请求处于 `pending` 或 `approved + execution_status=failed` 均可通过 `/cancel` 放弃，取消后可重新申请退款。申请 `pending` 请求时请求转 `cancelled` 且无退款副作用。
 - 退款接口本身仍由 `finance.credit_note.refund` 权限保护并支持 `Idempotency-Key`；通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
 
 ### 收付款反核销审批（payment_unallocate）
@@ -110,13 +118,14 @@ type Executor interface {
 - 最终通过执行 finance 执行器：以审批授权范围执行现有反核销事务（删除选中发票核销行、恢复收付款与发票余额/状态、按需生成 `fx_settlement_reversal` 凭证），成功后意图标记 `executed` 并记录 `executed_at/by`；同一意图重复执行幂等。
 - 执行失败（如 GL 期间关闭）整体回滚，意图保持 `pending_approval` 且继续阻塞，审批请求为 `approved` + `execution_status=failed`、记录 `execution_error` 且不写 `executed_at/by`，响应仍为 200，可调用 `/execute` 重试。
 - 拒绝执行 finance 执行器：意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或核销。
+- 取消执行 finance 执行器：意图标记 `cancelled`，不修改核销、发票或 GL；`pending` 请求或审批已通过但执行失败（`approved + execution_status=failed`）的请求均可通过 `POST /approvals/requests/:id/cancel`（body `{comment}` 必填）取消，请求转 `cancelled` 并记录 `cancel` 动作，解除收付款阻塞且无财务副作用，取消后可重新申请或核销。
 - 待审批期间对同一收付款重复反核销或新增核销返回 409 `UNALLOCATE_APPROVAL_PENDING`；申请接口仍由 `finance.payment.reverse` 保护，通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
 
 ## 错误码
 
 - 400 `INVALID_APPROVAL_FLOW`
 - 400 `APPROVAL_EXECUTOR_NOT_FOUND`（未注册执行器的单据类型调用通用端点）
-- 400 `REASON_REQUIRED`（拒绝原因为空）
+- 400 `REASON_REQUIRED`（拒绝/取消原因为空）
 - 403 `FORBIDDEN`（缺少权限）/ `NOT_APPROVER` / `SELF_APPROVAL`
 - 404 `NOT_FOUND`
 - 409 `FLOW_IN_USE`（含历史请求的流程编辑/删除）/ `PENDING_APPROVAL_EXISTS`（已有 pending，提交保持 submitted）/ `NO_PENDING_APPROVAL` / `ALREADY_ACTED` / `APPROVAL_NO_APPROVER` / `INVALID_STATUS`
@@ -126,8 +135,8 @@ type Executor interface {
 
 - Stage 4B-2A/4B-2B 已接入 `credit_note_refund` 与 `payment_unallocate` 通用审批与执行器；销售发货、采购收货、销售/采购退货、期间重开审批留到 4B-2C。
 - 跨模块状态转换/审批动作不是单事务；通用审批动作与执行器也是两个事务（审批先提交，执行状态单独记录），极端情况需人工核对。
-- 不支持并行/会签/委托/升级/通知/复杂条件、申请人撤回（阶段内仅审批人拒绝）。
+- 不支持并行/会签/委托/升级/通知/复杂条件；无申请人自行撤回（需审批权限用户通过通用 `/cancel` 取消 `pending` 或 `approved + failed` 请求）。
 - 流程无版本历史；有请求时不能编辑/删除，只能停用后新建。
 - 角色步骤可能无人可批，需要管理员调整角色或流程。
 - 超级管理员可越过步骤审批人限制（角色或指定用户，不能自批）。
-- 执行器失败不自动重试；依赖调用方/审批人调用 `/execute`。
+- 执行器失败不自动重试；依赖调用方/审批人调用 `/execute` 重试，或通过 `/cancel` 取消释放阻塞。

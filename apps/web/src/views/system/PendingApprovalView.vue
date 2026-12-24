@@ -118,6 +118,15 @@
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
         <el-button
+          v-if="detail && canCancel(detail)"
+          type="danger"
+          plain
+          :loading="saving"
+          @click="openCancel(detail)"
+        >
+          {{ detail.status === 'approved' ? '放弃执行' : '撤回申请' }}
+        </el-button>
+        <el-button
           v-if="detail && canRetryExecution(detail)"
           type="warning"
           :loading="executing"
@@ -129,6 +138,29 @@
           <el-button v-if="canApprove(detail)" type="danger" plain @click="openReject(detail)">拒绝</el-button>
           <el-button v-if="canApprove(detail)" type="success" @click="openApprove(detail)">批准</el-button>
         </template>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="cancelVisible" title="取消审批申请" width="560px">
+      <template v-if="actionTarget">
+        <p class="dialog-hint">
+          {{ documentTypeLabel(actionTarget.document_type) }} {{ actionTarget.document_code }} ·
+          {{ actionTarget.amount }} {{ actionTarget.currency }}。取消后申请终止，不执行任何业务或财务处理。
+        </p>
+        <el-form label-width="90px">
+          <el-form-item label="取消原因" required>
+            <el-input
+              v-model="comment"
+              type="textarea"
+              :rows="4"
+              placeholder="请填写取消原因（必填）"
+            />
+          </el-form-item>
+        </el-form>
+      </template>
+      <template #footer>
+        <el-button @click="cancelVisible = false">返回</el-button>
+        <el-button type="danger" :loading="saving" @click="submitCancel">确认取消</el-button>
       </template>
     </el-dialog>
 
@@ -225,6 +257,11 @@ function canRetryExecution(row: ApprovalRequest) {
   )
 }
 
+function canCancel(row: ApprovalRequest | null) {
+  if (!row || !usesGenericApproval(row.document_type) || !canApprove(row)) return false
+  return row.status === 'pending' || (row.status === 'approved' && row.execution_status === 'failed')
+}
+
 const requests = ref<ApprovalRequest[]>([])
 const loading = ref(false)
 const saving = ref(false)
@@ -236,6 +273,7 @@ const detail = ref<ApprovalRequest | null>(null)
 
 const approveVisible = ref(false)
 const rejectVisible = ref(false)
+const cancelVisible = ref(false)
 const actionTarget = ref<ApprovalRequest | null>(null)
 const comment = ref('')
 
@@ -345,7 +383,7 @@ function approvalErrorMessage(error: unknown, fallback: string) {
       case 'APPROVAL_EXECUTOR_NOT_FOUND':
         return '该单据类型不支持通用审批操作'
       case 'REASON_REQUIRED':
-        return '请填写拒绝原因'
+        return '请填写原因'
     }
   }
   return error instanceof Error ? error.message : fallback
@@ -401,6 +439,39 @@ function openReject(row: ApprovalRequest) {
   actionTarget.value = row
   comment.value = ''
   rejectVisible.value = true
+}
+
+function openCancel(row: ApprovalRequest) {
+  actionTarget.value = row
+  comment.value = ''
+  cancelVisible.value = true
+}
+
+async function submitCancel() {
+  const target = actionTarget.value
+  if (!target) return
+  const reason = comment.value.trim()
+  if (!reason) {
+    ElMessage.warning('请填写取消原因')
+    return
+  }
+  saving.value = true
+  try {
+    const result = await approvalApi.cancelRequest(target.id, reason)
+    cancelVisible.value = false
+    if (result.execution_status === 'failed') {
+      ElMessage.warning(
+        `申请已取消，但执行失败：${result.execution_error || '请稍后重试'}`
+      )
+    } else {
+      ElMessage.success('申请已取消')
+    }
+    await refreshAfterAction(target.id)
+  } catch (error) {
+    ElMessage.error(approvalErrorMessage(error, '取消申请失败'))
+  } finally {
+    saving.value = false
+  }
 }
 
 async function submitApprove() {

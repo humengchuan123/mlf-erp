@@ -122,6 +122,11 @@ func TestStage4B2B(t *testing.T) {
 		retryApprovalRequestID string
 
 		concurrentApprovalRequestID string
+
+		cancelledPendingRequestID string
+		cancelledFailedRequestID  string
+		cancelledRefundRequestID  string
+		orderApprovalRequestID    string
 	)
 
 	// 1. No matching flow: unallocation remains an immediate 200 payment
@@ -1392,14 +1397,610 @@ func TestStage4B2B(t *testing.T) {
 		if got := len(stage3KSourceVouchers(stage3KFindVouchers(admin, "fx_settlement_reversal", paymentCode, today, today), paymentCode)); got != 1 {
 			t.Fatalf("FX reversal vouchers after second execute = %d, want 1", got)
 		}
+		// Re-allocate the reversed payment so the invoice is settled again;
+		// later period closes in this test then have no open USD invoice to
+		// revalue (the dedicated database has no USD closing rate).
+		stage3KAllocate(t, admin, paymentID, stage3JAllocation{invoiceID: invoiceID, amount: "100.00"})
 		deactivateFlow(t, flowID)
 	})
 
-	// 9. Permissions, request detail/list contract, and audit logs.
+	// 9. Cancelling a pending request marks it cancelled, releases the payment
+	// block without financial side effects, and allows a fresh request; a
+	// cancelled request cannot be cancelled/approved/executed again.
+	t.Run("cancel pending request releases block", func(t *testing.T) {
+		if baseFlowID == "" {
+			t.Fatal("base payment_unallocate flow missing")
+		}
+		allocated := createAllocated(t, "stage4b2b-cancel-pending", "100.00")
+		beforeVouchers := stage4B2BVoucherTotal(t, admin)
+
+		pending := stage4B2BPendingUnallocate(
+			t, demoAdmin, allocated.PaymentID, today, "stage4b2b-cancel-pending-reason", allocated.InvoiceID,
+		)
+		intentID := stage4B2BExpectPendingUnallocate(t, pending, allocated.PaymentID, allocated.PaymentCode, "100.0000", "CNY")
+		request := stage4B2BApprovalRequestForIntent(t, admin, intentID)
+		requestID := text(request, "id")
+		cancelledPendingRequestID = requestID
+		cancelPath := "/approvals/requests/" + requestID + "/cancel"
+
+		admin.expectError(
+			http.MethodPost, cancelPath, map[string]any{"comment": "   "},
+			http.StatusBadRequest, "REASON_REQUIRED",
+		)
+		still := admin.mustGet("/approvals/requests/"+requestID, http.StatusOK)
+		if got := text(still, "status"); got != "pending" {
+			t.Fatalf("request status after empty cancel comment = %q, want pending", got)
+		}
+		if got := len(stage4BArray(t, still, "actions")); got != 0 {
+			t.Fatalf("request actions after empty cancel comment = %d, want 0", got)
+		}
+
+		cancelled := admin.mustPost(cancelPath, map[string]any{"comment": "abandon pending unallocate"}, http.StatusOK)
+		if got := text(cancelled, "status"); got != "cancelled" {
+			t.Fatalf("cancelled request status = %q, want cancelled", got)
+		}
+		if got := text(cancelled, "execution_status"); got != "executed" {
+			t.Fatalf("cancelled request execution_status = %q, want executed", got)
+		}
+		if got := text(cancelled, "execution_error"); got != "" {
+			t.Fatalf("cancelled request execution_error = %q, want empty", got)
+		}
+		if got := text(cancelled, "executed_by"); got != adminID {
+			t.Fatalf("cancelled request executed_by = %q, want %q", got, adminID)
+		}
+		if text(cancelled, "executed_at") == "" {
+			t.Fatal("cancelled request executed_at is empty")
+		}
+		actions := stage4BArray(t, cancelled, "actions")
+		if len(actions) != 1 {
+			t.Fatalf("cancelled request actions = %d, want 1", len(actions))
+		}
+		action, _ := actions[0].(map[string]any)
+		if got := text(action, "action"); got != "cancel" {
+			t.Fatalf("cancelled request action = %q, want cancel", got)
+		}
+		if got := text(action, "actor_id"); got != adminID {
+			t.Fatalf("cancelled request action actor_id = %q, want %q", got, adminID)
+		}
+		if got := text(action, "comment"); got != "abandon pending unallocate" {
+			t.Fatalf("cancelled request action comment = %q, want abandon pending unallocate", got)
+		}
+
+		payment := admin.mustGet("/finance/payments/"+allocated.PaymentID, http.StatusOK)
+		if got := text(payment, "allocated_amount"); got != "100.0000" {
+			t.Fatalf("allocated_amount after cancel = %q, want 100.0000", got)
+		}
+		if got := text(payment, "unallocated_amount"); got != "0.0000" {
+			t.Fatalf("unallocated_amount after cancel = %q, want 0.0000", got)
+		}
+		if got := text(payment, "status"); got != "allocated" {
+			t.Fatalf("payment status after cancel = %q, want allocated", got)
+		}
+		if got := len(stage3KObjects(t, payment, "allocations")); got != 1 {
+			t.Fatalf("payment allocations after cancel = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, payment, "reversals")); got != 0 {
+			t.Fatalf("payment reversals after cancel = %d, want 0", got)
+		}
+		invoice := admin.mustGet("/finance/invoices/"+allocated.InvoiceID, http.StatusOK)
+		if got := text(invoice, "paid_amount"); got != "100.0000" {
+			t.Fatalf("invoice paid_amount after cancel = %q, want 100.0000", got)
+		}
+		if got := text(invoice, "status"); got != "paid" {
+			t.Fatalf("invoice status after cancel = %q, want paid", got)
+		}
+		if got := len(stage3KObjects(t, invoice, "allocations")); got != 1 {
+			t.Fatalf("invoice allocations after cancel = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, invoice, "payment_allocation_reversals")); got != 0 {
+			t.Fatalf("invoice reversals after cancel = %d, want 0", got)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers {
+			t.Fatalf("cancelled unallocate voucher total = %d, before = %d, want unchanged", got, beforeVouchers)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", intentID) != nil {
+			t.Fatalf("cancelled unallocation %s still appears in pending list", intentID)
+		}
+
+		admin.expectError(http.MethodPost, cancelPath, map[string]any{"comment": "again"}, http.StatusConflict, "INVALID_STATUS")
+		admin.expectError(
+			http.MethodPost, "/approvals/requests/"+requestID+"/approve",
+			map[string]any{"comment": "late approve"}, http.StatusConflict, "INVALID_STATUS",
+		)
+		admin.expectError(http.MethodPost, "/approvals/requests/"+requestID+"/execute", nil, http.StatusConflict, "INVALID_STATUS")
+
+		// The cancelled intent no longer blocks the payment: a fresh request can
+		// be created and approved.
+		second := stage4B2BPendingUnallocate(
+			t, demoAdmin, allocated.PaymentID, today, "stage4b2b-cancel-pending-2", allocated.InvoiceID,
+		)
+		secondIntentID := stage4B2BExpectPendingUnallocate(t, second, allocated.PaymentID, allocated.PaymentCode, "100.0000", "CNY")
+		if secondIntentID == intentID {
+			t.Fatalf("re-request after cancel intent id = %q, want new distinct intent", secondIntentID)
+		}
+		secondRequest := stage4B2BApprovalRequestForIntent(t, admin, secondIntentID)
+		secondRequestID := text(secondRequest, "id")
+		approved := stage4B2AApprove(t, admin, secondRequestID, "approve after cancel")
+		if got := text(approved, "status"); got != "approved" {
+			t.Fatalf("post-cancel approve status = %q, want approved", got)
+		}
+		if got := text(approved, "execution_status"); got != "executed" {
+			t.Fatalf("post-cancel approve execution_status = %q, want executed", got)
+		}
+		admin.expectError(
+			http.MethodPost, "/approvals/requests/"+secondRequestID+"/cancel",
+			map[string]any{"comment": "too late"}, http.StatusConflict, "INVALID_STATUS",
+		)
+		payment = admin.mustGet("/finance/payments/"+allocated.PaymentID, http.StatusOK)
+		if got := text(payment, "allocated_amount"); got != "0.0000" {
+			t.Fatalf("allocated_amount after post-cancel approve = %q, want 0.0000", got)
+		}
+		if got := len(stage3KObjects(t, payment, "reversals")); got != 1 {
+			t.Fatalf("payment reversals after post-cancel approve = %d, want 1", got)
+		}
+	})
+
+	// 10. Idempotency-Key on the 202 pending path replays the same 202 without
+	// creating a second intent/approval request; a different payload with the
+	// same key returns IDEMPOTENCY_CONFLICT.
+	t.Run("idempotency on pending unallocate", func(t *testing.T) {
+		if baseFlowID == "" {
+			t.Fatal("base payment_unallocate flow missing")
+		}
+		allocated := createAllocated(t, "stage4b2b-idem", "100.00")
+		beforeVouchers := stage4B2BVoucherTotal(t, admin)
+		path := "/finance/payments/" + allocated.PaymentID + "/unallocate"
+		body := stage3KUnallocateBody([]string{allocated.InvoiceID}, today, "stage4b2b-idem-reason")
+		headers := stage4AHeaders(stage4AUnique("stage4b2b-idem-key"))
+
+		status, first := demoAdmin.postWithHeaders(path, body, headers)
+		if status != http.StatusAccepted || first.Code != "OK" {
+			t.Fatalf("first idempotent unallocate status/code = %d/%q, want 202/OK, payload = %v", status, first.Code, first)
+		}
+		intentID := stage4B2BExpectPendingUnallocate(t, first.Data, allocated.PaymentID, allocated.PaymentCode, "100.0000", "CNY")
+
+		status, replay := demoAdmin.postWithHeaders(path, body, headers)
+		if status != http.StatusAccepted || replay.Code != "OK" {
+			t.Fatalf("replayed unallocate status/code = %d/%q, want 202/OK, payload = %v", status, replay.Code, replay)
+		}
+		if got := text(replay.Data, "request_id"); got != intentID {
+			t.Fatalf("replayed request_id = %q, want %q", got, intentID)
+		}
+		if got := text(replay.Data, "payment_id"); got != allocated.PaymentID {
+			t.Fatalf("replayed payment_id = %q, want %q", got, allocated.PaymentID)
+		}
+		if got := text(replay.Data, "payment_code"); got != allocated.PaymentCode {
+			t.Fatalf("replayed payment_code = %q, want %q", got, allocated.PaymentCode)
+		}
+		if got := text(replay.Data, "status"); got != "pending_approval" {
+			t.Fatalf("replayed status = %q, want pending_approval", got)
+		}
+		if got := text(replay.Data, "amount"); got != "100.0000" {
+			t.Fatalf("replayed amount = %q, want 100.0000", got)
+		}
+		if !stage4BBool(t, replay.Data, "approval_pending") {
+			t.Fatal("replayed approval_pending = false, want true")
+		}
+
+		requests := stage4BRequests(t, admin, "payment_unallocate", intentID)
+		if len(requests) != 1 {
+			t.Fatalf("approval requests after idempotent replay = %d, want 1", len(requests))
+		}
+		if got := text(requests[0], "status"); got != "pending" {
+			t.Fatalf("idempotent approval request status = %q, want pending", got)
+		}
+		pendingForPayment := 0
+		for _, item := range stage4BPending(t, admin) {
+			if text(item, "document_type") == "payment_unallocate" && text(item, "document_code") == allocated.PaymentCode {
+				pendingForPayment++
+			}
+		}
+		if pendingForPayment != 1 {
+			t.Fatalf("pending unallocation items after replay = %d, want 1", pendingForPayment)
+		}
+
+		conflictBody := stage3KUnallocateBody([]string{allocated.InvoiceID}, today, "stage4b2b-idem-reason-different")
+		status, conflict := demoAdmin.postWithHeaders(path, conflictBody, headers)
+		if status != http.StatusConflict || conflict.Code != "IDEMPOTENCY_CONFLICT" {
+			t.Fatalf("same-key different payload status/code = %d/%q, want 409/IDEMPOTENCY_CONFLICT, payload = %v", status, conflict.Code, conflict)
+		}
+		requestsAfterConflict := stage4BRequests(t, admin, "payment_unallocate", intentID)
+		if len(requestsAfterConflict) != 1 {
+			t.Fatalf("approval requests after idempotency conflict = %d, want 1", len(requestsAfterConflict))
+		}
+		pendingAfterConflict := 0
+		for _, item := range stage4BPending(t, admin) {
+			if text(item, "document_type") == "payment_unallocate" && text(item, "document_code") == allocated.PaymentCode {
+				pendingAfterConflict++
+			}
+		}
+		if pendingAfterConflict != 1 {
+			t.Fatalf("pending unallocation items after conflict = %d, want 1", pendingAfterConflict)
+		}
+
+		payment := admin.mustGet("/finance/payments/"+allocated.PaymentID, http.StatusOK)
+		if got := text(payment, "allocated_amount"); got != "100.0000" {
+			t.Fatalf("allocated_amount after idempotent requests = %q, want 100.0000", got)
+		}
+		if got := len(stage3KObjects(t, payment, "allocations")); got != 1 {
+			t.Fatalf("payment allocations after idempotent requests = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, payment, "reversals")); got != 0 {
+			t.Fatalf("payment reversals after idempotent requests = %d, want 0", got)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers {
+			t.Fatalf("idempotent pending unallocate voucher total = %d, before = %d, want unchanged", got, beforeVouchers)
+		}
+
+		rejected := stage4B2AReject(t, admin, text(requests[0], "id"), "idempotency cleanup")
+		if got := text(rejected, "status"); got != "rejected" {
+			t.Fatalf("idempotency cleanup request status = %q, want rejected", got)
+		}
+		if got := text(rejected, "execution_status"); got != "executed" {
+			t.Fatalf("idempotency cleanup execution_status = %q, want executed", got)
+		}
+	})
+
+	// 11. An approved request whose execution failed can be cancelled: the
+	// request becomes cancelled/executed, the intent is cancelled with no
+	// reversal/GL side effects, the payment block is released, and a new
+	// request can be created after the period reopens.
+	t.Run("cancel approved failed execution releases block", func(t *testing.T) {
+		if baseFlowID == "" {
+			t.Fatal("base payment_unallocate flow missing")
+		}
+		ensureStage3HStock(t, admin, supplierID, warehouseID, materialID, today)
+		_, _, _, invoiceID := stage3JCreateShippedInvoice(
+			t, admin, customerID, warehouseID, materialID, vat0ID,
+			"1", "100.00", "USD", "7.2", today, "stage4b2b-cancel-fail",
+		)
+		if invoiceID == "" {
+			t.Fatal("FX cancel-fail invoice id is empty")
+		}
+		payment := stage3KCreatePayment(t, admin, "receipt", customerID, "USD", "7.3", "100.00", today, "stage4b2b-cancel-fail-payment")
+		paymentID := text(payment, "id")
+		paymentCode := text(payment, "code")
+		if paymentID == "" || paymentCode == "" {
+			t.Fatalf("FX cancel-fail payment id/code missing: %v", payment)
+		}
+		stage3KAllocate(t, admin, paymentID, stage3JAllocation{invoiceID: invoiceID, amount: "100.00"})
+
+		originalVouchers := stage3KSourceVouchers(stage3KFindVouchers(admin, "fx_settlement", paymentCode, today, today), paymentCode)
+		if len(originalVouchers) != 1 {
+			t.Fatalf("cancel-fail original FX settlement vouchers = %d, want 1", len(originalVouchers))
+		}
+
+		pending := stage4B2BPendingUnallocate(
+			t, demoAdmin, paymentID, today, "stage4b2b-cancel-fail-reason", invoiceID,
+		)
+		intentID := stage4B2BExpectPendingUnallocate(t, pending, paymentID, paymentCode, "100.0000", "USD")
+		request := stage4B2BApprovalRequestForIntent(t, admin, intentID)
+		requestID := text(request, "id")
+		cancelPath := "/approvals/requests/" + requestID + "/cancel"
+
+		period := stage4B2APeriod(t, admin, year, month)
+		if period == nil {
+			t.Fatalf("current period %04d-%02d not found", year, month)
+		}
+		periodID := text(period, "id")
+		if text(period, "status") == "closed" {
+			admin.mustPost("/finance/periods/"+periodID+"/reopen", nil, http.StatusOK)
+		}
+		admin.mustPost("/finance/periods/"+periodID+"/close", nil, http.StatusOK)
+		reopened := false
+		defer func() {
+			if !reopened {
+				_, _ = admin.post("/finance/periods/"+periodID+"/reopen", nil)
+			}
+		}()
+		// Capture the voucher count after the period close so any period-close
+		// revaluation vouchers do not affect the cancellation comparison.
+		beforeVouchers := stage4B2BVoucherTotal(t, admin)
+
+		failed := stage4B2AApprove(t, admin, requestID, "approve while period closed")
+		if got := text(failed, "status"); got != "approved" {
+			t.Fatalf("failed-execution request status = %q, want approved", got)
+		}
+		if got := text(failed, "execution_status"); got != "failed" {
+			t.Fatalf("failed-execution execution_status = %q, want failed", got)
+		}
+		if !strings.Contains(strings.ToLower(text(failed, "execution_error")), "period") {
+			t.Fatalf("failed-execution execution_error = %q, want period-closed detail", text(failed, "execution_error"))
+		}
+
+		// While the request is approved/failed the intent keeps blocking.
+		demoAdmin.expectError(
+			http.MethodPost, "/finance/payments/"+paymentID+"/unallocate",
+			stage3KUnallocateBody([]string{invoiceID}, today, "stage4b2b-cancel-fail-blocked"),
+			http.StatusConflict, "UNALLOCATE_APPROVAL_PENDING",
+		)
+
+		admin.expectError(
+			http.MethodPost, cancelPath, map[string]any{"comment": "  "},
+			http.StatusBadRequest, "REASON_REQUIRED",
+		)
+		still := admin.mustGet("/approvals/requests/"+requestID, http.StatusOK)
+		if got := text(still, "status"); got != "approved" {
+			t.Fatalf("request status after empty failed cancel = %q, want approved", got)
+		}
+		if got := text(still, "execution_status"); got != "failed" {
+			t.Fatalf("request execution_status after empty failed cancel = %q, want failed", got)
+		}
+
+		cancelled := admin.mustPost(cancelPath, map[string]any{"comment": "abandon failed unallocate"}, http.StatusOK)
+		if got := text(cancelled, "status"); got != "cancelled" {
+			t.Fatalf("failed-cancel request status = %q, want cancelled", got)
+		}
+		if got := text(cancelled, "execution_status"); got != "executed" {
+			t.Fatalf("failed-cancel execution_status = %q, want executed", got)
+		}
+		if got := text(cancelled, "execution_error"); got != "" {
+			t.Fatalf("failed-cancel execution_error = %q, want empty", got)
+		}
+		if got := text(cancelled, "executed_by"); got != adminID {
+			t.Fatalf("failed-cancel executed_by = %q, want %q", got, adminID)
+		}
+		if text(cancelled, "executed_at") == "" {
+			t.Fatal("failed-cancel executed_at is empty")
+		}
+		actions := stage4BArray(t, cancelled, "actions")
+		if len(actions) != 2 {
+			t.Fatalf("failed-cancel actions = %d, want 2 (approve + cancel)", len(actions))
+		}
+		cancelAction, _ := actions[1].(map[string]any)
+		if got := text(cancelAction, "action"); got != "cancel" {
+			t.Fatalf("failed-cancel action = %q, want cancel", got)
+		}
+		if got := text(cancelAction, "actor_id"); got != adminID {
+			t.Fatalf("failed-cancel action actor_id = %q, want %q", got, adminID)
+		}
+		if got := text(cancelAction, "comment"); got != "abandon failed unallocate" {
+			t.Fatalf("failed-cancel action comment = %q, want abandon failed unallocate", got)
+		}
+		cancelledFailedRequestID = requestID
+
+		paymentAfter := admin.mustGet("/finance/payments/"+paymentID, http.StatusOK)
+		if got := text(paymentAfter, "allocated_amount"); got != "100.0000" {
+			t.Fatalf("allocated_amount after failed cancel = %q, want 100.0000", got)
+		}
+		if got := text(paymentAfter, "base_allocated_amount"); got != "730.0000" {
+			t.Fatalf("base_allocated_amount after failed cancel = %q, want 730.0000", got)
+		}
+		if got := text(paymentAfter, "status"); got != "allocated" {
+			t.Fatalf("payment status after failed cancel = %q, want allocated", got)
+		}
+		if got := len(stage3KObjects(t, paymentAfter, "allocations")); got != 1 {
+			t.Fatalf("payment allocations after failed cancel = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, paymentAfter, "reversals")); got != 0 {
+			t.Fatalf("payment reversals after failed cancel = %d, want 0", got)
+		}
+		invoiceAfter := admin.mustGet("/finance/invoices/"+invoiceID, http.StatusOK)
+		if got := text(invoiceAfter, "paid_amount"); got != "100.0000" {
+			t.Fatalf("invoice paid_amount after failed cancel = %q, want 100.0000", got)
+		}
+		if got := text(invoiceAfter, "status"); got != "paid" {
+			t.Fatalf("invoice status after failed cancel = %q, want paid", got)
+		}
+		if got := len(stage3KObjects(t, invoiceAfter, "allocations")); got != 1 {
+			t.Fatalf("invoice allocations after failed cancel = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, invoiceAfter, "payment_allocation_reversals")); got != 0 {
+			t.Fatalf("invoice reversals after failed cancel = %d, want 0", got)
+		}
+		if got := len(stage3KSourceVouchers(stage3KFindVouchers(admin, "fx_settlement_reversal", paymentCode, today, today), paymentCode)); got != 0 {
+			t.Fatalf("FX reversal vouchers after failed cancel = %d, want 0", got)
+		}
+		if got := len(stage3KSourceVouchers(stage3KFindVouchers(admin, "fx_settlement", paymentCode, today, today), paymentCode)); got != 1 {
+			t.Fatalf("original FX settlement vouchers after failed cancel = %d, want 1", got)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers {
+			t.Fatalf("failed-cancel voucher total = %d, before = %d, want unchanged", got, beforeVouchers)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", intentID) != nil {
+			t.Fatalf("cancelled failed unallocation %s still appears in pending list", intentID)
+		}
+
+		admin.expectError(http.MethodPost, cancelPath, map[string]any{"comment": "again"}, http.StatusConflict, "INVALID_STATUS")
+		admin.expectError(
+			http.MethodPost, "/approvals/requests/"+requestID+"/approve",
+			map[string]any{"comment": "late approve"}, http.StatusConflict, "INVALID_STATUS",
+		)
+		admin.expectError(http.MethodPost, "/approvals/requests/"+requestID+"/execute", nil, http.StatusConflict, "INVALID_STATUS")
+
+		admin.mustPost("/finance/periods/"+periodID+"/reopen", nil, http.StatusOK)
+		reopened = true
+
+		second := stage4B2BPendingUnallocate(
+			t, demoAdmin, paymentID, today, "stage4b2b-cancel-fail-reason-2", invoiceID,
+		)
+		secondIntentID := stage4B2BExpectPendingUnallocate(t, second, paymentID, paymentCode, "100.0000", "USD")
+		if secondIntentID == intentID {
+			t.Fatalf("re-request after failed cancel intent id = %q, want new distinct intent", secondIntentID)
+		}
+		secondRequest := stage4B2BApprovalRequestForIntent(t, admin, secondIntentID)
+		secondRejected := stage4B2AReject(t, admin, text(secondRequest, "id"), "cleanup failed-cancel re-request")
+		if got := text(secondRejected, "status"); got != "rejected" {
+			t.Fatalf("re-request after failed cancel status = %q, want rejected", got)
+		}
+		paymentAfter = admin.mustGet("/finance/payments/"+paymentID, http.StatusOK)
+		if got := len(stage3KObjects(t, paymentAfter, "allocations")); got != 1 {
+			t.Fatalf("payment allocations after failed-cancel cleanup = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, paymentAfter, "reversals")); got != 0 {
+			t.Fatalf("payment reversals after failed-cancel cleanup = %d, want 0", got)
+		}
+	})
+
+	// 12. The generic cancel action also works for credit note refunds: the
+	// pending refund intent is marked cancelled with no voucher/balance change.
+	t.Run("cancel pending credit note refund", func(t *testing.T) {
+		flow := stage4B2ACreateFlow(
+			t, admin, "stage4b2b-cancel-refund-3700", "credit_note_refund", "always", "0", 3700,
+			[]map[string]any{stage4BUserStep(1, "Stage 4B2B refund cancel approver", adminID)},
+		)
+		flowID := text(flow, "id")
+		createdFlows = append(createdFlows, flowID)
+		defer func() {
+			_, _ = admin.post("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false})
+		}()
+
+		noteID := stage4B2ACreateCreditNote(
+			t, admin, supplierID, customerID, warehouseID, materialID, vat0ID, today, "stage4b2b-cancel-refund",
+		)
+		pending := stage4B2APendingRefund(t, demoAdmin, noteID, today, "10.00", "bank", "stage4b2b-cancel-refund-ref")
+		if got := text(pending, "status"); got != "pending_approval" {
+			t.Fatalf("pending refund status = %q, want pending_approval", got)
+		}
+		refundID := text(pending, "refund_id")
+		refundCode := text(pending, "refund_code")
+		if refundID == "" || refundCode == "" || !stage4BBool(t, pending, "approval_pending") {
+			t.Fatalf("pending refund payload = %v", pending)
+		}
+		requests := stage4BRequests(t, admin, "credit_note_refund", refundID)
+		if len(requests) != 1 {
+			t.Fatalf("refund approval requests = %d, want 1", len(requests))
+		}
+		requestID := text(requests[0], "id")
+		if got := text(requests[0], "flow_id"); got != flowID {
+			t.Fatalf("refund request flow_id = %q, want %q", got, flowID)
+		}
+		cancelledRefundRequestID = requestID
+
+		admin.expectError(
+			http.MethodPost, "/approvals/requests/"+requestID+"/cancel",
+			map[string]any{"comment": " "}, http.StatusBadRequest, "REASON_REQUIRED",
+		)
+		cancelled := admin.mustPost(
+			"/approvals/requests/"+requestID+"/cancel",
+			map[string]any{"comment": "cancel pending refund"}, http.StatusOK,
+		)
+		if got := text(cancelled, "status"); got != "cancelled" {
+			t.Fatalf("cancelled refund request status = %q, want cancelled", got)
+		}
+		if got := text(cancelled, "execution_status"); got != "executed" {
+			t.Fatalf("cancelled refund request execution_status = %q, want executed", got)
+		}
+		if got := text(cancelled, "executed_by"); got != adminID {
+			t.Fatalf("cancelled refund request executed_by = %q, want %q", got, adminID)
+		}
+		actions := stage4BArray(t, cancelled, "actions")
+		if len(actions) != 1 {
+			t.Fatalf("cancelled refund request actions = %d, want 1", len(actions))
+		}
+		action, _ := actions[0].(map[string]any)
+		if got := text(action, "action"); got != "cancel" {
+			t.Fatalf("cancelled refund request action = %q, want cancel", got)
+		}
+
+		note := admin.mustGet("/finance/credit-notes/"+noteID, http.StatusOK)
+		if got := text(note, "refunded_amount"); got != "0.0000" {
+			t.Fatalf("refunded_amount after refund cancel = %q, want 0.0000", got)
+		}
+		if got := text(note, "remaining_amount"); got != "100.0000" {
+			t.Fatalf("remaining_amount after refund cancel = %q, want 100.0000", got)
+		}
+		// Cancelled refunds are hidden from the credit note detail refund list.
+		if refund := stage4B2AFindRefund(t, note, refundID); refund != nil {
+			t.Fatalf("cancelled refund row unexpectedly listed = %v", refund)
+		}
+		if got := len(stage4B2AObjects(t, note, "refunds")); got != 0 {
+			t.Fatalf("refund rows after cancel = %d, want 0", got)
+		}
+		if findVoucherBySource(admin, refundCode) != nil {
+			t.Fatalf("cancelled refund %s unexpectedly posted a voucher", refundCode)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", refundID) != nil {
+			t.Fatalf("cancelled refund %s still appears in pending list", refundID)
+		}
+
+		// A new pending refund is allowed after cancellation (no block).
+		second := stage4B2APendingRefund(t, demoAdmin, noteID, today, "10.00", "bank", "stage4b2b-cancel-refund-ref-2")
+		secondRefundID := text(second, "refund_id")
+		if secondRefundID == "" || secondRefundID == refundID {
+			t.Fatalf("re-request refund id = %q, want new distinct refund", secondRefundID)
+		}
+		secondRequests := stage4BRequests(t, admin, "credit_note_refund", secondRefundID)
+		if len(secondRequests) != 1 {
+			t.Fatalf("re-request refund approval requests = %d, want 1", len(secondRequests))
+		}
+		secondRejected := stage4B2AReject(t, admin, text(secondRequests[0], "id"), "cleanup refund cancel re-request")
+		if got := text(secondRejected, "status"); got != "rejected" {
+			t.Fatalf("re-request refund cleanup status = %q, want rejected", got)
+		}
+	})
+
+	// 13. Order requests have no registered generic executor: cancel (like
+	// approve/reject/execute) returns APPROVAL_EXECUTOR_NOT_FOUND with no action
+	// or order state change.
+	t.Run("generic cancel refuses order request", func(t *testing.T) {
+		flow := stage4BCreateFlow(
+			t, admin, stage4BFlowBody("stage4b2b-order-3800", "sales_order", "0", 3800,
+				[]map[string]any{stage4BUserStep(1, "Stage 4B2B order approver", adminID)}),
+		)
+		flowID := text(flow, "id")
+		createdFlows = append(createdFlows, flowID)
+		defer func() {
+			_, _ = admin.post("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false})
+		}()
+
+		order := stage4BCreateSalesOrder(t, demoAdmin, customerID, warehouseID, materialID, vat0ID, "10.00")
+		orderID := text(order, "id")
+		submitted := demoAdmin.mustPost("/sales/orders/"+orderID+"/submit", nil, http.StatusOK)
+		if !stage4BBool(t, submitted, "approval_pending") {
+			t.Fatal("order submit approval_pending = false, want true")
+		}
+		request := stage4BRequestForDocument(t, admin, "sales_order", orderID)
+		if request == nil {
+			t.Fatal("sales order approval request not found")
+		}
+		requestID := text(request, "id")
+		orderApprovalRequestID = requestID
+		if got := text(request, "status"); got != "pending" {
+			t.Fatalf("sales order request status = %q, want pending", got)
+		}
+
+		admin.expectError(
+			http.MethodPost, "/approvals/requests/"+requestID+"/cancel",
+			map[string]any{"comment": "no executor"}, http.StatusBadRequest, "APPROVAL_EXECUTOR_NOT_FOUND",
+		)
+		admin.expectError(
+			http.MethodPost, "/approvals/requests/"+requestID+"/approve",
+			map[string]any{"comment": "no executor"}, http.StatusBadRequest, "APPROVAL_EXECUTOR_NOT_FOUND",
+		)
+		still := admin.mustGet("/approvals/requests/"+requestID, http.StatusOK)
+		if got := text(still, "status"); got != "pending" {
+			t.Fatalf("sales order request status after generic cancel = %q, want pending", got)
+		}
+		if got := len(stage4BArray(t, still, "actions")); got != 0 {
+			t.Fatalf("sales order request actions after generic cancel = %d, want 0", got)
+		}
+		if got := text(still, "execution_status"); got != "none" {
+			t.Fatalf("sales order request execution_status after generic cancel = %q, want none", got)
+		}
+		if got := text(admin.mustGet("/sales/orders/"+orderID, http.StatusOK), "status"); got != "submitted" {
+			t.Fatalf("sales order status after generic cancel = %q, want submitted", got)
+		}
+
+		demoAdmin.mustPost("/sales/orders/"+orderID+"/cancel", nil, http.StatusOK)
+		if got := text(admin.mustGet("/sales/orders/"+orderID, http.StatusOK), "status"); got != "cancelled" {
+			t.Fatalf("sales order status after dedicated cancel = %q, want cancelled", got)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", orderID) != nil {
+			t.Fatalf("cancelled sales order %s still appears in pending list", orderID)
+		}
+		deactivated := admin.mustPost("/system/approval-flows/"+flowID+"/active", map[string]any{"active": false}, http.StatusOK)
+		if stage4BBool(t, deactivated, "active") {
+			t.Fatal("sales order flow active after deactivation = true, want false")
+		}
+	})
+
+	// 14. Permissions, request detail/list contract, and audit logs.
 	t.Run("permissions and contract", func(t *testing.T) {
 		if pendingApprovalRequestID == "" || pendingIntentID == "" || pendingPaymentID == "" ||
 			rejectedApprovalRequestID == "" || retryApprovalRequestID == "" || concurrentApprovalRequestID == "" ||
-			noFlowPaymentID == "" {
+			noFlowPaymentID == "" || cancelledPendingRequestID == "" || cancelledFailedRequestID == "" ||
+			cancelledRefundRequestID == "" || orderApprovalRequestID == "" {
 			t.Fatal("request/payment state from earlier subtests missing")
 		}
 
@@ -1436,6 +2037,10 @@ func TestStage4B2B(t *testing.T) {
 		demoDept.expectError(
 			http.MethodPost, "/approvals/requests/"+pendingApprovalRequestID+"/execute",
 			nil, http.StatusForbidden, "FORBIDDEN",
+		)
+		demoDept.expectError(
+			http.MethodPost, "/approvals/requests/"+pendingApprovalRequestID+"/cancel",
+			map[string]any{"comment": "denied"}, http.StatusForbidden, "FORBIDDEN",
 		)
 
 		flows := listItems(admin, "/system/approval-flows?document_type=payment_unallocate&page_size=200", http.StatusOK)
@@ -1576,6 +2181,59 @@ func TestStage4B2B(t *testing.T) {
 			stage4BArray(t, item, "steps")
 			stage4BArray(t, item, "actions")
 		}
+		cancelledList := listItems(admin, "/approvals/requests?document_type=payment_unallocate&status=cancelled&page_size=200", http.StatusOK)
+		for _, id := range []string{cancelledPendingRequestID, cancelledFailedRequestID} {
+			item := findByID(cancelledList, id)
+			if item == nil {
+				t.Fatalf("cancelled filter list missing request %s", id)
+			}
+			if got := text(item, "status"); got != "cancelled" {
+				t.Fatalf("cancelled filter request %s status = %q, want cancelled", id, got)
+			}
+			if got := text(item, "execution_status"); got != "executed" {
+				t.Fatalf("cancelled filter request %s execution_status = %q, want executed", id, got)
+			}
+			if got := text(item, "execution_error"); got != "" {
+				t.Fatalf("cancelled filter request %s execution_error = %q, want empty", id, got)
+			}
+			actions := stage4BArray(t, item, "actions")
+			if len(actions) == 0 {
+				t.Fatalf("cancelled filter request %s actions = 0, want cancel action", id)
+			}
+			lastAction, _ := actions[len(actions)-1].(map[string]any)
+			if got := text(lastAction, "action"); got != "cancel" {
+				t.Fatalf("cancelled filter request %s last action = %q, want cancel", id, got)
+			}
+		}
+		refundCancelledDetail := admin.mustGet("/approvals/requests/"+cancelledRefundRequestID, http.StatusOK)
+		if got := text(refundCancelledDetail, "document_type"); got != "credit_note_refund" {
+			t.Fatalf("cancelled refund request document_type = %q, want credit_note_refund", got)
+		}
+		if got := text(refundCancelledDetail, "status"); got != "cancelled" {
+			t.Fatalf("cancelled refund request status = %q, want cancelled", got)
+		}
+		if got := text(refundCancelledDetail, "execution_status"); got != "executed" {
+			t.Fatalf("cancelled refund request execution_status = %q, want executed", got)
+		}
+		if got := text(refundCancelledDetail, "executed_by"); got != adminID {
+			t.Fatalf("cancelled refund request executed_by = %q, want %q", got, adminID)
+		}
+		orderDetail := admin.mustGet("/approvals/requests/"+orderApprovalRequestID, http.StatusOK)
+		if got := text(orderDetail, "status"); got != "cancelled" {
+			t.Fatalf("order request status after dedicated order cancel = %q, want cancelled", got)
+		}
+		if got := text(orderDetail, "execution_status"); got != "none" {
+			t.Fatalf("order request execution_status after dedicated order cancel = %q, want none", got)
+		}
+		orderActions := stage4BArray(t, orderDetail, "actions")
+		if len(orderActions) != 1 {
+			t.Fatalf("order request actions = %d, want 1 (dedicated cancel only)", len(orderActions))
+		}
+		orderAction, _ := orderActions[0].(map[string]any)
+		if got := text(orderAction, "action"); got != "cancel" {
+			t.Fatalf("order request action = %q, want cancel", got)
+		}
+
 		byIntent := stage4BRequests(t, admin, "payment_unallocate", pendingIntentID)
 		if len(byIntent) != 1 || text(byIntent[0], "execution_status") != "executed" {
 			t.Fatalf("requests by pending intent = %v, want one executed request", byIntent)
@@ -1593,6 +2251,9 @@ func TestStage4B2B(t *testing.T) {
 			{action: "approval.request.reject", resourceType: "approval_request", resourceID: rejectedApprovalRequestID},
 			{action: "approval.request.execute", resourceType: "approval_request", resourceID: retryApprovalRequestID},
 			{action: "approval.request.approve", resourceType: "approval_request", resourceID: concurrentApprovalRequestID},
+			{action: "approval.request.cancel", resourceType: "approval_request", resourceID: cancelledPendingRequestID},
+			{action: "approval.request.cancel", resourceType: "approval_request", resourceID: cancelledFailedRequestID},
+			{action: "approval.request.cancel", resourceType: "approval_request", resourceID: cancelledRefundRequestID},
 		}
 		for _, want := range wants {
 			if !stage4B2AHasAudit(logs, want.action, want.resourceType, want.resourceID) {
@@ -1601,7 +2262,7 @@ func TestStage4B2B(t *testing.T) {
 		}
 	})
 
-	// 10. Leave no active payment_unallocate flows, pending intents/requests,
+	// 15. Leave no active payment_unallocate flows, pending intents/requests,
 	// or closed current period behind.
 	t.Run("cleanup", func(t *testing.T) {
 		for _, id := range createdFlows {

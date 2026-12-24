@@ -94,20 +94,28 @@
 1. 读取意图（tenant）；`executed` 直接返回 nil（幂等）；其他状态返回 `ErrUnallocateNotPending`/冲突。
 2. 以 `scope.Filter{DataScope:"all"}` + tenant 调用现有 `PaymentRepository.Unallocate`（沿用行锁、发票/收付款更新、汇兑反核销凭证逻辑），创建人使用审批执行人。
 3. 成功后将意图标记 `executed`（executed_at/by）。若状态更新失败，重试时若选中发票已无核销行可识别为已执行并补记 executed（防御性恢复）。
-4. 失败回滚核销/GL（Unallocate 原事务）；意图保持 pending，审批执行状态 failed，可重试或拒绝。
+4. 失败回滚核销/GL（Unallocate 原事务）；意图保持 pending，审批执行状态 failed，可通过 `/execute` 重试，或通过通用取消接口放弃（见 §5.2）。
 
 ### 5.2 拒绝/取消
 
-`RejectUnallocateRequest` / `CancelUnallocateRequest`：仅 pending -> rejected/cancelled；不修改收付款、发票、核销或 GL。
+- `RejectUnallocateRequest`：仅 pending -> rejected；不修改收付款、发票、核销或 GL。
+- `CancelUnallocateRequest`：pending -> cancelled；不修改收付款、发票、核销或 GL。
+- 通用取消接口 `POST /approvals/requests/:id/cancel`（`system.approval.act`，body `{comment}` 必填，空 -> 400 `REASON_REQUIRED`）：
+  - 允许 `status=pending` 的请求取消（请求转 `cancelled`，动作 `cancel`）；对 `payment_unallocate`/`credit_note_refund` 的执行器实现可选 `CancelExecutor.ExecuteCancelled`，将意图标记 `cancelled`（无财务副作用）。
+  - 允许 `status=approved` 且 `execution_status=failed` 的请求取消（如通过后执行失败被阻塞），同样调用 `ExecuteCancelled` 将意图标记 `cancelled`，解除收付款阻塞且不产生任何核销/发票/GL 变化。
+  - 其他状态（包括 `approved/executed`、`rejected`、`cancelled`）->
+    409 `INVALID_STATUS`；未注册执行器的文档类型（订单等）-> 400 `APPROVAL_EXECUTOR_NOT_FOUND`；取消成功/失败均记录 execution 字段与 `approval.request.cancel` 审计。
+  - 未实现 `CancelExecutor` 的执行器回退调用 `ExecuteRejected`。
 
 ### 5.3 通用审批动作
 
-复用 Stage 4B-2A 的 `/approvals/requests/:id/approve|reject|execute` 与执行器注册表；`cmd/api` 为 `payment_unallocate` 注册执行器（approved -> ExecuteUnallocateRequest；rejected -> RejectUnallocateRequest）。订单/退款行为不变。
+复用 Stage 4B-2A 的 `/approvals/requests/:id/approve|reject|execute` 与执行器注册表，并新增 `/approvals/requests/:id/cancel`；`cmd/api` 为 `payment_unallocate` 注册执行器（approved -> ExecuteUnallocateRequest；rejected -> RejectUnallocateRequest；cancelled -> CancelUnallocateRequest）。`credit_note_refund` 同步支持取消（意图 cancelled）；订单/退款既有动作行为不变。
 
 ## 6. API/错误码
 
-- 退款无流程 200 PaymentDetail 兼容；匹配流程 202 `PendingUnallocateResponse`。
+- 反核销无流程 200 `PaymentDetail` 兼容；匹配流程 202 `UnallocatePendingResponse`。
 - 409 `UNALLOCATE_APPROVAL_PENDING`；409 `UNALLOCATE_NOT_PENDING`；其余沿用 `ALLOCATION_NOT_FOUND`/`PAYMENT_NOT_ALLOCATED`/`PERIOD_CLOSED`/`INVALID_STATUS`/`APPROVAL_*`。
+- 通用取消：400 `REASON_REQUIRED`、400 `APPROVAL_EXECUTOR_NOT_FOUND`、409 `INVALID_STATUS`。
 - 审批请求执行字段复用 `execution_status/execution_error/executed_at/executed_by`。
 - 无新权限；审批动作 `system.approval.act`，反核销申请 `finance.payment.reverse`。
 
@@ -124,6 +132,7 @@
 ### 8.1 单元
 
 - 审批流程接受 `payment_unallocate`；执行器注册/查找；意图状态机/幂等恢复。
+- 通用审批取消：请求仓库 `CancelByID`（pending 可取消、approved+failed 可取消、其他状态 INVALID_STATUS、记录 `cancel` 动作）、执行器 `CancelExecutor` 调用或回退、空意见 `REASON_REQUIRED`、无执行器 `APPROVAL_EXECUTOR_NOT_FOUND`、无财务副作用。
 
 ### 8.2 接口 `TestStage4B2B`
 
@@ -134,9 +143,9 @@
 4. 审批通过：admin 通用 approve -> executed；核销行删除、发票/收付款余额恢复、汇兑反核销凭证生成；执行字段记录。
 5. 拒绝：意图 rejected，核销/发票/GL 不变；拒绝后可重新申请/核销。
 6. 自批/非审批人/NOT_APPROVER。
-7. 执行失败/重试：关闭 GL 期间，审批通过 -> execution failed；重开期间 `/execute` -> executed；仅反核销一次、凭证不重复。
+7. 执行失败/重试与取消退出：关闭 GL 期间，审批通过 -> execution failed；重开期间 `/execute` -> executed；仅反核销一次、凭证不重复；另一请求在 failed 后调用 `/cancel`（含空意见 400、审批意见必填）-> 请求 `cancelled/executed`、意图 `cancelled`、无核销/发票/GL 副作用、阻塞解除、可重新申请/核销。
 8. 并发重复申请与并发审批只成功一次。
-9. 权限、幂等、超期、无执行器拒绝、审计、列表/详情契约。
+9. 权限、幂等/冲突、无执行器拒绝、待审批请求取消、审计、列表/详情契约：`Idempotency-Key` 在 202 待审批路径同键同体重放 202 且不新增意图/审批请求，同键异体 409 `IDEMPOTENCY_CONFLICT`；订单类型调用 `/cancel` 返回 400 `APPROVAL_EXECUTOR_NOT_FOUND` 且无动作/状态变化；`pending` 请求 `/cancel` -> 请求/意图 cancelled 且无财务副作用；无执行器的审批请求无法通用审批；`approved/executed` 请求 `/cancel` -> 409 `INVALID_STATUS`。
 10. 清理流程/期间。
 
 ### 8.3 干净库
@@ -146,7 +155,7 @@
 ## 9. 验收
 
 - [ ] 匹配流程反核销不立即改核销/发票/GL。
-- [ ] 通过后执行一次；拒绝无副作用；失败可重试。
+- [ ] 通过后执行一次；拒绝无副作用；失败可重试，`approved/failed` 可通过 `/cancel` 取消并解除阻塞且无财务副作用。
 - [ ] 待审批期间阻止同收付款核销和再次反核销。
 - [ ] 无流程保持 200 兼容。
 - [ ] 流程/待办/收付款页/SDK/OpenAPI 完整。
@@ -157,6 +166,7 @@
 
 - 仅反核销；发货/收货/退货/期间重开待 4B-2C。
 - 反核销仍为按发票整行、无恢复/撤销。
-- 执行是审批后独立事务，失败依赖 `/execute` 重试。
+- 执行是审批后独立事务，失败依赖 `/execute` 重试或 `/cancel` 取消释放阻塞。
 - 待审批期间阻塞该收付款新增核销，可能影响并行操作。
+- 审批请求无超时/超期自动状态（沿用既有审批模型，不设超时审批状态）；申请人撤回、委托、并行/会签、通知、流程版本历史不在本阶段。
 - 审批请求列表 N+1 等既有性能限制未处理。

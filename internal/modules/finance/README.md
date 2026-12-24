@@ -188,9 +188,10 @@ if amount == remaining_amount:
 - 审批最终通过后，通用审批执行器调用 `ExecutePendingRefund` 单事务：锁定退款行与贷项单，校验退款仍为 `pending_approval`、贷项 `open` 且剩余原币/本位币足够，按执行时点剩余重算 `base_amount = AllocateBase(remaining, remainingBase, amount)`、`cash_base_amount = CashBase(amount, storedRate)`、`fx_adjustment = cashBase - base`，更新退款为 `posted` 并写 `voucher_code`，更新贷项 `refunded_*`/`remaining_*`/状态，生成 `credit_note_refund` 凭证。
 - 执行失败整体回滚：贷项余额、退款状态、凭证均不变，退款保持 `pending_approval`；审批请求保持 `approved` 且 `execution_status=failed`、`execution_error` 记录错误；接口仍返回 200 带执行状态，不返回 5xx。修复原因（如重开期间）后调用 `POST /api/v1/approvals/requests/:id/execute` 重试执行。
 - 审批拒绝执行器将 `pending_approval` 退款行置 `rejected`；贷项余额与 GL 不变，不生成凭证。拒绝后可重新申请退款。
+- 审批取消执行器将 `pending_approval` 退款行置 `cancelled`（贷项详情 `refunds` 不返回已取消行，等价于原补偿路径）；贷项余额与 GL 不变，不生成凭证。通用 `POST /api/v1/approvals/requests/:id/cancel`（body `{comment}` 必填）允许取消 `pending` 请求或审批已通过但执行失败（`approved + execution_status=failed`）的请求：请求转 `cancelled`/`executed`、记录 `cancel` 动作与 `execution_error=""`，取消后可重新申请退款。
 - 重复执行幂等：已 `posted` 退款不会再次更新余额或生成第二个凭证；已执行请求再次调用 `/execute` 直接返回当前请求。非 `pending_approval` 退款执行/拒绝返回 409 `REFUND_NOT_PENDING`。
-- 退款 POST 仍受 Stage 4A `Idempotency-Key` 保护：同一 key 重试回放首次 200/202 响应，不重复退款/请求。
-- 通用审批端点（`/approvals/requests/:id/approve|reject|execute`）权限 `system.approval.act`；退款接口权限仍为 `finance.credit_note.refund`。审批规则与执行字段见 approval 模块 README。
+- 退款 POST 仍受 Stage 4A `Idempotency-Key` 保护：同一 key 重试回放首次 200/202 响应，不重复退款/请求；202 待审批响应同样回放；同 key 不同请求体返回 409 `IDEMPOTENCY_CONFLICT`。
+- 通用审批端点（`/approvals/requests/:id/approve|reject|execute|cancel`）权限 `system.approval.act`；退款接口权限仍为 `finance.credit_note.refund`。审批规则与执行字段见 approval 模块 README。
 
 ### 权限与错误码
 
@@ -288,11 +289,11 @@ if amount == remaining_amount:
 - 部分唯一索引保证同一收付款最多一个 `pending_approval` 反核销意图；已有待审批意图时再次反核销返回 409 `UNALLOCATE_APPROVAL_PENDING`，对该收付款新增核销同样返回 409 `UNALLOCATE_APPROVAL_PENDING`（核销事务锁定收付款后检查待审批意图）。拒绝/取消后解除阻塞，可重新申请或核销。
 - 审批最终通过后，通用审批执行器调用 `ExecuteUnallocateRequest`：以审批授权范围（租户内 `all`）执行现有反核销事务（锁收付款/发票/核销行、写反核销记录、删除核销行、恢复收付款与发票余额/状态、按需写 `fx_settlement_reversal` 凭证），成功后意图标记 `executed` 并记录 `executed_at/by`（执行人为审批人）；重复执行幂等，不重复反核销或凭证。
 - 执行失败整体回滚：核销行、收付款/发票余额、凭证均不变，意图保持 `pending_approval` 且继续阻塞；审批请求保持 `approved` 且 `execution_status=failed`、`execution_error` 记录错误、不写 `executed_at/by`，响应仍为 200；修复原因（如重开期间）后调用 `POST /api/v1/approvals/requests/:id/execute` 重试。
-- 审批拒绝执行器将意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或继续核销。非待审批意图执行/拒绝返回 409 `UNALLOCATE_NOT_PENDING`。
-- 申请接口权限 `finance.payment.reverse`；通用审批动作权限 `system.approval.act`。禁止自批（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`。
-- 审计：无流程立即反核销记录 `finance.payment.unallocate`；匹配流程申请记录 `finance.payment.unallocate_request`，审批动作记录 `approval.request.approve/reject/execute`。
-- 接口测试：`pnpm test:api:stage4b2b`（专用库 `mlf_erp_stage4b2b_test`，端口 18101，运行 `TestStage4B2B`）；完整干净库回归运行 Stage 3B–4B2B。
-- 已知限制：仅支持按发票整行反核销，不支持部分金额；不提供意图撤销/反向恢复或已反核销恢复；审批通过后的执行是独立事务，失败依赖 `/execute` 重试；待审批期间阻塞该收付款新增核销；仅单级顺序审批，无申请人撤回/委托/并行/会签/通知/流程版本历史；审批请求列表 N+1 等既有性能限制未处理。
+- 审批拒绝执行器将意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或继续核销。审批取消执行器将意图标记 `cancelled`，同样无财务副作用；`pending` 请求或执行失败（`approved + execution_status=failed`）的请求可通过 `POST /api/v1/approvals/requests/:id/cancel`（body `{comment}` 必填）取消，解除阻塞后可重新申请或核销，执行/拒绝/取消非待审批意图返回 409 `UNALLOCATE_NOT_PENDING`。
+- 申请接口权限 `finance.payment.reverse`；通用审批动作（含 `/cancel`）权限 `system.approval.act`。禁止自批（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`。
+- 审计：无流程立即反核销记录 `finance.payment.unallocate`；匹配流程申请记录 `finance.payment.unallocate_request`，审批动作记录 `approval.request.approve/reject/execute/cancel`。
+- 接口测试：`pnpm test:api:stage4b2b`（专用库 `mlf_erp_stage4b2b_test`，端口 18101，运行 `TestStage4B2B`，15 个子测试）；完整干净库回归运行 Stage 3B–4B2B。
+- 已知限制：仅支持按发票整行反核销，不支持部分金额；不支持反核销撤销/反向恢复或已反核销恢复；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞；待审批期间阻塞该收付款新增核销；仅单级顺序审批，无申请人自行撤回/委托/并行/会签/通知/流程版本历史；审批请求列表 N+1 等既有性能限制未处理。
 
 ## 资金操作幂等（Stage 4A）
 
@@ -316,7 +317,7 @@ if amount == remaining_amount:
 - `/finance/invoices`：应收/应付列表、筛选、到期/逾期提示、发票详情、核销记录、已冲贷项、未收金额、开票/作废。
 - `/finance/credit-notes`：贷项单列表和详情，销售/采购类型筛选与列、来源退货、原发票、已冲/已退/剩余、状态；open 贷项可打开抵用/退款弹窗，详情展示抵用历史、退款历史和退款凭证。退款返回 202 待审批时提示“已提交审批，审批通过后执行退款”并刷新；状态显示 `pending_approval`/`rejected`/`cancelled`。
 - `/finance/invoices`：发票详情显示贷项抵用记录。
-- `/finance/payments`：收付款列表、新建、按往来单位加载未付清发票、批量核销；已核销/部分核销行可按核销记录整行反核销，详情展示核销历史和反核销历史（含汇兑反核销凭证）；匹配 `payment_unallocate` 审批流时反核销返回 202，页面提示“已提交反核销审批，审批通过后执行”并刷新，待办页可审批/拒绝。
+- `/finance/payments`：收付款列表、新建、按往来单位加载未付清发票、批量核销；已核销/部分核销行可按核销记录整行反核销，详情展示核销历史和反核销历史（含汇兑反核销凭证）；匹配 `payment_unallocate` 审批流时反核销返回 202，页面提示“已提交反核销审批，审批通过后执行”并刷新，待办页可审批/拒绝/撤回待审批申请，执行失败后可重试执行或放弃执行（取消并释放阻塞）。
 
 ## 后续
 

@@ -74,12 +74,12 @@
 
 - 文档类型 `payment_unallocate`；OpenAPI 1.8.0；`UnallocatePendingResponse`；支付列表/详情 202 处理。
 - SDK：approval doc type union；`financeApi.payments.unallocate` 返回 `PaymentDetail | UnallocatePendingResponse`。
-- 前端：流程页/待办页类型；待办 `payment_unallocate` 用 `system.approval.act` 调通用审批；收付款页处理 202 提示，反核销状态/记录。
+- 前端：流程页/待办页类型；待办 `payment_unallocate` 用 `system.approval.act` 调通用审批；待办详情对 `pending` / `approved + failed` 提供“撤回申请/放弃执行”取消入口（必填原因）；收付款页处理 202 提示，反核销状态/记录。
 - check-frontend 断言。
 
 ## 6. Task 5：测试/脚本/文档/干净库/报告
 
-- `TestStage4B2B` 独立库 `mlf_erp_stage4b2b_test`，端口 18101；覆盖设计 §8.2。
+- `TestStage4B2B` 独立库 `mlf_erp_stage4b2b_test`，端口 18101；覆盖设计 §8.2（含审核补充：202 幂等重放/冲突、取消 pending、取消 `approved/failed`、取消退款、订单无执行器通用动作拒绝）。
 - 干净库 `mlf_erp_stage4b2b_clean`，Stage 3B–4B2B；数据核对。
 - README/finance/approval/roadmap/报告。
 
@@ -87,8 +87,9 @@
 
 - [ ] 待审批反核销无核销/发票/GL 副作用。
 - [ ] 通过执行一次；拒绝无副作用；失败可重试。
+- [ ] `pending` 或 `approved + execution_status=failed` 可通过通用 `/cancel` 取消并释放阻塞，无财务副作用；`credit_note_refund` 同步支持。
 - [ ] 待审批阻止同收付款核销/再次反核销。
-- [ ] 无流程 200 兼容；通用端点/权限/自批正确。
+- [ ] 无流程 200 兼容；通用端点/权限/自批/无执行器拒绝正确；202 路径 `Idempotency-Key` 重放/冲突覆盖。
 - [ ] SDK/OpenAPI/前端/文档。
 - [ ] Stage 3B–4B2B 干净库。
 - [ ] 用户审阅。

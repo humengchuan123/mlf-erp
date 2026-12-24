@@ -283,6 +283,10 @@ func (e refundApprovalExecutor) ExecuteRejected(ctx context.Context, documentID,
 	return e.service.RejectRefundForApproval(ctx, documentID)
 }
 
+func (e refundApprovalExecutor) ExecuteCancelled(ctx context.Context, documentID, requestID string) error {
+	return e.service.CancelRefund(ctx, documentID)
+}
+
 type unallocateApprovalExecutor struct {
 	service *financeapp.PaymentService
 }
@@ -293,4 +297,8 @@ func (e unallocateApprovalExecutor) ExecuteApproved(ctx context.Context, documen
 
 func (e unallocateApprovalExecutor) ExecuteRejected(ctx context.Context, documentID, requestID string) error {
 	return e.service.RejectUnallocateForApproval(ctx, documentID)
+}
+
+func (e unallocateApprovalExecutor) ExecuteCancelled(ctx context.Context, documentID, requestID string) error {
+	return e.service.CancelUnallocateRequest(ctx, documentID)
 }
