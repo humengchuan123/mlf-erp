@@ -133,6 +133,18 @@
 - 不撤销收付款登记时的现金/银行凭证；反核销只处理已实现汇兑结算的反向过账。
 - 反核销日期所在期间必须 open；即使没有汇兑结算，也执行期间校验并返回 409 `PERIOD_CLOSED`。
 
+## 期间重开审批（Stage 4B-2C）
+
+- 审批流新增 `gl_period_reopen` 文档类型（金额条件按 0 匹配，`document_code` 为 `YYYY-MM`、`currency` 为 `CNY`、金额/本位币为 `0.0000`）。
+- 已关闭期间 `POST /api/v1/finance/periods/:id/reopen`：若存在匹配的启用流程，先创建 `pending_approval` 操作意图（源为期间 ID、payload `{period_id}`）与审批请求并返回 202：
+  `{status:"pending_approval", document_type:"gl_period_reopen", document_code:"YYYY-MM", source_id, request_id, amount:"0.0000", base_amount:"0.0000", currency:"CNY", approval_pending:true}`；期间保持 `closed`，不生成反关账/冲销凭证。
+- 待审批期间同一期间再次申请重开返回 409 `GL_PERIOD_REOPEN_APPROVAL_PENDING`；拒绝/取消后解除阻塞，接口路径受 `Idempotency-Key` 保护（同 key 同体重放 202，不新增意图/审批请求；同 key 异体 409 `IDEMPOTENCY_CONFLICT`）。
+- 通用审批最终通过或 `/execute` 重试调用 `ReopenForApproval`，以申请人身份与组织执行一次原重开事务：期间转 `open`、`gl_period_closes.reopened_by` 记录申请人、生成期间关账反向凭证与 FX 重估冲回（如适用）并标记意图 `executed`；重复 `/execute` 幂等，不重复生成凭证。拒绝/取消仅标记意图 `rejected`/`cancelled`，不修改期间或 GL。
+- 无匹配流程时保持 legacy 200 `{id, status:"open"}` 并写审计 `finance.period.reopen`，不创建操作意图；期间已 `open` 时无论是否存在匹配流程均保持 legacy 200 no-op，不创建操作意图/审批请求。
+- 执行失败（如年度已结转/期间状态被外部改变）：整体回滚、意图保持 `pending_approval` 并阻塞，审批请求为 `approved` + `execution_status=failed` 且记录 `execution_error`，修复后 `/execute` 重试或 `/cancel` 取消。
+- 审计：待审批申请写 `finance.period.reopen_request`（资源 `gl_period`）；审批动作写 `approval.request.approve/reject/execute/cancel`。权限不变：期间关闭/重开仍需 `finance.period.close`，通用审批动作要求 `system.approval.act`。SDK/OpenAPI 1.9.0/前端期间页支持 202 待审批并提示“已提交反关账审批，审批通过后执行”。
+- 已知限制：审批通过后的执行仍受年度结转/期间状态校验约束（失败需修复后重试或取消）；审批动作与重开执行为通用引擎的请求级锁 + 事务内意图守卫；不支持并行/会签/撤回。
+
 ## 手工凭证
 
 - 创建/编辑草稿、过账、反过账。

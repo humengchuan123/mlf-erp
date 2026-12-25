@@ -1,6 +1,6 @@
 # inventory 模块
 
-库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账，在 Stage 4C-2A 增加月结成本快照和期间锁账，在 Stage 4C-2B 增加成本差异自动结转与重开冲回。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整和成本报表。
+库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账，在 Stage 4C-2A 增加月结成本快照和期间锁账，在 Stage 4C-2B 增加成本差异自动结转与重开冲回，在 Stage 4B-2C 为成本期间重开接入通用审批。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整和成本报表。
 
 ## 分层
 
@@ -207,6 +207,18 @@
 ### 期间报表
 
 `GET /api/v1/inventory/cost-periods` 按年/状态列出 `{items,total}`；`GET /api/v1/inventory/cost-periods/:id` 返回表头 + 明细行。金额 4 位、数量 6 位字符串，日期 `YYYY-MM-DD`，空明细数组为 `[]`。
+
+## 成本期间重开审批（Stage 4B-2C）
+
+- 审批流新增 `cost_period_reopen` 文档类型（金额条件按 0 匹配，`document_code` 为 `YYYY-MM`、`currency` 为 `CNY`、金额/本位币为 `0.0000`）。
+- 校验顺序：`POST /api/v1/inventory/cost-periods/:id/reopen` 先校验 UUID（非法 400 `BAD_REQUEST`）、期间存在（缺失 404 `NOT_FOUND`）、原因 trim 非空（空 400 `REASON_REQUIRED`）与期间状态 `closed`（非 closed 409 `CONFLICT`），再匹配审批流程；校验错误不创建操作意图。
+- 匹配流程且期间 `closed`：创建 `pending_approval` 操作意图（源为成本期间 ID、payload `{period_id, reason}`）与审批请求，返回 202 通用待审批响应（`document_type:"cost_period_reopen"`、`document_code:"YYYY-MM"`、`source_id` 为期间 ID、`request_id` 为操作意图 ID、`amount/base_amount:"0.0000"`、`currency:"CNY"`、`approval_pending:true`）；期间保持 `closed`，库存写入仍返回 409 `COST_PERIOD_CLOSED`（发货/收货/退货/成本调整等事务先检查期间锁）。
+- 待审批期间同一成本期间再次申请重开返回 409 `COST_PERIOD_REOPEN_APPROVAL_PENDING`；拒绝/取消后解除阻塞并可重新申请；接口路径受 `Idempotency-Key` 保护（同 key 同体重放 202 不新增意图/审批请求，同 key 异体 409 `IDEMPOTENCY_CONFLICT`）。
+- 通用审批最终通过或 `/execute` 重试：以申请人身份执行一次原重开事务（期间 `open`、`reopened_by` 为申请人、记录 `reopen_reason`；若存在未冲回的差异凭证则生成 `cost_period_variance_reversal` 反向凭证并写 `reversal_voucher_code`）并标记意图 `executed`；重复 `/execute` 幂等。拒绝/取消仅标记意图 `rejected`/`cancelled`，期间保持 `closed`、无凭证/库存变化。
+- 无匹配流程：保持 legacy 200 返回期间详情并写审计 `inventory.cost_period.reopen`，不创建操作意图。
+- 执行失败（如 GL 期间已关闭导致差异冲回凭证无法过账）：整体回滚，期间保持 `closed` 且无 reversal 凭证，意图保持 `pending_approval` 并继续阻塞；审批请求为 `approved` + `execution_status=failed`、记录 `execution_error`，HTTP 200；重开 GL 期间后 `/execute` 重试成功一次，或 `/cancel` 取消释放阻塞。
+- 审计：待审批申请写 `inventory.cost_period.reopen_request`（资源 `inventory_cost_period`）；审批动作写 `approval.request.approve/reject/execute/cancel`。权限不变：关闭/重开仍需 `inventory.cost.close`，通用审批动作要求 `system.approval.act`。SDK/OpenAPI 1.9.0/前端成本报表页支持 202 待审批并提示“已提交成本期间重开审批，审批通过后执行”。
+- 已知限制：差异冲回依赖 GL 期间 open，GL 关闭时执行失败需重开 GL 后重试或取消；审批通过不可撤销已执行重开；期间快照历史/版本对比仍不在本阶段。
 
 ## 负库存策略
 

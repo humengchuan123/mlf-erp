@@ -148,7 +148,23 @@ draft → submitted → approved → partially_shipped → shipped
 - 审批最终通过/拒绝后的订单转换使用审批授权范围，审批人不需要拥有订单的数据范围。
 - 权限：订单审批 `sales.order.approve`；流程配置/待办 `system.approval.read/write`。
 - 订单详情显示审批历史；待办页统一批准/拒绝。
-- 首期只覆盖订单；退款/反核销/发货/收货/退货/期间重开审批在 4B-2。
+- 首期只覆盖订单；发货/退货审批已在 Stage 4B-2C 接入（退款/反核销见 finance 与 approval 模块）。
+
+## 业务操作审批（Stage 4B-2C）
+
+- 审批流新增 `sales_shipment`（销售发货）与 `sales_return`（销售退货）文档类型；金额条件使用准备阶段计算的原币/本位币金额（发货按订单行数量、汇率、税额/含税合计；退货按累计数量差额与成本预估）。
+- 匹配流程时：
+  - `POST /sales/orders/:id/ship` 先执行只读 `PrepareShipmentApproval`（订单/行/剩余可发数量/日期/汇率/税额校验，不写库、不占编码），创建 `pending_approval` 操作意图与审批请求，返回 202 通用待审批响应（`status:"pending_approval"`、`document_type:"sales_shipment"`、`document_code` 为订单号、`source_id` 为订单 ID、`request_id` 为操作意图 ID、`amount/base_amount/currency`、`approval_pending:true`）。订单保持 `approved`，不产生发货单/库存扣减/发票/凭证。
+  - `POST /sales/shipments/:id/returns` 先执行只读 `PrepareReturnApproval`（发货单 posted、日期、行归属、累计可退数量、金额/成本校验），创建操作意图与审批请求，返回 202（`document_type:"sales_return"`、`document_code` 为发货单号、`source_id` 为发货单 ID）；`returned_qty`、库存、贷项单、发票 credited 与 GL 凭证不变。
+- 无匹配流程时保持原有立即执行：发货返回 201 发货单（库存扣减、应收发票、凭证、订单状态），退货返回 201 退货单（`returned_qty`、库存回库、贷项单、发票冲减、凭证），且不创建操作意图；原因/数量/状态/库存/期间等既有错误码不变。
+- 待审批阻塞：同一订单再次发货返回 409 `SALES_SHIPMENT_APPROVAL_PENDING`，同一发货单再次退货返回 409 `SALES_RETURN_APPROVAL_PENDING`（同事务守卫同时拦截无意图直接路径）；拒绝/取消后解除阻塞并可重新申请，执行通过后源单据状态已变化（订单 `shipped` / 已退数量更新）。
+- 执行：通用审批 `/approvals/requests/:id/approve|reject|execute|cancel` 复用统一执行器与请求级动作锁；最终通过/`/execute` 调用 `ShipForApproval`/`CreateForApproval`，以申请人身份与数据范围重放 payload 执行一次原业务事务（发货行、库存扣减/回补、库存流水、应收发票/贷项单、GL 凭证、订单状态、`returned_qty`）。业务仓储事务内 `approvalintent.LockPending` 校验意图仍 `pending_approval`（已 `executed` 幂等，其他状态拒绝）并在完成后 `MarkExecuted`；已执行重复 `/execute` 幂等。
+- 拒绝/取消：仅将操作意图标记 `rejected`/`cancelled`，不修改订单/发货行/库存/发票/贷项/凭证；取消预检阻止对已 executed/rejected 意图的取消。
+- 执行失败（如成本期间关闭 `COST_PERIOD_CLOSED`、库存不足、GL 期间关闭）：整单事务回滚，意图保持 pending 并继续阻塞；审批请求为 `approved` + `execution_status=failed`、记录 `execution_error`、不写执行时间/人，HTTP 200；修复（重开成本期间等）后 `/execute` 重试成功一次，或 `/cancel` 放弃并释放阻塞。
+- 幂等：发货/退货 202 待审批路径受 `Idempotency-Key` 保护，同 key 同体重放 202 且不新增意图/审批请求，同 key 异体返回 409 `IDEMPOTENCY_CONFLICT`。
+- 审计：待审批申请写 `sales.shipment.create_request`（资源销售订单）/`sales.return.create_request`（资源发货单）；无流程或立即执行保留 `sales.shipment.create`/`sales.return.create`；审批动作写 `approval.request.approve/reject/execute/cancel`。
+- 权限不变：发货 `sales.order.write`、退货 `sales.return.write`；通用审批动作要求 `system.approval.act`。SDK/OpenAPI 1.9.0/前端订单页与发货页处理 202 待审批响应并提示“已提交发货审批，审批通过后执行”/“已提交销售退货审批，审批通过后执行”。
+- 已知限制：整单申请不支持按行部分审批（保留部分数量多次发货/退货语义）；执行时重算为准，准备时金额/成本仅作展示与流程匹配；审批通过后不可撤销/反冲；执行失败需人工修复后重试或取消。
 
 ## 后续
 

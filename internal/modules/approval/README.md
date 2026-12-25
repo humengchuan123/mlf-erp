@@ -1,12 +1,12 @@
 # approval 模块
 
-Stage 4B 通用审批流引擎，首期接入销售订单和采购订单；Stage 4B-2A 接入贷项单退款审批（`credit_note_refund`）；Stage 4B-2B 接入收付款反核销审批（`payment_unallocate`）。
+Stage 4B 通用审批流引擎，首期接入销售订单和采购订单；Stage 4B-2A 接入贷项单退款审批（`credit_note_refund`）；Stage 4B-2B 接入收付款反核销审批（`payment_unallocate`）；Stage 4B-2C 接入 6 类业务操作审批（`sales_shipment`、`purchase_receipt`、`sales_return`、`purchase_return`、`gl_period_reopen`、`cost_period_reopen`）。
 
 ## 数据模型
 
-迁移 27 创建四张表，迁移 32 扩展审批与退款审批能力，迁移 33 增加收付款反核销审批：
+迁移 27 创建四张表，迁移 32 扩展审批与退款审批能力，迁移 33 增加收付款反核销审批，迁移 34 增加业务操作审批意图：
 
-- `approval_flows`：流程定义（单据类型、组织、条件、阈值、优先级、启停）；`document_type` 支持 `sales_order`、`purchase_order`、`credit_note_refund`、`payment_unallocate`。
+- `approval_flows`：流程定义（单据类型、组织、条件、阈值、优先级、启停）；`document_type` 支持 `sales_order`、`purchase_order`、`credit_note_refund`、`payment_unallocate` 以及上述 6 个业务操作类型。
 - `approval_flow_steps`：顺序步骤（`role` / `user` 审批人）。
 - `approval_requests`：单据审批请求（`pending/approved/rejected/cancelled`、当前步骤、申请人、金额）；迁移 32 增加执行字段：
   - `execution_status`：`none` / `executed` / `failed`，默认 `none`。
@@ -14,15 +14,17 @@ Stage 4B 通用审批流引擎，首期接入销售订单和采购订单；Stage
   - `executed_at` / `executed_by`：最近一次成功执行时间/执行人（失败不写入）。
 - `approval_actions`：append-only 审批动作（`approve/reject/cancel/skip`、意见、审批人、时间）；`skip` 表示申请人本人的用户步骤被自动跳过，不代表通过。
 - finance 迁移 33 新增 `finance_payment_unallocation_requests`：收付款反核销意图（`pending_approval`/`executed`/`rejected`/`cancelled`；同一收付款最多一个待审批意图的部分唯一索引）。
+- 迁移 34 新增 `approval_operation_requests`：通用业务操作审批意图（`tenant_id`、`org_id`、`document_type`、`source_id`、`document_code`、`currency`、`requested_amount`、`requested_base_amount`、`reason`、`payload`、`status`、`created_by`、`executed_at/by`）；状态 `pending_approval`/`executed`/`rejected`/`cancelled`；部分唯一索引 `(tenant_id, document_type, source_id) WHERE status='pending_approval'` 保证同一源单据同类型最多一个待审批意图。审批请求 `document_id` 为意图 ID，`document_code` 为源单据编号（期间为 `YYYY-MM`）。
 
 同一单据最多一个 `pending` 请求（部分唯一索引）。有审批请求（含历史）的流程禁止编辑/删除，但可通过独立停用接口切换 `active`。
 
 ## 匹配
 
 - 按 `document_type` + `active` + 组织（NULL 为租户级，或等于单据组织）+ 条件匹配。
-- 条件：`always` 或 `amount_gte`（订单使用本位币 `base_total_amount`；贷项退款使用准备退款时的预估本位币金额；收付款反核销使用选中核销行的原币/本位币金额合计）。
+- 条件：`always` 或 `amount_gte`（订单使用本位币 `base_total_amount`；贷项退款使用准备退款时的预估本位币金额；收付款反核销使用选中核销行的原币/本位币金额合计；发货/收货/退货使用准备阶段计算的原币/本位币金额；期间重开使用 0）。
 - 排序：组织专属优先、`priority DESC`、创建时间 DESC。
-- 无匹配流程：不创建请求；订单保持原有直审行为，贷项退款保持原有立即退款行为，收付款反核销保持原有立即反核销行为。
+- 无匹配流程：不创建请求；订单保持原有直审行为，贷项退款保持原有立即退款行为，收付款反核销保持原有立即反核销行为，发货/收货/退货/期间重开保持原 201/200 行为且不创建操作意图。
+- `RequestService.MatchFlow` 仅判断是否存在匹配流程（供业务端点决定 202/legacy），`Start` 再创建审批请求。
 
 ## 审批人
 
@@ -123,6 +125,45 @@ type CancelExecutor interface {
 - 串行化：通用审批动作在请求级数据库锁内执行；同时反核销事务内对审批意图行加锁并再次校验 `pending_approval`、在同一事务标记 `executed`，因此并发 `/execute` 与 `/cancel` 只有一个生效，不会出现已取消请求仍生成反核销/凭证。
 - 待审批期间对同一收付款重复反核销或新增核销返回 409 `UNALLOCATE_APPROVAL_PENDING`；申请接口仍由 `finance.payment.reverse` 保护，通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
 
+### 业务操作审批（Stage 4B-2C）
+
+| 业务操作 | 端点 | document_type | 源单据 `source_id` | 阻塞错误（409） |
+|---|---|---|---|---|
+| 销售发货 | `POST /sales/orders/:id/ship` | `sales_shipment` | 销售订单 ID | `SALES_SHIPMENT_APPROVAL_PENDING` |
+| 采购收货 | `POST /purchase/orders/:id/receive` | `purchase_receipt` | 采购订单 ID | `PURCHASE_RECEIPT_APPROVAL_PENDING` |
+| 销售退货 | `POST /sales/shipments/:id/returns` | `sales_return` | 发货单 ID | `SALES_RETURN_APPROVAL_PENDING` |
+| 采购退货 | `POST /purchase/receipts/:id/returns` | `purchase_return` | 收货单 ID | `PURCHASE_RETURN_APPROVAL_PENDING` |
+| 总账期间重开 | `POST /finance/periods/:id/reopen` | `gl_period_reopen` | 期间 ID | `GL_PERIOD_REOPEN_APPROVAL_PENDING` |
+| 成本期间重开 | `POST /inventory/cost-periods/:id/reopen` | `cost_period_reopen` | 成本期间 ID | `COST_PERIOD_REOPEN_APPROVAL_PENDING` |
+
+- 匹配流程时：业务端点先执行只读 prepare（校验/计算金额、币种、payload，不写业务数据），由 `IntentService.Create` 创建 `pending_approval` 操作意图，再调用 `RequestService.Start` 创建审批请求（`document_id` = 意图 ID、`document_code` = 订单号/发货单号/收货单号/`YYYY-MM`），返回 202：
+
+```json
+{
+  "status": "pending_approval",
+  "document_type": "sales_shipment",
+  "document_code": "SO-...",
+  "source_id": "...",
+  "request_id": "...",
+  "amount": "100.0000",
+  "base_amount": "100.0000",
+  "currency": "CNY",
+  "approval_pending": true
+}
+```
+
+  `request_id` 是操作意图 ID（审批请求 `document_id`），不是审批请求 ID；审批请求 ID 从 `/approvals/pending` 或 `/approvals/requests?document_type=...&document_id=<意图ID>` 获取。期间重开金额/本位币金额为 `0.0000`、币种 `CNY`、`document_code` 为 `YYYY-MM`。
+- payload 由准备阶段规范化保存（发货/收货含订单 ID、日期、汇率、备注、行数量；退货含源单据 ID、日期、原因、备注、行数量；期间重开含期间 ID/reason）；`amount` 为原币金额、`base_amount` 为本位币金额（退货按累计数量差额预估，执行时以事务重算为准）。
+- 无匹配流程：保持原 201（发货/收货/退货）或 200（期间重开）行为，不创建操作意图；若存在同源同类型 pending 意图，无意图直接路径也返回对应 409 阻塞错误。GL 期间已 open 时保持 legacy 200 no-op 且不创建意图；成本期间非 closed 保持 409 `CONFLICT`，原因/UUID 校验先于审批门。
+- 待审批期间同一源单据同类型的再次申请由部分唯一索引收敛为 409 对应阻塞错误；拒绝/取消后解除阻塞并可重新申请；通过执行后源单据状态已变化（如订单已发货/已收货）。
+- 执行器：`cmd/api` 为 6 个类型注册 `OperationExecutor`，最终通过（approve 最后一步或 `/execute` 重试）调用各模块 `Execute...ForApproval`，以 `RequesterContext`（申请人 `created_by`/组织、全数据范围）重放 payload 执行原业务事务；业务创建人/`reopened_by` 等为申请人而非审批人。业务仓储在同一事务内通过 `internal/platform/approvalintent` 解锁意图：`LockPending` 校验意图仍 `pending_approval` 且类型/源 ID 匹配（`executed` 幂等、其他状态拒绝），业务写入完成后 `MarkExecuted`，提交前任何错误整体回滚。
+- 拒绝：`OperationExecutor.ExecuteRejected` 将意图标记 `rejected`，不修改业务单据/库存/发票/GL/期间。取消：`OperationExecutor.ExecuteCancelled` 将意图标记 `cancelled`；`pending` 请求或审批通过但执行失败（`approved/failed`）的请求可通过通用 `/cancel` 取消释放阻塞，已执行数据由 `CancelGuard`（`ValidateCancel` 拒绝 executed/rejected 意图）保护。
+- 执行失败（如成本期间关闭、GL 期间关闭导致差异冲回凭证无法过账）：业务事务回滚、意图保持 `pending_approval` 并继续阻塞，审批请求为 `approved` + `execution_status=failed`、记录 `execution_error`、不写 `executed_at/by`，HTTP 返回 200；修复（重开成本/GL 期间）后调用 `/execute` 重试一次且不重复副作用，或 `/cancel` 取消。审批动作的请求级会话锁、执行元数据/`steps`/`actions`、`/execute` 幂等统一复用通用审批引擎。
+- 幂等：新增/既有业务端点（含 `/finance/periods/:id/reopen`、`/inventory/cost-periods/:id/reopen`）均纳入 `Idempotency-Key` 保护；202 待审批响应同 key 同体重放且不新增意图/审批请求，同 key 异体返回 409 `IDEMPOTENCY_CONFLICT`。
+- 审计：请求路径写 `sales.shipment.create_request`、`purchase.receipt.create_request`、`sales.return.create_request`、`purchase.return.create_request`、`finance.period.reopen_request`、`inventory.cost_period.reopen_request`（资源为源单据/期间）；无流程或流程竞态立即执行保留原动作 `sales.shipment.create`、`purchase.receipt.create`、`sales.return.create`、`purchase.return.create`、`finance.period.reopen`、`inventory.cost_period.reopen`；审批动作写 `approval.request.approve/reject/execute/cancel`。
+- 流程配置/待办、SDK/OpenAPI 1.9.0/前端均支持 6 个类型；业务端点权限不变（`sales.order.write`、`purchase.order.write`、`sales.return.write`、`purchase.return.write`、`finance.period.close`、`inventory.cost.close`），通用审批动作要求 `system.approval.act`。
+- 接口测试 `TestStage4B2C`（`pnpm test:api:stage4b2c`，专用库 `mlf_erp_stage4b2c_test`、端口 18102）覆盖无流程兼容、6 类生命周期、阻塞/释放、自批/权限、执行失败重试、失败取消、GL 关闭成本重开失败重试、并发和幂等；干净库回归见 `docs/reports/2026-12-25-stage-4b2c-operation-approvals.md`。
+
 ## 错误码
 
 - 400 `INVALID_APPROVAL_FLOW`
@@ -132,10 +173,13 @@ type CancelExecutor interface {
 - 404 `NOT_FOUND`
 - 409 `FLOW_IN_USE`（含历史请求的流程编辑/删除）/ `PENDING_APPROVAL_EXISTS`（已有 pending，提交保持 submitted）/ `NO_PENDING_APPROVAL` / `ALREADY_ACTED` / `APPROVAL_NO_APPROVER` / `INVALID_STATUS`
 - finance 反核销审批错误：409 `UNALLOCATE_APPROVAL_PENDING` / `UNALLOCATE_NOT_PENDING`（详见 finance README）
+- 业务操作审批阻塞错误：409 `SALES_SHIPMENT_APPROVAL_PENDING` / `PURCHASE_RECEIPT_APPROVAL_PENDING` / `SALES_RETURN_APPROVAL_PENDING` / `PURCHASE_RETURN_APPROVAL_PENDING` / `GL_PERIOD_REOPEN_APPROVAL_PENDING` / `COST_PERIOD_REOPEN_APPROVAL_PENDING`
 
 ## 已知限制
 
-- Stage 4B-2A/4B-2B 已接入 `credit_note_refund` 与 `payment_unallocate` 通用审批与执行器；销售发货、采购收货、销售/采购退货、期间重开审批留到 4B-2C。
+- Stage 4B-2A/4B-2B 已接入 `credit_note_refund` 与 `payment_unallocate` 通用审批与执行器；Stage 4B-2C 已接入 6 类业务操作审批与执行器（`sales_shipment`、`purchase_receipt`、`sales_return`、`purchase_return`、`gl_period_reopen`、`cost_period_reopen`），订单类型仍走专用端点。
+- 业务操作审批通过后的执行是独立事务；执行期间期间关闭/库存不足/成本或期间异常会使执行 `failed`，需修复后 `/execute` 重试或 `/cancel` 取消；申请时的金额/成本/汇率/日期为准备时点快照，执行以事务内重算与校验为准。
+- 待审批期间阻塞同一业务源单据同类型的后续操作；订单取消或其他源单据操作不受审批阻塞，可能导致后续执行失败。已执行操作不可撤销/反冲。
 - 跨模块状态转换/审批动作不是单事务；通用审批动作与执行器也是两个事务（审批先提交，执行状态单独记录），极端情况需人工核对。
 - 不支持并行/会签/委托/升级/通知/复杂条件；无申请人自行撤回（需审批权限用户通过通用 `/cancel` 取消 `pending` 或 `approved + failed` 请求）。
 - 流程无版本历史；有请求时不能编辑/删除，只能停用后新建。

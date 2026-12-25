@@ -926,7 +926,7 @@ assertFile('packages/sdk/src/gl.ts', [
   'Promise<GlPeriodReopenResult | ApprovalPendingResponse>'
 ])
 
-assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:frontend'])
+assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:frontend'])
 
 if (failures.length > 0) {
   console.error('Frontend completeness check failed:')

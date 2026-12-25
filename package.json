@@ -32,6 +32,7 @@
     "test:api:stage4b": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4b-api.ps1",
     "test:api:stage4b2a": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4b2a-api.ps1",
     "test:api:stage4b2b": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4b2b-api.ps1",
+    "test:api:stage4b2c": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4b2c-api.ps1",
     "test:api:stage4c": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4c-api.ps1",
     "test:api:stage4c2": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4c2-api.ps1",
     "test:frontend": "node ./scripts/test/check-frontend.mjs",

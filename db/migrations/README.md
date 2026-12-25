@@ -33,6 +33,7 @@
 - `000031_cost_period_variance`：月结成本期间增加差异金额、差异凭证号和冲回凭证号。Down 删除三列，历史差异/冲回凭证保留。
 - `000032_refund_approval`：审批流程/请求文档类型增加 `credit_note_refund`，审批请求增加执行状态/错误/执行时间与执行人；贷项退款状态扩展为待审批/已过账/已拒绝/已取消，并为同一贷项单最多一个待审批退款增加部分唯一索引。Down 在存在非 `none` 执行状态、待审批/已拒绝/已取消退款或 `credit_note_refund` 审批数据时拒绝执行。
 - `000033_payment_unallocate_approval`：审批流程/请求文档类型增加 `payment_unallocate`；新增收付款反核销审批意图表 `finance_payment_unallocation_requests`（待审批/已执行/已拒绝/已取消、同收付款最多一个待审批部分唯一索引、收付款外键）。Down 在存在待审批意图或 `payment_unallocate` 审批流程/审批请求数据时拒绝执行。
+- `000034_operation_approval`：审批流程/请求文档类型增加 `sales_shipment`、`purchase_receipt`、`sales_return`、`purchase_return`、`gl_period_reopen`、`cost_period_reopen`；新增通用审批操作意图表 `approval_operation_requests`（payload/金额/原因、状态 `pending_approval/executed/rejected/cancelled`、同一 `(tenant_id, document_type, source_id)` 最多一个待审批意图的部分唯一索引）。Down 在存在操作意图行或新 6 类型审批流程/审批请求数据时拒绝执行，否则删除表并恢复迁移 33 的文档类型 CHECK。
 - 迁移由 `cmd/migrate` 执行，使用 `golang-migrate`，SQL 文件通过 `embed` 打进二进制。
 - 所有业务表遵循 `tenant_id` 非空、唯一键带租户、外键尽量带租户的原则。
 

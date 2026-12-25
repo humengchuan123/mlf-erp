@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -311,6 +311,10 @@ pnpm test:api:stage4b2a
 # Resets its dedicated mlf_erp_stage4b2b_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4b2b
 
+# Stage 4B-2C API integration test (shipment/receipt/return/period reopen approval workflows)
+# Resets its dedicated mlf_erp_stage4b2c_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4b2c
+
 # Stage 4C API integration test (cost adjustments, valuation, COGS, reconciliation)
 # Resets its dedicated mlf_erp_stage4c_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4c
@@ -531,7 +535,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 审批请求 DTO 增加 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by`；列表、详情、待办一致。流程配置支持单据类型“贷项退款”；SDK/OpenAPI 1.7.0/前端待办和贷项页同步。
 - 典型错误：400 `APPROVAL_EXECUTOR_NOT_FOUND` / `REASON_REQUIRED`；403 `FORBIDDEN` / `NOT_APPROVER` / `SELF_APPROVAL`；409 `REFUND_APPROVAL_PENDING` / `REFUND_NOT_PENDING` / `NO_PENDING_APPROVAL` / `INVALID_STATUS` / `APPROVAL_NO_APPROVER`；401/404 沿用通用错误。
 - API 测试命令：`pnpm test:api:stage4b2a`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2a_test`，执行 migrate/seed/demo 并在端口 18100 启动 API；完整干净库回归使用独立数据库运行 Stage 3B–4B2A。
-- 已知限制：本阶段仅覆盖贷项退款；反核销由 4B-2B 接入，销售发货、采购收货、退货和期间重开审批留到 4B-2C。无申请人自行撤回/委托/并行/会签/通知/流程版本历史；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，余额不足/期间关闭时审批可先通过但执行失败；待审批预览金额可能因执行时余额变化而不同；退款仍为一次性终态，不支持反冲；通用审批动作仅单级顺序流程。
+- 已知限制：本阶段仅覆盖贷项退款；反核销、销售发货、采购收货、销售/采购退货和期间重开审批已分别由 Stage 4B-2B/4B-2C 接入。无申请人自行撤回/委托/并行/会签/通知/流程版本历史；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，余额不足/期间关闭时审批可先通过但执行失败；待审批预览金额可能因执行时余额变化而不同；退款仍为一次性终态，不支持反冲；通用审批动作仅单级顺序流程。
 
 ### Stage 4B-2B 收付款反核销审批
 
@@ -550,7 +554,25 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 审批请求 DTO 的 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by` 在列表、详情、待办一致；流程配置、待办页（含撤回申请/放弃执行/重试取消，取消失败提示“取消执行失败：...，请在详情中重试取消”）和收付款页支持 `payment_unallocate`，反核销返回 202 时提示“已提交反核销审批，审批通过后执行”；SDK/OpenAPI 1.8.0 同步。
 - 典型错误：400 `REASON_REQUIRED` / `APPROVAL_EXECUTOR_NOT_FOUND`；403 `FORBIDDEN` / `NOT_APPROVER` / `SELF_APPROVAL`；409 `UNALLOCATE_APPROVAL_PENDING` / `UNALLOCATE_NOT_PENDING` / `NO_PENDING_APPROVAL` / `INVALID_STATUS` / `APPROVAL_NO_APPROVER` / `PERIOD_CLOSED` / `ALLOCATION_NOT_FOUND` / `IDEMPOTENCY_CONFLICT`；401/404 沿用通用错误。
 - API 测试命令：`pnpm test:api:stage4b2b`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2b_test`，执行 migrate/seed/demo 并在端口 18101 启动 API（`TestStage4B2B` 共 19 个子测试）；完整干净库回归使用独立数据库运行 Stage 3B–4B2B。
-- 已知限制：本阶段仅覆盖收付款反核销审批；销售发货、采购收货、销售/采购退货和期间重开审批留到 4B-2C。反核销仍为按发票整行、不支持部分金额，不支持撤销/反向恢复；已反核销只能重新核销；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，取消失败可重试 `/cancel`；待审批期间阻塞该收付款新增核销，可能影响并行操作；通用审批动作仅单级顺序流程，无申请人自行撤回，审批动作串行化使用独立锁连接（进程内最多 8 个并行锁）直至执行完成。
+- 已知限制：本阶段仅覆盖收付款反核销审批；销售发货、采购收货、销售/采购退货和期间重开审批已由 Stage 4B-2C 接入。反核销仍为按发票整行、不支持部分金额，不支持撤销/反向恢复；已反核销只能重新核销；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，取消失败可重试 `/cancel`；待审批期间阻塞该收付款新增核销，可能影响并行操作；通用审批动作仅单级顺序流程，无申请人自行撤回，审批动作串行化使用独立锁连接（进程内最多 8 个并行锁）直至执行完成。
+
+### Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）
+
+- 迁移 34：`approval_flows.document_type` / `approval_requests.document_type` 增加 `sales_shipment`、`purchase_receipt`、`sales_return`、`purchase_return`、`gl_period_reopen`、`cost_period_reopen`；新增通用操作意图表 `erp.approval_operation_requests`（payload、金额/本位币、原因、状态 `pending_approval/executed/rejected/cancelled`、同一 `(tenant_id, document_type, source_id)` 最多一个待审批意图的部分唯一索引）。Down 在存在意图行或 6 新类型审批数据时拒绝回滚。
+- 6 类业务操作匹配启用流程时，先执行只读准备校验并创建 `pending_approval` 操作意图与审批请求，不产生任何业务/库存/发票/GL/期间副作用，返回 202 通用待审批响应：
+  `{status:"pending_approval", document_type, document_code, source_id, request_id, amount, base_amount, currency, approval_pending:true}`。
+  `request_id` 是操作意图 ID（审批请求 `document_id`），不是审批请求 ID。期间重开金额/本位币为 `0.0000`、币种 `CNY`、`document_code` 为 `YYYY-MM`。
+- 无匹配流程保持原 201（发货/收货/退货）或 200（期间重开）行为与错误码，且不创建操作意图；GL 期间已 open 时保持 legacy 200 no-op 不创建意图，成本期间非 closed 保持 409 `CONFLICT`（原因/UUID 校验先于审批门）。
+- 待审批期间同一源单据同类型再次申请返回 409 `SALES_SHIPMENT_APPROVAL_PENDING` / `PURCHASE_RECEIPT_APPROVAL_PENDING` / `SALES_RETURN_APPROVAL_PENDING` / `PURCHASE_RETURN_APPROVAL_PENDING` / `GL_PERIOD_REOPEN_APPROVAL_PENDING` / `COST_PERIOD_REOPEN_APPROVAL_PENDING`（无意图直接路径也由事务守卫阻塞）；拒绝/取消后解除阻塞并可重新申请。
+- 通用审批 `/approvals/requests/:id/approve|reject|execute|cancel` 执行器以申请人身份/数据范围重放保存的 payload 执行一次原业务事务：发货（库存扣减、库存流水、应收发票、凭证、订单 `shipped`）、收货（库存增加/移动平均、应付发票、凭证、订单 `received`）、销售退货（`returned_qty`、库存回库、贷项单、发票冲减、凭证）、采购退货（`returned_qty`、库存出库/成本校验、贷项单、应付冲减、凭证）、GL 期间重开（期间 open、`reopened_by` 为申请人、反关账/FX 冲回凭证）、成本期间重开（期间 open、`reopened_by/reopen_reason`、差异冲回凭证）。业务仓储在同一事务内锁定并校验意图仍 pending、完成后置 `executed`；已执行重复 `/execute` 幂等。
+- 拒绝/取消仅更新意图为 `rejected`/`cancelled`，无业务/库存/发票/GL/期间副作用；取消预检阻止取消已 executed/rejected 意图；`approved/failed` 请求可 `/cancel` 放弃并解除阻塞，取消失败重试机制沿用通用审批。
+- 执行失败（如成本期间关闭导致发货/收货失败、GL 期间关闭导致成本差异冲回失败）整体回滚，意图保持 pending 并继续阻塞，审批请求为 `approved` + `execution_status=failed`、记录 `execution_error`、不写执行时间/人，HTTP 200；修复（重开成本/GL 期间）后 `/execute` 重试成功一次且不重复副作用，或 `/cancel` 取消。
+- 幂等：6 个端点（含 `/finance/periods/:id/reopen`、`/inventory/cost-periods/:id/reopen`）均纳入 `Idempotency-Key` 保护；202 待审批同 key 同体重放不新增意图/审批请求，同 key 异体 409 `IDEMPOTENCY_CONFLICT`。
+- 审计：申请写 `sales.shipment.create_request`、`purchase.receipt.create_request`、`sales.return.create_request`、`purchase.return.create_request`、`finance.period.reopen_request`、`inventory.cost_period.reopen_request`；无流程保留原 `*.create`/`finance.period.reopen`/`inventory.cost_period.reopen` 动作；审批动作写 `approval.request.approve/reject/execute/cancel`。
+- 权限不变：发货 `sales.order.write`、收货 `purchase.order.write`、销售退货 `sales.return.write`、采购退货 `purchase.return.write`、GL 期间重开 `finance.period.close`、成本期间重开 `inventory.cost.close`；通用审批动作要求 `system.approval.act`。流程配置/待办、SDK/OpenAPI 1.9.0/前端 6 个相关页面同步：202 待审批时提示“已提交发货/收货/销售退货/采购退货/反关账/成本期间重开审批，审批通过后执行”并刷新，待办页支持新类型及重试/取消。
+- 典型错误：400 `REASON_REQUIRED`/`BAD_REQUEST`/`APPROVAL_NO_APPROVER`（仅申请人步骤）；403 `FORBIDDEN`/`SELF_APPROVAL`/`NOT_APPROVER`；404 `NOT_FOUND`；409 6 个 `*_APPROVAL_PENDING`、`INVALID_STATUS`、`COST_PERIOD_CLOSED`、`PERIOD_CLOSED`、`IDEMPOTENCY_CONFLICT` 等。
+- API 测试命令：`pnpm test:api:stage4b2c`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4b2c_test`，migrate/seed/demo 后在端口 18102 启动 API，运行 `TestStage4B2C` 14 个顶层子测试；完整干净库回归使用独立数据库。
+- 已知限制：仅支持单级顺序通用审批；无申请人自行撤回、委托、并行/会签、通知、流程版本、超时处理；整单申请不支持按行部分审批；已执行操作不可撤销/反冲；审批通过后执行是独立事务，准备时金额/成本/日期/汇率为快照、执行以事务内重算与校验为准，执行期间期间关闭/库存不足/成本或期间异常会使执行 `failed`（需修复后重试或取消）；待审批期间阻塞同源单据同类型操作，其他源单据/订单取消不受阻塞；通用审批动作在请求级数据库会话锁内串行（独立锁连接，进程内最多 8 并行），审批请求列表 N+1 既有性能限制未处理。
 
 ### Stage 4C-1 成本调整与存货对账
 
@@ -606,7 +628,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4B-2B/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4B-2B/4B-2C/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步
