@@ -571,7 +571,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 审计：申请写 `sales.shipment.create_request`、`purchase.receipt.create_request`、`sales.return.create_request`、`purchase.return.create_request`、`finance.period.reopen_request`、`inventory.cost_period.reopen_request`；无流程保留原 `*.create`/`finance.period.reopen`/`inventory.cost_period.reopen` 动作；审批动作写 `approval.request.approve/reject/execute/cancel`。
 - 权限不变：发货 `sales.order.write`、收货 `purchase.order.write`、销售退货 `sales.return.write`、采购退货 `purchase.return.write`、GL 期间重开 `finance.period.close`、成本期间重开 `inventory.cost.close`；通用审批动作要求 `system.approval.act`。流程配置/待办、SDK/OpenAPI 1.9.0/前端 6 个相关页面同步：202 待审批时提示“已提交发货/收货/销售退货/采购退货/反关账/成本期间重开审批，审批通过后执行”并刷新，待办页支持新类型及重试/取消。
 - 典型错误：400 `REASON_REQUIRED`/`BAD_REQUEST`/`APPROVAL_NO_APPROVER`（仅申请人步骤）；403 `FORBIDDEN`/`SELF_APPROVAL`/`NOT_APPROVER`；404 `NOT_FOUND`；409 6 个 `*_APPROVAL_PENDING`、`INVALID_STATUS`、`COST_PERIOD_CLOSED`、`PERIOD_CLOSED`、`IDEMPOTENCY_CONFLICT` 等。
-- API 测试命令：`pnpm test:api:stage4b2c`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4b2c_test`，migrate/seed/demo 后在端口 18102 启动 API，运行 `TestStage4B2C` 14 个顶层子测试；完整干净库回归使用独立数据库。
+- API 测试命令：`pnpm test:api:stage4b2c`。脚本 DROP/CREATE 专用库 `mlf_erp_stage4b2c_test`，migrate/seed/demo 后在端口 18102 启动 API，运行 `TestStage4B2C` 16 个顶层子测试；完整干净库回归使用独立数据库。
 - 已知限制：仅支持单级顺序通用审批；无申请人自行撤回、委托、并行/会签、通知、流程版本、超时处理；整单申请不支持按行部分审批；已执行操作不可撤销/反冲；审批通过后执行是独立事务，准备时金额/成本/日期/汇率为快照、执行以事务内重算与校验为准，执行期间期间关闭/库存不足/成本或期间异常会使执行 `failed`（需修复后重试或取消）；待审批期间阻塞同源单据同类型操作，其他源单据/订单取消不受阻塞；通用审批动作在请求级数据库会话锁内串行（独立锁连接，进程内最多 8 并行），审批请求列表 N+1 既有性能限制未处理。
 
 ### Stage 4C-1 成本调整与存货对账
