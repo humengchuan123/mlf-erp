@@ -105,9 +105,18 @@
   - 允许 `status=approved` 且 `execution_status=failed` 的请求取消（如通过后执行失败被阻塞），同样调用 `ExecuteCancelled` 将意图标记 `cancelled`，解除收付款阻塞且不产生任何核销/发票/GL 变化。
   - 其他状态（包括 `approved/executed`、`rejected`、`cancelled`）->
     409 `INVALID_STATUS`；未注册执行器的文档类型（订单等）-> 400 `APPROVAL_EXECUTOR_NOT_FOUND`；取消成功/失败均记录 execution 字段与 `approval.request.cancel` 审计。
+  - 取消执行器失败时请求保持 `cancelled` + `execution_status=failed`、记录 `execution_error`；允许再次调用 `/cancel` 重试（`CancelByID` 对 `cancelled + execution_status=failed` 直接返回，不重复写 `cancel` 动作、不改 `completed_at`；重试成功记录 `executed` 并清空错误）。`approved + execution_status=failed` 且执行器取消失败后无 `/execute` 路径（仍非 `approved`）。
   - 未实现 `CancelExecutor` 的执行器回退调用 `ExecuteRejected`。
 
-### 5.3 通用审批动作
+### 5.3 动作串行化与并发
+
+- 通用审批动作（approve/reject/execute/cancel）在请求级数据库锁（PostgreSQL advisory xact lock，key 含租户与请求 ID）内执行：加锁后重新读取请求并校验状态，整个动作（含执行器与 `MarkExecution`/审计）完成后再释放锁；跨进程生效。
+- 因此 `/execute` 与 `/cancel`、最终 `/approve` 与 `/execute`、`/reject` 与 `/cancel` 对同一请求不会交错；只有一个动作能改变状态并执行副作用，其余返回 409 `INVALID_STATUS`（或相应状态冲突）。
+- 反核销在财务事务内再次校验并锁定审批意图：`PaymentRepository.Unallocate` 在 `ApprovalRequestID` 非空时对意图行 `SELECT ... FOR UPDATE`，仅 `pending_approval` 可继续（`executed` 幂等返回当前收付款、`cancelled/rejected` 返回 409 `UNALLOCATE_NOT_PENDING`），并在同一事务内把意图标记 `executed`、写 `executed_at/by`；取消/拒绝仅能原子更新 `pending_approval` 意图，因此即使绕过接口直接并发调用也不会在意图取消后生成反核销或凭证。
+- 退款执行/取消沿用退款行锁与条件更新（`ExecutePendingRefund` 锁退款行并校验 `pending_approval`，`SetRefundStatus` 仅从 `pending_approval` 更新），加上请求级动作锁后不会出现 `cancelled` 请求已过账退款的状态。
+- 动作锁持有独立的短连接事务直至执行器返回，是请求级串行化开销；高并发作用于同一请求时其余动作等待/冲突。
+
+### 5.4 通用审批动作
 
 复用 Stage 4B-2A 的 `/approvals/requests/:id/approve|reject|execute` 与执行器注册表，并新增 `/approvals/requests/:id/cancel`；`cmd/api` 为 `payment_unallocate` 注册执行器（approved -> ExecuteUnallocateRequest；rejected -> RejectUnallocateRequest；cancelled -> CancelUnallocateRequest）。`credit_note_refund` 同步支持取消（意图 cancelled）；订单/退款既有动作行为不变。
 
@@ -132,7 +141,8 @@
 ### 8.1 单元
 
 - 审批流程接受 `payment_unallocate`；执行器注册/查找；意图状态机/幂等恢复。
-- 通用审批取消：请求仓库 `CancelByID`（pending 可取消、approved+failed 可取消、其他状态 INVALID_STATUS、记录 `cancel` 动作）、执行器 `CancelExecutor` 调用或回退、空意见 `REASON_REQUIRED`、无执行器 `APPROVAL_EXECUTOR_NOT_FOUND`、无财务副作用。
+- 通用审批取消：请求仓库 `CancelByID`（pending 可取消、approved+failed 可取消、cancelled+failed 重试不重复写动作/不改 completed_at、其他状态 INVALID_STATUS、记录 `cancel` 动作）、执行器 `CancelExecutor` 调用或回退、空意见 `REASON_REQUIRED`、无执行器 `APPROVAL_EXECUTOR_NOT_FOUND`、无财务副作用。
+- 请求级动作锁 `WithActionLock` 服务委托；handler 在锁内重新读取请求并执行；取消失败后重试成功清空错误且不增加动作。
 
 ### 8.2 接口 `TestStage4B2B`
 
@@ -144,9 +154,10 @@
 5. 拒绝：意图 rejected，核销/发票/GL 不变；拒绝后可重新申请/核销。
 6. 自批/非审批人/NOT_APPROVER。
 7. 执行失败/重试与取消退出：关闭 GL 期间，审批通过 -> execution failed；重开期间 `/execute` -> executed；仅反核销一次、凭证不重复；另一请求在 failed 后调用 `/cancel`（含空意见 400、审批意见必填）-> 请求 `cancelled/executed`、意图 `cancelled`、无核销/发票/GL 副作用、阻塞解除、可重新申请/核销。
-8. 并发重复申请与并发审批只成功一次。
+8. 并发重复申请与并发审批只成功一次；对同一 `approved/failed` 请求并发 `/execute` 与 `/cancel` 时恰好一个成功（另一个 409 `INVALID_STATUS`），且 `cancelled` 请求绝无反核销/FX 反核销凭证副作用。
 9. 权限、幂等/冲突、无执行器拒绝、待审批请求取消、审计、列表/详情契约：`Idempotency-Key` 在 202 待审批路径同键同体重放 202 且不新增意图/审批请求，同键异体 409 `IDEMPOTENCY_CONFLICT`；订单类型调用 `/cancel` 返回 400 `APPROVAL_EXECUTOR_NOT_FOUND` 且无动作/状态变化；`pending` 请求 `/cancel` -> 请求/意图 cancelled 且无财务副作用；无执行器的审批请求无法通用审批；`approved/executed` 请求 `/cancel` -> 409 `INVALID_STATUS`。
-10. 清理流程/期间。
+10. 取消执行器失败重试：故障注入使首次 `/cancel` 执行失败 -> 200 `cancelled/failed`、无财务副作用、仅一条原始 `cancel` 动作；再次失败仍不重复动作；恢复后重试 `/cancel` -> 200 `cancelled/executed`、`execution_error=""`、动作仍为原始单条 `cancel`；已完成取消再调用返回 409 `INVALID_STATUS`。
+11. 清理流程/期间。
 
 ### 8.3 干净库
 
@@ -166,7 +177,7 @@
 
 - 仅反核销；发货/收货/退货/期间重开待 4B-2C。
 - 反核销仍为按发票整行、无恢复/撤销。
-- 执行是审批后独立事务，失败依赖 `/execute` 重试或 `/cancel` 取消释放阻塞。
+- 执行是审批后独立事务，失败依赖 `/execute` 重试或 `/cancel` 取消释放阻塞；取消执行器失败可重试 `/cancel`（重试不再新增 `cancel` 动作）。
 - 待审批期间阻塞该收付款新增核销，可能影响并行操作。
 - 审批请求无超时/超期自动状态（沿用既有审批模型，不设超时审批状态）；申请人撤回、委托、并行/会签、通知、流程版本历史不在本阶段。
 - 审批请求列表 N+1 等既有性能限制未处理。

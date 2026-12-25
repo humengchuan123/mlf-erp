@@ -124,9 +124,10 @@ func (s *PaymentService) ExecuteUnallocateRequest(ctx context.Context, requestID
 
 	allFilter := scope.Filter{TenantID: tenantID, DataScope: "all"}
 	_, err = s.payments.Unallocate(ctx, allFilter, tenantID, request.PaymentID, userID, domain.UnallocateInput{
-		InvoiceIDs:   request.InvoiceIDs,
-		ReversalDate: request.ReversalDate,
-		Reason:       request.Reason,
+		InvoiceIDs:        request.InvoiceIDs,
+		ReversalDate:      request.ReversalDate,
+		Reason:            request.Reason,
+		ApprovalRequestID: request.ID,
 	})
 	if err != nil {
 		if errors.Is(err, domain.ErrAllocationNotFound) || errors.Is(err, domain.ErrPaymentNotAllocated) {

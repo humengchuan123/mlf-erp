@@ -477,6 +477,37 @@ func (r *PaymentRepository) Unallocate(
 	}
 	defer tx.Rollback(ctx)
 
+	approvalRequestID := ""
+	if raw := strings.TrimSpace(input.ApprovalRequestID); raw != "" {
+		parsed, parseErr := uuid.Parse(raw)
+		if parseErr != nil {
+			return nil, domain.ErrInvalidInput
+		}
+		approvalRequestID = parsed.String()
+		var intentStatus string
+		err := tx.QueryRow(ctx, `
+			SELECT status
+			FROM erp.finance_payment_unallocation_requests
+			WHERE tenant_id = $1 AND id = $2 AND payment_id = $3
+			FOR UPDATE`, tenantID, approvalRequestID, paymentID).Scan(&intentStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("lock payment unallocation request: %w", err)
+		}
+		switch intentStatus {
+		case domain.PaymentUnallocationStatusExecuted:
+			// A concurrent executor already applied the reversal; roll back the
+			// empty transaction and return the current payment idempotently.
+			_ = tx.Rollback(ctx)
+			return r.Get(ctx, filter, tenantID, paymentID)
+		case domain.PaymentUnallocationStatusPendingApproval:
+		default:
+			return nil, domain.ErrUnallocateNotPending
+		}
+	}
+
 	args := []any{tenantID, paymentID}
 	where := "p.tenant_id = $1 AND p.id = $2"
 	appendScope(&where, &args, "p", filter)
@@ -789,6 +820,25 @@ func (r *PaymentRepository) Unallocate(
 
 	if err := glpost.CheckPeriodOpen(ctx, tx, tenantID, reversalDate); err != nil {
 		return nil, err
+	}
+
+	if approvalRequestID != "" {
+		var executedBy any
+		if strings.TrimSpace(userID) != "" {
+			executedBy = userID
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE erp.finance_payment_unallocation_requests
+			SET status = 'executed', executed_at = now(), executed_by = $3
+			WHERE tenant_id = $1 AND id = $2 AND status = 'pending_approval'`,
+			tenantID, approvalRequestID, executedBy,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("mark payment unallocation request executed: %w", mapDBError(err))
+		}
+		if tag.RowsAffected() != 1 {
+			return nil, domain.ErrUnallocateNotPending
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

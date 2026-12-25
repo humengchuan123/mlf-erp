@@ -29,26 +29,32 @@ func (h *Handler) approveRequest(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	actor := actorFromContext(ctx)
-	before := toRequestResponse(request)
 
-	final, err := h.requests.ApproveByID(ctx, request.ID, actor, comment)
-	if err != nil {
-		h.handleError(c, err)
-		return
-	}
-	if !final {
-		updated, getErr := h.requests.Get(ctx, request.ID)
-		if getErr != nil {
-			h.handleError(c, getErr)
-			return
+	h.runWithActionLock(c, request.ID, func(ctx context.Context) error {
+		current, err := h.requests.Get(ctx, request.ID)
+		if err != nil {
+			return err
 		}
-		recordAudit(c, h.audit, "approval.request.approve", "approval_request", request.ID, before, toRequestResponse(updated))
-		httpx.OK(c, toRequestResponse(updated))
-		return
-	}
+		before := toRequestResponse(current)
 
-	h.runExecution(c, request, actor.UserID, "approval.request.approve", before, func(ctx context.Context) error {
-		return executor.ExecuteApproved(ctx, request.DocumentID, request.ID)
+		final, err := h.requests.ApproveByID(ctx, current.ID, actor, comment)
+		if err != nil {
+			return err
+		}
+		if !final {
+			updated, err := h.requests.Get(ctx, current.ID)
+			if err != nil {
+				return err
+			}
+			recordAudit(c, h.audit, "approval.request.approve", "approval_request", current.ID, before, toRequestResponse(updated))
+			httpx.OK(c, toRequestResponse(updated))
+			return nil
+		}
+
+		h.runExecution(c, current, actor.UserID, "approval.request.approve", before, func(ctx context.Context) error {
+			return executor.ExecuteApproved(ctx, current.DocumentID, current.ID)
+		})
+		return nil
 	})
 }
 
@@ -69,15 +75,22 @@ func (h *Handler) rejectRequest(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	actor := actorFromContext(ctx)
-	before := toRequestResponse(request)
 
-	if err := h.requests.RejectByID(ctx, request.ID, actor, comment); err != nil {
-		h.handleError(c, err)
-		return
-	}
+	h.runWithActionLock(c, request.ID, func(ctx context.Context) error {
+		current, err := h.requests.Get(ctx, request.ID)
+		if err != nil {
+			return err
+		}
+		before := toRequestResponse(current)
 
-	h.runExecution(c, request, actor.UserID, "approval.request.reject", before, func(ctx context.Context) error {
-		return executor.ExecuteRejected(ctx, request.DocumentID, request.ID)
+		if err := h.requests.RejectByID(ctx, current.ID, actor, comment); err != nil {
+			return err
+		}
+
+		h.runExecution(c, current, actor.UserID, "approval.request.reject", before, func(ctx context.Context) error {
+			return executor.ExecuteRejected(ctx, current.DocumentID, current.ID)
+		})
+		return nil
 	})
 }
 
@@ -98,18 +111,25 @@ func (h *Handler) cancelRequest(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	actor := actorFromContext(ctx)
-	before := toRequestResponse(request)
 
-	if err := h.requests.CancelByID(ctx, request.ID, actor.UserID, comment); err != nil {
-		h.handleError(c, err)
-		return
-	}
-
-	h.runExecution(c, request, actor.UserID, "approval.request.cancel", before, func(ctx context.Context) error {
-		if cancelExecutor, ok := executor.(app.CancelExecutor); ok {
-			return cancelExecutor.ExecuteCancelled(ctx, request.DocumentID, request.ID)
+	h.runWithActionLock(c, request.ID, func(ctx context.Context) error {
+		current, err := h.requests.Get(ctx, request.ID)
+		if err != nil {
+			return err
 		}
-		return executor.ExecuteRejected(ctx, request.DocumentID, request.ID)
+		before := toRequestResponse(current)
+
+		if err := h.requests.CancelByID(ctx, current.ID, actor.UserID, comment); err != nil {
+			return err
+		}
+
+		h.runExecution(c, current, actor.UserID, "approval.request.cancel", before, func(ctx context.Context) error {
+			if cancelExecutor, ok := executor.(app.CancelExecutor); ok {
+				return cancelExecutor.ExecuteCancelled(ctx, current.DocumentID, current.ID)
+			}
+			return executor.ExecuteRejected(ctx, current.DocumentID, current.ID)
+		})
+		return nil
 	})
 }
 
@@ -118,22 +138,51 @@ func (h *Handler) executeRequest(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if request.Status != domain.RequestApproved {
-		h.handleError(c, domain.ErrInvalidStatus)
-		return
-	}
-	if request.ExecutionStatus == domain.ExecutionExecuted {
-		httpx.OK(c, toRequestResponse(request))
-		return
-	}
 
 	ctx := c.Request.Context()
 	actor := actorFromContext(ctx)
-	before := toRequestResponse(request)
 
-	h.runExecution(c, request, actor.UserID, "approval.request.execute", before, func(ctx context.Context) error {
-		return executor.ExecuteApproved(ctx, request.DocumentID, request.ID)
+	h.runWithActionLock(c, request.ID, func(ctx context.Context) error {
+		current, err := h.requests.Get(ctx, request.ID)
+		if err != nil {
+			return err
+		}
+		if current.Status != domain.RequestApproved {
+			return domain.ErrInvalidStatus
+		}
+		if current.ExecutionStatus == domain.ExecutionExecuted {
+			httpx.OK(c, toRequestResponse(current))
+			return nil
+		}
+		before := toRequestResponse(current)
+
+		h.runExecution(c, current, actor.UserID, "approval.request.execute", before, func(ctx context.Context) error {
+			return executor.ExecuteApproved(ctx, current.DocumentID, current.ID)
+		})
+		return nil
 	})
+}
+
+// runWithActionLock reloads the request and executes the action under a
+// database-scoped lock on the request, so approve/execute/cancel cannot
+// interleave finance side effects with another action's status transition.
+func (h *Handler) runWithActionLock(c *gin.Context, requestID string, fn func(ctx context.Context) error) {
+	ctx := c.Request.Context()
+	err := h.requests.WithActionLock(ctx, requestID, func() error {
+		if err := fn(ctx); err != nil {
+			h.handleError(c, err)
+		}
+		return nil
+	})
+	if err != nil {
+		h.log.Error("lock approval action failed",
+			"request_id", requestID,
+			"error", err,
+		)
+		if !c.Writer.Written() {
+			h.handleError(c, err)
+		}
+	}
 }
 
 func (h *Handler) loadExecutableRequest(c *gin.Context) (*domain.Request, app.Executor, bool) {

@@ -79,7 +79,8 @@
 
 ## 6. Task 5：测试/脚本/文档/干净库/报告
 
-- `TestStage4B2B` 独立库 `mlf_erp_stage4b2b_test`，端口 18101；覆盖设计 §8.2（含审核补充：202 幂等重放/冲突、取消 pending、取消 `approved/failed`、取消退款、订单无执行器通用动作拒绝）。
+- `TestStage4B2B` 独立库 `mlf_erp_stage4b2b_test`，端口 18101；覆盖设计 §8.2（含审核补充：202 幂等重放/冲突、取消 pending、取消 `approved/failed`、取消退款、并发 execute/cancel、取消失败重试、订单无执行器通用动作拒绝）。
+- 审批通用动作请求级动作锁/锁内重读与反核销事务内意图状态复核、退款行锁/取消重试路径。
 - 干净库 `mlf_erp_stage4b2b_clean`，Stage 3B–4B2B；数据核对。
 - README/finance/approval/roadmap/报告。
 
@@ -87,7 +88,7 @@
 
 - [ ] 待审批反核销无核销/发票/GL 副作用。
 - [ ] 通过执行一次；拒绝无副作用；失败可重试。
-- [ ] `pending` 或 `approved + execution_status=failed` 可通过通用 `/cancel` 取消并释放阻塞，无财务副作用；`credit_note_refund` 同步支持。
+- [ ] `pending` 或 `approved + execution_status=failed` 可通过通用 `/cancel` 取消并释放阻塞，无财务副作用；`credit_note_refund` 同步支持；取消失败可重试；并发 `/execute` 与 `/cancel` 只有一个生效。
 - [ ] 待审批阻止同收付款核销/再次反核销。
 - [ ] 无流程 200 兼容；通用端点/权限/自批/无执行器拒绝正确；202 路径 `Idempotency-Key` 重放/冲突覆盖。
 - [ ] SDK/OpenAPI/前端/文档。

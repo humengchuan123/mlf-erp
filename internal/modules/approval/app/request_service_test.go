@@ -478,6 +478,38 @@ func TestRequestServiceCancelByIDDelegates(t *testing.T) {
 	}
 }
 
+func TestRequestServiceWithActionLockDelegates(t *testing.T) {
+	requestRepo := newFakeRequestRepo()
+	service := NewRequestService(newFakeFlowRepo(), requestRepo)
+
+	called := 0
+	if err := service.WithActionLock(testContext(), "req-exact", func() error {
+		called++
+		return nil
+	}); err != nil {
+		t.Fatalf("WithActionLock() error = %v", err)
+	}
+	if called != 1 {
+		t.Fatalf("WithActionLock() callback calls = %d, want 1", called)
+	}
+	if len(requestRepo.actionLockCalls) != 1 {
+		t.Fatalf("WithActionLock() repo calls = %d, want 1", len(requestRepo.actionLockCalls))
+	}
+	call := requestRepo.actionLockCalls[0]
+	if call.tenantID != "tenant-1" || call.requestID != "req-exact" {
+		t.Fatalf("unexpected WithActionLock call: %+v", call)
+	}
+
+	boom := errors.New("lock failed")
+	requestRepo.actionLockErr = boom
+	if err := service.WithActionLock(testContext(), "req-exact", func() error {
+		t.Fatal("callback must not run when locking fails")
+		return nil
+	}); !errors.Is(err, boom) {
+		t.Fatalf("WithActionLock() error = %v, want lock error", err)
+	}
+}
+
 func TestRequestServiceMarkExecutionDelegates(t *testing.T) {
 	requestRepo := newFakeRequestRepo()
 	service := NewRequestService(newFakeFlowRepo(), requestRepo)

@@ -537,9 +537,11 @@ paths:
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
         (such as `credit_note_refund` and `payment_unallocate`) are supported. A non-empty
-        `comment` is required. Allowed when the request is `pending`, or when it is
+        `comment` is required. Allowed when the request is `pending`, when it is
         `approved` with `execution_status=failed` (an escape path for requests whose
-        post-approval execution could not complete); other statuses return INVALID_STATUS.
+        post-approval execution could not complete), or when it is `cancelled` with
+        `execution_status=failed` (retrying the cancellation executor without recording
+        another cancel action); other statuses return INVALID_STATUS.
         On cancellation the request becomes `cancelled` with `completed_at` set and a
         `cancel` action recorded. The executor cancellation hook runs (`ExecuteCancelled`
         when implemented, otherwise `ExecuteRejected` as fallback), and its outcome is

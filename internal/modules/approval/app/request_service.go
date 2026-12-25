@@ -154,6 +154,12 @@ func (s *RequestService) MarkExecution(ctx context.Context, requestID, status, e
 	return s.requests.MarkExecution(ctx, currentTenantID(ctx), requestID, status, errMsg, actorID)
 }
 
+// WithActionLock serializes approval actions on one request across the whole
+// handler action, including post-approval executor side effects.
+func (s *RequestService) WithActionLock(ctx context.Context, requestID string, fn func() error) error {
+	return s.requests.WithActionLock(ctx, currentTenantID(ctx), requestID, fn)
+}
+
 func (s *RequestService) CancelByID(ctx context.Context, requestID, actorID, reason string) error {
 	return s.requests.CancelByID(ctx, currentTenantID(ctx), requestID, actorID, reason)
 }

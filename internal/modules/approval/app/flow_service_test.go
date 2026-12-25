@@ -240,6 +240,11 @@ type markExecutionCall struct {
 	actorID   string
 }
 
+type actionLockCall struct {
+	tenantID  string
+	requestID string
+}
+
 type cancelByIDCall struct {
 	tenantID  string
 	requestID string
@@ -261,6 +266,7 @@ type fakeRequestRepo struct {
 	cancelErr          error
 	cancelByIDErr      error
 	markExecutionErr   error
+	actionLockErr      error
 	createCalls        int
 	listPendingCalls   int
 	approveCalls       []approveCall
@@ -268,6 +274,7 @@ type fakeRequestRepo struct {
 	cancelCalls        []cancelCall
 	cancelByIDCalls    []cancelByIDCall
 	markExecutionCalls []markExecutionCall
+	actionLockCalls    []actionLockCall
 	listPendingResult  []*domain.Request
 	lastListFilter     scope.Filter
 	lastListPage       int
@@ -439,6 +446,14 @@ func (r *fakeRequestRepo) MarkExecution(_ context.Context, tenantID, requestID, 
 		tenantID: tenantID, requestID: requestID, status: status, errMsg: errMsg, actorID: actorID,
 	})
 	return r.markExecutionErr
+}
+
+func (r *fakeRequestRepo) WithActionLock(_ context.Context, tenantID, requestID string, fn func() error) error {
+	r.actionLockCalls = append(r.actionLockCalls, actionLockCall{tenantID: tenantID, requestID: requestID})
+	if r.actionLockErr != nil {
+		return r.actionLockErr
+	}
+	return fn()
 }
 
 func (r *fakeRequestRepo) addPending(request *domain.Request) {

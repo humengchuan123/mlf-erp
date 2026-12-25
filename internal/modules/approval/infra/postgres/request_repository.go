@@ -289,6 +289,29 @@ func (r *RequestRepository) Reject(
 	return err
 }
 
+func (r *RequestRepository) WithActionLock(
+	ctx context.Context,
+	tenantID, requestID string,
+	fn func() error,
+) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin approval action lock: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	key := "approval-request-action:" + tenantID + ":" + requestID
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+		return fmt.Errorf("lock approval request action: %w", err)
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("unlock approval request action: %w", err)
+	}
+	return nil
+}
+
 func (r *RequestRepository) MarkExecution(
 	ctx context.Context,
 	tenantID, requestID, status, errMsg, actorID string,
@@ -472,6 +495,11 @@ func (r *RequestRepository) CancelByID(
 		FOR UPDATE`, tenantID, requestID))
 	if err != nil {
 		return err
+	}
+	if request.Status == domain.RequestCancelled && request.ExecutionStatus == domain.ExecutionFailed {
+		// Retry a failed cancellation executor without recording a duplicate
+		// cancel action or changing the original completion time.
+		return nil
 	}
 	allowed := request.Status == domain.RequestPending ||
 		(request.Status == domain.RequestApproved && request.ExecutionStatus == domain.ExecutionFailed)

@@ -86,7 +86,9 @@ type fakeActionRequestRepo struct {
 	approveCalls    []actionCall
 	rejectCalls     []actionCall
 	cancelByIDCalls []cancelByIDCall
+	actionLockCalls []cancelByIDCall
 	markCalls       []markActionCall
+	actionLockErr   error
 }
 
 func newFakeActionRequestRepo(requests ...*domain.Request) *fakeActionRequestRepo {
@@ -184,6 +186,16 @@ func (r *fakeActionRequestRepo) CancelByDocument(context.Context, string, domain
 	return nil
 }
 
+func (r *fakeActionRequestRepo) WithActionLock(_ context.Context, tenantID, requestID string, fn func() error) error {
+	r.actionLockCalls = append(r.actionLockCalls, cancelByIDCall{
+		tenantID: tenantID, requestID: requestID,
+	})
+	if r.actionLockErr != nil {
+		return r.actionLockErr
+	}
+	return fn()
+}
+
 func (r *fakeActionRequestRepo) CancelByID(_ context.Context, tenantID, requestID, actorID, reason string) error {
 	r.cancelByIDCalls = append(r.cancelByIDCalls, cancelByIDCall{
 		tenantID: tenantID, requestID: requestID, actorID: actorID, reason: reason,
@@ -194,6 +206,11 @@ func (r *fakeActionRequestRepo) CancelByID(_ context.Context, tenantID, requestI
 	request, ok := r.requests[requestID]
 	if !ok || request.TenantID != tenantID {
 		return domain.ErrNotFound
+	}
+	if request.Status == domain.RequestCancelled && request.ExecutionStatus == domain.ExecutionFailed {
+		// Retry a failed cancellation executor without recording a duplicate
+		// cancel action.
+		return nil
 	}
 	allowed := request.Status == domain.RequestPending ||
 		(request.Status == domain.RequestApproved && request.ExecutionStatus == domain.ExecutionFailed)
@@ -843,6 +860,61 @@ func TestActionHandlerCancelExecutionFailureRecordsFailed(t *testing.T) {
 	}
 	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionFailed || repo.markCalls[0].errMsg != "cancel upstream failed" {
 		t.Fatalf("mark calls = %+v, want one failed with error", repo.markCalls)
+	}
+}
+
+func TestActionHandlerCancelRetriesCancelledFailedRequest(t *testing.T) {
+	request := actionTestRequest()
+	request.Status = domain.RequestCancelled
+	request.ExecutionStatus = domain.ExecutionFailed
+	request.ExecutionError = "cancel upstream failed"
+	now := time.Unix(1700000100, 0)
+	request.CompletedAt = &now
+	request.Actions = []domain.Action{{
+		ID:        "cancel-action",
+		TenantID:  "tenant-1",
+		RequestID: request.ID,
+		StepNo:    1,
+		Action:    domain.ActionCancel,
+		ActorID:   "user-1",
+		Comment:   "original cancel",
+		CreatedAt: now,
+	}}
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeCancelExecutor{}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"retry cancel"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeActionResponse(t, rec)
+	if data.Status != string(domain.RequestCancelled) {
+		t.Fatalf("status = %q, want cancelled", data.Status)
+	}
+	if data.ExecutionStatus != domain.ExecutionExecuted {
+		t.Fatalf("execution_status = %q, want executed", data.ExecutionStatus)
+	}
+	if data.ExecutionError != "" {
+		t.Fatalf("execution_error = %q, want cleared", data.ExecutionError)
+	}
+	if data.ExecutedAt == nil || data.ExecutedBy != "user-1" {
+		t.Fatalf("executed_at/by = %v/%q, want timestamp/user-1", data.ExecutedAt, data.ExecutedBy)
+	}
+	if len(data.Actions) != 1 {
+		t.Fatalf("actions = %+v, want the original single cancel action", data.Actions)
+	}
+	if action := data.Actions[0]; action.Comment != "original cancel" || action.Action != string(domain.ActionCancel) {
+		t.Fatalf("unexpected cancel action after retry: %+v", action)
+	}
+	if len(repo.actionLockCalls) != 1 || repo.actionLockCalls[0].requestID != request.ID {
+		t.Fatalf("action lock calls = %+v, want one for request", repo.actionLockCalls)
+	}
+	if len(repo.cancelByIDCalls) != 1 || len(executor.cancelledCalls) != 1 {
+		t.Fatalf("cancel calls = repo:%d executor:%d, want 1/1", len(repo.cancelByIDCalls), len(executor.cancelledCalls))
+	}
+	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted || repo.markCalls[0].errMsg != "" {
+		t.Fatalf("mark calls = %+v, want one executed with cleared error", repo.markCalls)
 	}
 }
 

@@ -440,11 +440,12 @@ func TestExecuteUnallocateRequestSuccess(t *testing.T) {
 			repo.lastUnallocTen, repo.lastUnallocPay, repo.lastUnallocUsr)
 	}
 	if repo.lastUnallocIn.Reason != "wrong allocation" ||
+		repo.lastUnallocIn.ApprovalRequestID != testUnallocateRequestID ||
 		!repo.lastUnallocIn.ReversalDate.Equal(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)) ||
 		len(repo.lastUnallocIn.InvoiceIDs) != 2 ||
 		repo.lastUnallocIn.InvoiceIDs[0] != testUnallocateInvoiceA ||
 		repo.lastUnallocIn.InvoiceIDs[1] != testUnallocateInvoiceB {
-		t.Fatalf("ExecuteUnallocateRequest() input = %+v, want stored request fields", repo.lastUnallocIn)
+		t.Fatalf("ExecuteUnallocateRequest() input = %+v, want stored request fields with approval request id", repo.lastUnallocIn)
 	}
 	if repo.markCalls != 1 || repo.lastMarkTen != "tenant-1" || repo.lastMarkID != testUnallocateRequestID ||
 		repo.lastMarkStat != domain.PaymentUnallocationStatusExecuted || repo.lastMarkUsr != "user-1" {

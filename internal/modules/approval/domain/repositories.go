@@ -29,6 +29,7 @@ type RequestRepository interface {
 	CancelByDocument(ctx context.Context, tenantID string, documentType DocumentType, documentID, actorID, reason string) error
 	CancelByID(ctx context.Context, tenantID, requestID, actorID, reason string) error
 	MarkExecution(ctx context.Context, tenantID, requestID, status, errMsg, actorID string) error
+	WithActionLock(ctx context.Context, tenantID, requestID string, fn func() error) error
 }
 
 type ApproverValidator interface {

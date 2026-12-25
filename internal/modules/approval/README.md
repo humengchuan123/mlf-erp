@@ -100,8 +100,8 @@ type CancelExecutor interface {
 - 非最后一步通过返回 200 `status:"pending"`、`execution_status:"none"`，不调用执行器。
 - 最终通过：执行器成功则请求 `approved` + `execution_status:"executed"`，记录 `executed_at/executed_by`；失败则请求仍为 `approved` + `execution_status:"failed"`，记录 `execution_error`，不写 `executed_at/executed_by`，响应仍为 200（不返回 5xx），可调用 `/execute` 重试或 `/cancel` 取消。
 - 拒绝：请求 `rejected`；执行器成功记录 `execution_status:"executed"`，失败记录 `failed`；拒绝原因空白返回 400 `REASON_REQUIRED`。
-- 取消：仅允许 `pending` 的请求或 `approved` 且 `execution_status=failed` 的请求；请求置 `cancelled` 并记录 `cancel` 动作，`completed_at` 写入；随后执行 `ExecuteCancelled`（未实现则回退 `ExecuteRejected`），成功记录 `execution_status:"executed"`、`executed_at/executed_by` 并清空 `execution_error`；失败记录 `execution_status:"failed"`，响应仍为 200。其他状态（含 `approved/executed`、`rejected`、`cancelled`）返回 409 `INVALID_STATUS`；取消意见空白返回 400 `REASON_REQUIRED`。该路径用于放弃待审批申请或审批已通过但执行失败、无法再拒绝的请求，取消不产生业务/财务副作用（由执行器保证）。
-- `/execute` 仅允许 `status=approved` 且未 `executed`；已 `executed` 的请求重复调用直接返回当前请求（幂等，不重复执行/审计）。
+- 取消：仅允许 `pending` 的请求、`approved` 且 `execution_status=failed` 的请求，或 `cancelled` 且 `execution_status=failed` 的失败取消重试；新取消将请求置 `cancelled` 并记录 `cancel` 动作、`completed_at`（重试不重复写动作、不改 `completed_at`）；随后执行 `ExecuteCancelled`（未实现则回退 `ExecuteRejected`），成功记录 `execution_status:"executed"`、`executed_at/executed_by` 并清空 `execution_error`；失败记录 `execution_status:"failed"` 与错误，响应仍为 200，可再次 `/cancel` 重试。其他状态（含 `approved/executed`、`rejected`、`cancelled/executed`）返回 409 `INVALID_STATUS`；取消意见空白返回 400 `REASON_REQUIRED`。该路径用于放弃待审批申请、审批已通过但执行失败、或取消失败后的重试，不产生业务/财务副作用（由执行器保证）。
+- 串行化：所有通用动作（approve/reject/execute/cancel）在请求级数据库锁（PostgreSQL advisory xact lock，按租户+请求 ID）内执行，加锁后重新读取并校验请求，涵盖执行器调用与 `MarkExecution`；同一请求的 `/execute` 与 `/cancel` 等并发动作只有一个能生效，其他返回 409 `INVALID_STATUS`。`/execute` 仅允许 `status=approved` 且未 `executed`；已 `executed` 的请求重复调用直接返回当前请求（幂等，不重复执行/审计）。
 - 执行器失败只影响 `execution_status/execution_error`，审批状态不回滚；业务副作用由执行器自行事务回滚。审计动作 `approval.request.approve/reject/execute/cancel`。
 
 ### 贷项退款审批（credit_note_refund）
@@ -118,7 +118,8 @@ type CancelExecutor interface {
 - 最终通过执行 finance 执行器：以审批授权范围执行现有反核销事务（删除选中发票核销行、恢复收付款与发票余额/状态、按需生成 `fx_settlement_reversal` 凭证），成功后意图标记 `executed` 并记录 `executed_at/by`；同一意图重复执行幂等。
 - 执行失败（如 GL 期间关闭）整体回滚，意图保持 `pending_approval` 且继续阻塞，审批请求为 `approved` + `execution_status=failed`、记录 `execution_error` 且不写 `executed_at/by`，响应仍为 200，可调用 `/execute` 重试。
 - 拒绝执行 finance 执行器：意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或核销。
-- 取消执行 finance 执行器：意图标记 `cancelled`，不修改核销、发票或 GL；`pending` 请求或审批已通过但执行失败（`approved + execution_status=failed`）的请求均可通过 `POST /approvals/requests/:id/cancel`（body `{comment}` 必填）取消，请求转 `cancelled` 并记录 `cancel` 动作，解除收付款阻塞且无财务副作用，取消后可重新申请或核销。
+- 取消执行 finance 执行器：意图标记 `cancelled`，不修改核销、发票或 GL；`pending` 请求或审批已通过但执行失败（`approved + execution_status=failed`）的请求均可通过 `POST /approvals/requests/:id/cancel`（body `{comment}` 必填）取消，请求转 `cancelled` 并记录 `cancel` 动作，解除收付款阻塞且无财务副作用，取消后可重新申请或核销。若取消执行器失败，请求保持 `cancelled/failed`，可再次调用同一 `/cancel` 重试（不重复写 `cancel` 动作），成功后清空错误。
+- 串行化：通用审批动作在请求级数据库锁内执行；同时反核销事务内对审批意图行加锁并再次校验 `pending_approval`、在同一事务标记 `executed`，因此并发 `/execute` 与 `/cancel` 只有一个生效，不会出现已取消请求仍生成反核销/凭证。
 - 待审批期间对同一收付款重复反核销或新增核销返回 409 `UNALLOCATE_APPROVAL_PENDING`；申请接口仍由 `finance.payment.reverse` 保护，通用审批动作要求 `system.approval.act`。详见 `internal/modules/finance/README.md`。
 
 ## 错误码

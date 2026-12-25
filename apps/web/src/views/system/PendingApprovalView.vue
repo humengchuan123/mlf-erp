@@ -124,7 +124,7 @@
           :loading="saving"
           @click="openCancel(detail)"
         >
-          {{ detail.status === 'approved' ? '放弃执行' : '撤回申请' }}
+          {{ cancelActionLabel(detail) }}
         </el-button>
         <el-button
           v-if="detail && canRetryExecution(detail)"
@@ -259,7 +259,16 @@ function canRetryExecution(row: ApprovalRequest) {
 
 function canCancel(row: ApprovalRequest | null) {
   if (!row || !usesGenericApproval(row.document_type) || !canApprove(row)) return false
-  return row.status === 'pending' || (row.status === 'approved' && row.execution_status === 'failed')
+  return (
+    row.status === 'pending' ||
+    (row.status === 'approved' && row.execution_status === 'failed') ||
+    (row.status === 'cancelled' && row.execution_status === 'failed')
+  )
+}
+
+function cancelActionLabel(row: ApprovalRequest) {
+  if (row.status === 'cancelled') return '重试取消'
+  return row.status === 'approved' ? '放弃执行' : '撤回申请'
 }
 
 const requests = ref<ApprovalRequest[]>([])
@@ -461,7 +470,7 @@ async function submitCancel() {
     cancelVisible.value = false
     if (result.execution_status === 'failed') {
       ElMessage.warning(
-        `申请已取消，但执行失败：${result.execution_error || '请稍后重试'}`
+        `取消执行失败：${result.execution_error || '请在详情中重试取消'}`
       )
     } else {
       ElMessage.success('申请已取消')

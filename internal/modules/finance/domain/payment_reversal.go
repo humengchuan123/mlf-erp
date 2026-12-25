@@ -58,6 +58,10 @@ type UnallocateInput struct {
 	InvoiceIDs   []string
 	ReversalDate time.Time
 	Reason       string
+	// ApprovalRequestID, when set by the approval executor, is the pending
+	// finance unallocation intent that must be re-checked and marked executed
+	// inside the same reversal transaction.
+	ApprovalRequestID string
 }
 
 // PaymentUnallocationRequest is a pending or completed unallocation approval
