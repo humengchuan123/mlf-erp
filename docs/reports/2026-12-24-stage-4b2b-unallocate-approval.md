@@ -2,10 +2,10 @@
 
 > 日期：2026-12-24（2026-12-25 多轮审核复审修复）
 > 分支：`stage-4b2b-unallocate-approval`
-> 功能 HEAD：本次提交（设计/计划 `cf4fda8`；迁移/审批/财务/HTTP `b36ab57`；SDK/OpenAPI/前端 `852dee9`；接口测试/脚本/文档/初始报告 `8e336b9`；首轮审核修复 `890e82e` + `d1be338`；第二轮修复 `bd9a7cd` + 本次提交）
+> 功能/修复 HEAD：`19e380b`（设计/计划 `cf4fda8`；迁移/审批/财务/HTTP `b36ab57`；SDK/OpenAPI/前端 `852dee9`；接口测试/脚本/文档/初始报告 `8e336b9`；首轮审核修复 `890e82e` + `d1be338`；第二轮修复 `bd9a7cd`；第三轮修复 `19e380b`）
 > 设计：`docs/superpowers/specs/2026-12-24-stage-4b2b-unallocate-approval-design.md`
 > 计划：`docs/superpowers/plans/2026-12-24-stage-4b2b-unallocate-approval.md`
-> 状态：实现、单元测试、专用库接口测试、脚本、文档、干净库回归与数据核对完成；首轮与第二轮审核缺口均已修复，第三轮规格/质量审核缺口（锁连接池自死锁、提交后错误与取消预检、重试提示/文档/断言）已修复，等待最终复审与用户审阅。
+> 状态：实现、单元测试、专用库接口测试、脚本、文档、干净库回归与数据核对完成；最终规格复核 **SPEC COMPLIANT**、最终质量复核 **APPROVED**（`19e380b`），待用户审阅。
 
 ---
 
@@ -53,7 +53,8 @@
 | 通用审批取消动作（仓库 `CancelByID`、`CancelExecutor`、handler、SDK/OpenAPI、审批单元测试） | `890e82e` |
 | 首轮审核修复：finance 执行器 `ExecuteCancelled` 适配、15 个接口子测试、待办页取消 UI、设计 §6 修正、文档与报告更新 | `d1be338` |
 | 第二轮审核修复：请求级动作锁（后改为独立锁连接）、反核销事务内意图状态复核、`cancelled/failed` 取消重试、待办页重试取消、17 个接口子测试 | `bd9a7cd` |
-| 第三轮审核修复：独立锁连接（不占主池、进程内 8 并行）与 12 并发取消压力测试；反核销事务内读取结果并移除提交后 mark；`CancelGuard` 取消预检及 finance 校验；取消失败组合提示与精确断言；`completed_at` 断言；触发器故障重试测试；文档/OpenAPI 修正；19 个接口子测试 | 本次提交 `fix(stage-4b2b): harden approval cancellation and lock isolation` |
+| 第三轮审核修复：独立锁连接（不占主池、进程内 8 并行）与 12 并发取消压力测试；反核销事务内读取结果并移除提交后 mark；`CancelGuard` 取消预检及 finance 校验；取消失败组合提示与精确断言；`completed_at` 断言；触发器故障重试测试；文档/OpenAPI 修正；19 个接口子测试 | `19e380b` |
+| 最终复审结论回填 | 本次提交 `docs(stage-4b2b): record final approval review verdicts` |
 
 ## 2. 数据模型与迁移 33
 
@@ -261,14 +262,14 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
   - 第二轮修复（`bd9a7cd`）：动作锁、反核销事务内意图状态复核、`CancelByID` 重试不重复动作、前端“重试取消”、17 个接口子测试与 handler/service 单元测试。
   - 第三轮规格审核（`bd9a7cd`）：**ISSUES**——(1) 动作锁事务占用主连接池连接，回调再取主池连接，在主池耗尽时自死锁；响应在提交前写出；(2) 设计 §5.2 仍写 `cancelled` 一律 409，OpenAPI 409 描述遗漏 `cancelled+failed` 重试；(3) 设计声称仓储 `CancelByID` 重试不改 `completed_at` 有单测但无仓储测试且接口/handler 未断言 `completed_at` 不变。
   - 第三轮质量审核（`bd9a7cd`）：**CHANGES REQUIRED**——(1) 主池自死锁与响应早于提交问题，需非占用主池的锁方案与压力测试；(2) 反核销提交后仍可能因 `r.Get` 或冗余 `MarkUnallocationStatus` 失败把已提交执行报告为 failed，且取消可作用于意图已 executed 的请求导致 `cancelled/failed` 卡死；(3) 取消失败提示 `result.execution_error || '请在详情中重试取消'` 在错误非空时省略了重试指引，前端断言过弱。
-  - 第三轮修复（本次提交）：
+  - 第三轮修复（`19e380b`）：
     - 动作锁改为独立于应用主连接池的专用会话锁连接（进程内信号量 8 并行，关闭连接即释放），不再占用/等待主池连接，消除自死锁；新增 12 并发 `/cancel`（> 默认 `DB_MAX_CONNS=10`）压力子测试，验证 1 成功 + 11 冲突且无副作用。
     - `PaymentRepository.Unallocate` 在事务内读取返回收付款（提交后无读取/写入），服务层移除冗余 `MarkUnallocationStatus(executed)`；执行器成功路径不再存在提交后失败点。
     - 新增 `CancelGuard` 预检与 finance `ValidateCancelUnallocateRequest`/`ValidateCancelRefund`，handler 在状态转换前调用；已 `executed`/`rejected` 意图与 `posted`/`rejected` 退款对应请求取消返回 409 `INVALID_STATUS` 且请求不变；新增接口子测试与 handler/service 单元测试。
     - 前端取消失败提示改为 `取消执行失败：${result.execution_error || '未知错误'}，请在详情中重试取消`；`check-frontend` 断言完整模板字符串。
     - 取消失败重试接口测试改用临时数据库触发器制造瞬时失败（意图保持 pending，预检通过）；handler 与接口测试均断言 `completed_at` 原值不变、动作仍为原始单条 `cancel`。
     - 设计/OpenAPI/README/路线图/报告修正 `cancelled/executed` 与 `cancelled+failed` 重试、独立锁连接、取消预检、提交后语义及 19 个子测试说明。
-  - 最终复审：待复审（规格与质量）。
+  - 最终复审（`19e380b`）：规格 **SPEC COMPLIANT**；质量 **APPROVED**。
 - 建议审阅重点关注：
   - 202 待审批响应中的 `request_id` 是 finance 意图 ID（审批请求 `document_id`），不是审批请求 ID；测试按此从待办/请求列表取审批请求 ID，并在 README/报告中说明。
   - 禁止自批：仅申请人用户步骤的流程在申请阶段按既有 `ResolveApprovalSteps` 返回 409 `APPROVAL_NO_APPROVER` 并取消意图；两步混合流程覆盖跳过申请人步骤及通用 approve 返回 403 `SELF_APPROVAL`。
@@ -307,6 +308,6 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - [x] 专用库接口测试两次与 Stage 3B–4B2B 干净库全链路通过，数据核对通过。
 - [x] 静态检查全部通过。
 - [x] 首轮规格复审（`d1be338`：SPEC COMPLIANT）。
-- [ ] 最终规格复审（待进行）。
-- [ ] 最终质量复审（待进行）。
+- [x] 最终规格复审（`19e380b`：SPEC COMPLIANT）。
+- [x] 最终质量复审（`19e380b`：APPROVED）。
 - [ ] 用户审阅。
