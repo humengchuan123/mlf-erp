@@ -170,6 +170,8 @@ func main() {
 	approvalValidator := approvalpostgres.NewValidator(db)
 	approvalFlowService := approvalapp.NewFlowService(approvalFlowRepository, approvalValidator)
 	approvalRequestService := approvalapp.NewRequestService(approvalFlowRepository, approvalRequestRepository)
+	approvalIntentRepository := approvalpostgres.NewOperationIntentRepository(db)
+	approvalIntentService := approvalapp.NewIntentService(approvalIntentRepository)
 	approvalExecutors := approvalapp.NewExecutorRegistry()
 
 	exchangeRateRepository := financepostgres.NewExchangeRateRepository(db)
@@ -186,7 +188,11 @@ func main() {
 	receiptService := app.NewReceiptService(purchaseRepository, codeRuleService, exchangeRateRepository)
 	purchaseReturnRepository := purchasepostgres.NewReturnRepository(db)
 	purchaseReturnService := app.NewReturnService(purchaseReturnRepository, codeRuleService)
-	purchasehttp.Register(protected, orderService, receiptService, purchaseReturnService, approvalRequestService, auditService, log)
+	purchaseOperationService := app.NewOperationApprovalService(approvalIntentService, receiptService, purchaseReturnService)
+	purchasehttp.Register(
+		protected, orderService, receiptService, purchaseReturnService,
+		approvalRequestService, approvalIntentService, purchaseOperationService, auditService, log,
+	)
 
 	inventoryRepository := inventorypostgres.NewQueryRepository(db)
 	inventoryService := inventoryapp.NewQueryService(inventoryRepository)
@@ -199,7 +205,11 @@ func main() {
 
 	inventoryCostPeriodRepository := inventorypostgres.NewCostPeriodRepository(db, codeRuleService)
 	inventoryCostPeriodService := inventoryapp.NewCostPeriodService(inventoryCostPeriodRepository)
-	inventoryhttp.RegisterCostPeriod(protected, inventoryCostPeriodService, auditService, log)
+	inventoryCostPeriodOperationService := inventoryapp.NewOperationApprovalService(approvalIntentService, inventoryCostPeriodService)
+	inventoryhttp.RegisterCostPeriod(
+		protected, inventoryCostPeriodService,
+		approvalRequestService, approvalIntentService, inventoryCostPeriodOperationService, auditService, log,
+	)
 
 	salesRepository := salespostgres.NewRepository(db)
 	salesOrderService := salesapp.NewOrderService(
@@ -214,7 +224,11 @@ func main() {
 	salesShipmentService := salesapp.NewShipmentService(salesRepository, codeRuleService, exchangeRateRepository)
 	returnRepository := salespostgres.NewReturnRepository(db)
 	returnService := salesapp.NewReturnService(returnRepository, codeRuleService)
-	saleshttp.Register(protected, salesOrderService, salesShipmentService, returnService, approvalRequestService, auditService, log)
+	salesOperationService := salesapp.NewOperationApprovalService(approvalIntentService, salesShipmentService, returnService)
+	saleshttp.Register(
+		protected, salesOrderService, salesShipmentService, returnService,
+		approvalRequestService, approvalIntentService, salesOperationService, auditService, log,
+	)
 
 	invoiceRepository := financepostgres.NewInvoiceRepository(db)
 	creditNoteRepository := financepostgres.NewCreditNoteRepository(db)
@@ -225,7 +239,6 @@ func main() {
 	exchangeRateService := financeapp.NewExchangeRateService(exchangeRateRepository)
 	approvalExecutors.Register(approvaldomain.DocumentCreditNoteRefund, refundApprovalExecutor{service: creditNoteService})
 	approvalExecutors.Register(approvaldomain.DocumentPaymentUnallocate, unallocateApprovalExecutor{service: paymentService})
-	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, approvalExecutors, auditService, log)
 	financehttp.Register(protected, invoiceService, creditNoteService, approvalRequestService, paymentService, exchangeRateService, auditService, log)
 
 	glAccountRepository := glpostgres.NewAccountRepository(db)
@@ -235,10 +248,44 @@ func main() {
 	glDimensionRepository := glpostgres.NewDimensionRepository(db)
 	glAccountService := glapp.NewAccountService(glAccountRepository)
 	glPeriodService := glapp.NewPeriodService(glPeriodRepository, codeRuleService)
+	glPeriodOperationService := glapp.NewOperationApprovalService(approvalIntentService, glPeriodService)
 	glVoucherService := glapp.NewVoucherService(glVoucherRepository, codeRuleService)
 	glReportService := glapp.NewReportService(glReportRepository)
 	glDimensionService := glapp.NewDimensionService(glDimensionRepository)
-	glhttp.Register(protected, glAccountService, glPeriodService, glVoucherService, glReportService, glDimensionService, auditService, log)
+	glhttp.Register(
+		protected, glAccountService, glPeriodService, glVoucherService, glReportService, glDimensionService,
+		approvalRequestService, approvalIntentService, glPeriodOperationService, auditService, log,
+	)
+
+	approvalExecutors.Register(approvaldomain.DocumentSalesShipment, approvalapp.NewOperationExecutor(approvalIntentService,
+		func(ctx context.Context, intentID string) error {
+			_, err := salesOperationService.ExecuteShipment(ctx, intentID)
+			return err
+		}))
+	approvalExecutors.Register(approvaldomain.DocumentSalesReturn, approvalapp.NewOperationExecutor(approvalIntentService,
+		func(ctx context.Context, intentID string) error {
+			_, err := salesOperationService.ExecuteReturn(ctx, intentID)
+			return err
+		}))
+	approvalExecutors.Register(approvaldomain.DocumentPurchaseReceipt, approvalapp.NewOperationExecutor(approvalIntentService,
+		func(ctx context.Context, intentID string) error {
+			_, err := purchaseOperationService.ExecuteReceipt(ctx, intentID)
+			return err
+		}))
+	approvalExecutors.Register(approvaldomain.DocumentPurchaseReturn, approvalapp.NewOperationExecutor(approvalIntentService,
+		func(ctx context.Context, intentID string) error {
+			_, err := purchaseOperationService.ExecuteReturn(ctx, intentID)
+			return err
+		}))
+	approvalExecutors.Register(approvaldomain.DocumentGLPeriodReopen, approvalapp.NewOperationExecutor(approvalIntentService,
+		func(ctx context.Context, intentID string) error {
+			return glPeriodOperationService.ExecuteReopen(ctx, intentID)
+		}))
+	approvalExecutors.Register(approvaldomain.DocumentCostPeriodReopen, approvalapp.NewOperationExecutor(approvalIntentService,
+		func(ctx context.Context, intentID string) error {
+			return inventoryCostPeriodOperationService.ExecuteReopen(ctx, intentID)
+		}))
+	approvalhttp.Register(protected, approvalFlowService, approvalRequestService, approvalExecutors, auditService, log)
 
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,
