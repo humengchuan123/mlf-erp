@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 )
 
 // OperationExecutor applies a generic operation approval intent by delegating
@@ -40,6 +41,7 @@ func (e *OperationExecutor) ExecuteApproved(ctx context.Context, documentID, req
 	if e.execute == nil {
 		return nil
 	}
+	ctx = approvalintent.WithExecutor(ctx, currentUserID(ctx))
 	return e.execute(ctx, documentID)
 }
 

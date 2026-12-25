@@ -18,6 +18,25 @@ var (
 	ErrNotPending      = errors.New("operation approval intent is not pending")
 )
 
+type executorContextKey struct{}
+
+// WithExecutor records the approval executor (approver) so business
+// transactions can mark the intent executed_by with the approver identity
+// while still writing business rows with the requester's identity.
+func WithExecutor(ctx context.Context, userID string) context.Context {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, executorContextKey{}, userID)
+}
+
+// ExecutorFrom returns the approval executor recorded by WithExecutor.
+func ExecutorFrom(ctx context.Context) string {
+	userID, _ := ctx.Value(executorContextKey{}).(string)
+	return userID
+}
+
 // Querier is the subset of pgx used by HasPending. Both a pool and a
 // transaction satisfy it.
 type Querier interface {
@@ -68,6 +87,9 @@ func MarkExecuted(ctx context.Context, tx pgx.Tx, tenantID, intentID, userID str
 }
 
 func markExecuted(ctx context.Context, q execQuerier, tenantID, intentID, userID string) error {
+	if executor := ExecutorFrom(ctx); executor != "" {
+		userID = executor
+	}
 	var executedBy any
 	if strings.TrimSpace(userID) != "" {
 		executedBy = userID
