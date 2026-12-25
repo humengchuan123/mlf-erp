@@ -7,33 +7,35 @@ import (
 )
 
 type Receipt struct {
-	ID               string
-	TenantID         string
-	OrgID            string
-	Code             string
-	OrderID          string
-	OrderCode        string
-	SupplierName     string
-	WarehouseID      string
-	WarehouseName    string
-	ReceiptDate      time.Time
-	Status           string
-	PriceIncludesTax bool
-	ExchangeRate     decimal.Decimal
-	NetAmount        decimal.Decimal
-	TaxAmount        decimal.Decimal
-	GrossAmount      decimal.Decimal
-	BaseNetAmount    decimal.Decimal
-	BaseTaxAmount    decimal.Decimal
-	BaseTotalAmount  decimal.Decimal
-	Remark           string
-	CreatedBy        string
-	CreatedAt        time.Time
-	PayableID        string
-	PayableCode      string
-	PayableDueDate   time.Time
-	VoucherCode      string
-	Lines            []*ReceiptLine
+	ID                string
+	TenantID          string
+	OrgID             string
+	Code              string
+	OrderID           string
+	OrderCode         string
+	Currency          string
+	SupplierName      string
+	WarehouseID       string
+	WarehouseName     string
+	ReceiptDate       time.Time
+	Status            string
+	PriceIncludesTax  bool
+	ExchangeRate      decimal.Decimal
+	NetAmount         decimal.Decimal
+	TaxAmount         decimal.Decimal
+	GrossAmount       decimal.Decimal
+	BaseNetAmount     decimal.Decimal
+	BaseTaxAmount     decimal.Decimal
+	BaseTotalAmount   decimal.Decimal
+	Remark            string
+	CreatedBy         string
+	CreatedAt         time.Time
+	PayableID         string
+	PayableCode       string
+	PayableDueDate    time.Time
+	VoucherCode       string
+	ApprovalRequestID string
+	Lines             []*ReceiptLine
 }
 
 type ReceiptLine struct {

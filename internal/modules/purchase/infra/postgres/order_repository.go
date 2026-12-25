@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
@@ -203,6 +205,25 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 		return fmt.Errorf("begin receive: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if receipt.ApprovalRequestID != "" {
+		if err := approvalintent.LockPending(
+			ctx, tx, receipt.TenantID, receipt.ApprovalRequestID,
+			string(approvaldomain.DocumentPurchaseReceipt), receipt.OrderID,
+		); err != nil {
+			return err
+		}
+	} else {
+		pending, err := approvalintent.HasPending(
+			ctx, tx, receipt.TenantID, string(approvaldomain.DocumentPurchaseReceipt), receipt.OrderID, "",
+		)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return domain.ErrReceiptApprovalPending
+		}
+	}
 
 	if err := costperiod.EnsureOpen(ctx, tx, receipt.TenantID, receipt.ReceiptDate); err != nil {
 		return err
@@ -410,6 +431,14 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 		receipt.TenantID, receipt.OrderID, string(newStatus), receipt.CreatedBy,
 	); err != nil {
 		return fmt.Errorf("update order after receive: %w", err)
+	}
+
+	if receipt.ApprovalRequestID != "" {
+		if err := approvalintent.MarkExecuted(
+			ctx, tx, receipt.TenantID, receipt.ApprovalRequestID, receipt.CreatedBy,
+		); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

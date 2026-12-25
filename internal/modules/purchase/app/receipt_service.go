@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -36,8 +37,57 @@ type ReceiveInput struct {
 	Lines        []ReceiveLineInput
 }
 
-func (s *ReceiptService) Receive(ctx context.Context, orderID string, input ReceiveInput) (*domain.Receipt, error) {
-	tenantID, _, userID := tenantActor(ctx)
+type ReceiptApprovalDraft struct {
+	OrgID               string
+	SourceID            string
+	DocumentCode        string
+	Currency            string
+	RequestedAmount     decimal.Decimal
+	RequestedBaseAmount decimal.Decimal
+	Reason              string
+	Payload             []byte
+}
+
+type receiptApprovalPayload struct {
+	OrderID      string                `json:"order_id"`
+	ReceiptDate  string                `json:"receipt_date"`
+	ExchangeRate string                `json:"exchange_rate"`
+	Remark       string                `json:"remark"`
+	Lines        []receiptApprovalLine `json:"lines"`
+}
+
+type receiptApprovalLine struct {
+	OrderLineID string `json:"order_line_id"`
+	Quantity    string `json:"quantity"`
+}
+
+type computedReceiptLine struct {
+	orderLine       *domain.OrderLine
+	quantity        decimal.Decimal
+	amount          decimal.Decimal
+	taxAmount       decimal.Decimal
+	grossAmount     decimal.Decimal
+	baseAmount      decimal.Decimal
+	baseTaxAmount   decimal.Decimal
+	baseGrossAmount decimal.Decimal
+}
+
+type receiptComputation struct {
+	order          *domain.Order
+	receiptDate    time.Time
+	exchangeRate   decimal.Decimal
+	remark         string
+	lines          []computedReceiptLine
+	netTotal       decimal.Decimal
+	taxTotal       decimal.Decimal
+	grossTotal     decimal.Decimal
+	baseNetTotal   decimal.Decimal
+	baseTaxTotal   decimal.Decimal
+	baseGrossTotal decimal.Decimal
+}
+
+func (s *ReceiptService) computeReceipt(ctx context.Context, orderID string, input ReceiveInput) (*receiptComputation, error) {
+	tenantID, _, _ := tenantActor(ctx)
 	filter := scope.FromActor(ctx, tenantID)
 	order, err := s.orders.Get(ctx, filter, tenantID, orderID)
 	if err != nil {
@@ -81,14 +131,13 @@ func (s *ReceiptService) Receive(ctx context.Context, orderID string, input Rece
 		return nil, err
 	}
 
-	receiptID := uuid.NewString()
-	receiptLines := make([]*domain.ReceiptLine, 0, len(lineIDs))
-	netTotal := decimal.Zero
-	taxTotal := decimal.Zero
-	grossTotal := decimal.Zero
-	baseNetTotal := decimal.Zero
-	baseTaxTotal := decimal.Zero
-	baseGrossTotal := decimal.Zero
+	comp := &receiptComputation{
+		order:        order,
+		receiptDate:  receiptDate,
+		exchangeRate: exchangeRate,
+		remark:       strings.TrimSpace(input.Remark),
+		lines:        make([]computedReceiptLine, 0, len(lineIDs)),
+	}
 	for _, lineID := range lineIDs {
 		orderLine := lineByID[lineID]
 		quantity := requested[lineID]
@@ -102,29 +151,101 @@ func (s *ReceiptService) Receive(ctx context.Context, orderID string, input Rece
 		baseNet := result.Net.Mul(exchangeRate).Round(4)
 		baseGross := result.Gross.Mul(exchangeRate).Round(4)
 		baseTax := baseGross.Sub(baseNet).Round(4)
-		netTotal = netTotal.Add(result.Net)
-		taxTotal = taxTotal.Add(result.Tax)
-		grossTotal = grossTotal.Add(result.Gross)
-		baseNetTotal = baseNetTotal.Add(baseNet)
-		baseTaxTotal = baseTaxTotal.Add(baseTax)
-		baseGrossTotal = baseGrossTotal.Add(baseGross)
+		comp.netTotal = comp.netTotal.Add(result.Net)
+		comp.taxTotal = comp.taxTotal.Add(result.Tax)
+		comp.grossTotal = comp.grossTotal.Add(result.Gross)
+		comp.baseNetTotal = comp.baseNetTotal.Add(baseNet)
+		comp.baseTaxTotal = comp.baseTaxTotal.Add(baseTax)
+		comp.baseGrossTotal = comp.baseGrossTotal.Add(baseGross)
+		comp.lines = append(comp.lines, computedReceiptLine{
+			orderLine:       orderLine,
+			quantity:        quantity,
+			amount:          result.Net,
+			taxAmount:       result.Tax,
+			grossAmount:     result.Gross,
+			baseAmount:      baseNet,
+			baseTaxAmount:   baseTax,
+			baseGrossAmount: baseGross,
+		})
+	}
+	return comp, nil
+}
+
+func (s *ReceiptService) PrepareReceiptApproval(ctx context.Context, orderID string, input ReceiveInput) (*ReceiptApprovalDraft, error) {
+	comp, err := s.computeReceipt(ctx, orderID, input)
+	if err != nil {
+		return nil, err
+	}
+	payloadLines := make([]receiptApprovalLine, 0, len(comp.lines))
+	for _, line := range comp.lines {
+		payloadLines = append(payloadLines, receiptApprovalLine{
+			OrderLineID: line.orderLine.ID,
+			Quantity:    line.quantity.String(),
+		})
+	}
+	payload, err := json.Marshal(receiptApprovalPayload{
+		OrderID:      comp.order.ID,
+		ReceiptDate:  comp.receiptDate.Format("2006-01-02"),
+		ExchangeRate: comp.exchangeRate.String(),
+		Remark:       comp.remark,
+		Lines:        payloadLines,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ReceiptApprovalDraft{
+		OrgID:               comp.order.OrgID,
+		SourceID:            comp.order.ID,
+		DocumentCode:        comp.order.Code,
+		Currency:            comp.order.Currency,
+		RequestedAmount:     comp.grossTotal.Round(4),
+		RequestedBaseAmount: comp.baseGrossTotal.Round(4),
+		Reason:              "",
+		Payload:             payload,
+	}, nil
+}
+
+func (s *ReceiptService) Receive(ctx context.Context, orderID string, input ReceiveInput) (*domain.Receipt, error) {
+	return s.receive(ctx, orderID, input, "")
+}
+
+func (s *ReceiptService) ReceiveForApproval(ctx context.Context, orderID string, input ReceiveInput, intentID string) (*domain.Receipt, error) {
+	return s.receive(ctx, orderID, input, intentID)
+}
+
+func (s *ReceiptService) receive(
+	ctx context.Context,
+	orderID string,
+	input ReceiveInput,
+	approvalRequestID string,
+) (*domain.Receipt, error) {
+	tenantID, _, userID := tenantActor(ctx)
+	comp, err := s.computeReceipt(ctx, orderID, input)
+	if err != nil {
+		return nil, err
+	}
+	order := comp.order
+
+	receiptID := uuid.NewString()
+	receiptLines := make([]*domain.ReceiptLine, 0, len(comp.lines))
+	for _, line := range comp.lines {
 		receiptLines = append(receiptLines, &domain.ReceiptLine{
 			ID:              uuid.NewString(),
 			TenantID:        tenantID,
 			ReceiptID:       receiptID,
-			OrderLineID:     orderLine.ID,
-			MaterialID:      orderLine.MaterialID,
-			MaterialName:    orderLine.MaterialName,
-			Quantity:        quantity,
-			UnitPrice:       orderLine.UnitPrice,
-			TaxRateID:       orderLine.TaxRateID,
-			TaxRate:         orderLine.TaxRate,
-			Amount:          result.Net,
-			TaxAmount:       result.Tax,
-			GrossAmount:     result.Gross,
-			BaseAmount:      baseNet,
-			BaseTaxAmount:   baseTax,
-			BaseGrossAmount: baseGross,
+			OrderLineID:     line.orderLine.ID,
+			MaterialID:      line.orderLine.MaterialID,
+			MaterialName:    line.orderLine.MaterialName,
+			Quantity:        line.quantity,
+			UnitPrice:       line.orderLine.UnitPrice,
+			TaxRateID:       line.orderLine.TaxRateID,
+			TaxRate:         line.orderLine.TaxRate,
+			Amount:          line.amount,
+			TaxAmount:       line.taxAmount,
+			GrossAmount:     line.grossAmount,
+			BaseAmount:      line.baseAmount,
+			BaseTaxAmount:   line.baseTaxAmount,
+			BaseGrossAmount: line.baseGrossAmount,
 		})
 	}
 
@@ -141,36 +262,38 @@ func (s *ReceiptService) Receive(ctx context.Context, orderID string, input Rece
 		return nil, err
 	}
 	receipt := &domain.Receipt{
-		ID:               receiptID,
-		TenantID:         tenantID,
-		OrgID:            order.OrgID,
-		Code:             code,
-		OrderID:          order.ID,
-		OrderCode:        order.Code,
-		SupplierName:     order.SupplierName,
-		WarehouseID:      order.WarehouseID,
-		WarehouseName:    order.WarehouseName,
-		ReceiptDate:      receiptDate,
-		Status:           "posted",
-		PriceIncludesTax: order.PriceIncludesTax,
-		ExchangeRate:     exchangeRate,
-		NetAmount:        netTotal.Round(4),
-		TaxAmount:        taxTotal.Round(4),
-		GrossAmount:      grossTotal.Round(4),
-		BaseNetAmount:    baseNetTotal.Round(4),
-		BaseTaxAmount:    baseTaxTotal.Round(4),
-		BaseTotalAmount:  baseGrossTotal.Round(4),
-		Remark:           strings.TrimSpace(input.Remark),
-		CreatedBy:        userID,
-		CreatedAt:        time.Now(),
-		PayableID:        uuid.NewString(),
-		PayableCode:      payableCode,
-		PayableDueDate:   receiptDate.AddDate(0, 0, 30),
-		VoucherCode:      voucherCode,
-		Lines:            receiptLines,
+		ID:                receiptID,
+		TenantID:          tenantID,
+		OrgID:             order.OrgID,
+		Code:              code,
+		OrderID:           order.ID,
+		OrderCode:         order.Code,
+		Currency:          order.Currency,
+		SupplierName:      order.SupplierName,
+		WarehouseID:       order.WarehouseID,
+		WarehouseName:     order.WarehouseName,
+		ReceiptDate:       comp.receiptDate,
+		Status:            "posted",
+		PriceIncludesTax:  order.PriceIncludesTax,
+		ExchangeRate:      comp.exchangeRate,
+		NetAmount:         comp.netTotal.Round(4),
+		TaxAmount:         comp.taxTotal.Round(4),
+		GrossAmount:       comp.grossTotal.Round(4),
+		BaseNetAmount:     comp.baseNetTotal.Round(4),
+		BaseTaxAmount:     comp.baseTaxTotal.Round(4),
+		BaseTotalAmount:   comp.baseGrossTotal.Round(4),
+		Remark:            comp.remark,
+		CreatedBy:         userID,
+		CreatedAt:         time.Now(),
+		PayableID:         uuid.NewString(),
+		PayableCode:       payableCode,
+		PayableDueDate:    comp.receiptDate.AddDate(0, 0, 30),
+		VoucherCode:       voucherCode,
+		ApprovalRequestID: approvalRequestID,
+		Lines:             receiptLines,
 	}
 
-	if err := s.orders.Receive(ctx, filter, receipt); err != nil {
+	if err := s.orders.Receive(ctx, scope.FromActor(ctx, tenantID), receipt); err != nil {
 		return nil, err
 	}
 	return receipt, nil

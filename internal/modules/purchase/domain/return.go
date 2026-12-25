@@ -76,14 +76,15 @@ type ReturnLineInput struct {
 }
 
 type ReturnCreateParams struct {
-	ReceiptID      string
-	ReturnDate     time.Time
-	Reason         string
-	Remark         string
-	Lines          []ReturnLineInput
-	ReturnCode     string
-	CreditNoteCode string
-	VoucherCode    string
+	ReceiptID         string
+	ReturnDate        time.Time
+	Reason            string
+	Remark            string
+	Lines             []ReturnLineInput
+	ReturnCode        string
+	CreditNoteCode    string
+	VoucherCode       string
+	ApprovalRequestID string
 }
 
 func BuildReturnLines(receipt *Receipt, inputs []ReturnLineInput) ([]*PurchaseReturnLine, error) {

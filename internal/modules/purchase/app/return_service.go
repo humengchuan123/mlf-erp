@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/shopspring/decimal"
 )
 
 type ReturnService struct {
@@ -26,7 +28,49 @@ type ReturnInput struct {
 	Lines      []domain.ReturnLineInput
 }
 
+type ReturnApprovalDraft struct {
+	OrgID               string
+	SourceID            string
+	DocumentCode        string
+	Currency            string
+	RequestedAmount     decimal.Decimal
+	RequestedBaseAmount decimal.Decimal
+	Reason              string
+	Payload             []byte
+}
+
+type purchaseReturnApprovalPayload struct {
+	ReceiptID  string                       `json:"receipt_id"`
+	ReturnDate string                       `json:"return_date"`
+	Reason     string                       `json:"reason"`
+	Remark     string                       `json:"remark"`
+	Lines      []purchaseReturnApprovalLine `json:"lines"`
+}
+
+type purchaseReturnApprovalLine struct {
+	ReceiptLineID string `json:"receipt_line_id"`
+	Quantity      string `json:"quantity"`
+}
+
 func (s *ReturnService) Create(ctx context.Context, receiptID string, input ReturnInput) (*domain.PurchaseReturn, error) {
+	return s.create(ctx, receiptID, input, "")
+}
+
+func (s *ReturnService) CreateForApproval(
+	ctx context.Context,
+	receiptID string,
+	input ReturnInput,
+	intentID string,
+) (*domain.PurchaseReturn, error) {
+	return s.create(ctx, receiptID, input, intentID)
+}
+
+func (s *ReturnService) create(
+	ctx context.Context,
+	receiptID string,
+	input ReturnInput,
+	approvalRequestID string,
+) (*domain.PurchaseReturn, error) {
 	tenantID, _, userID := tenantActor(ctx)
 	receiptID = strings.TrimSpace(receiptID)
 	if receiptID == "" {
@@ -55,15 +99,85 @@ func (s *ReturnService) Create(ctx context.Context, receiptID string, input Retu
 	}
 
 	return s.returns.Create(ctx, scope.FromActor(ctx, tenantID), tenantID, userID, domain.ReturnCreateParams{
-		ReceiptID:      receiptID,
-		ReturnDate:     returnDate,
-		Reason:         strings.TrimSpace(input.Reason),
-		Remark:         strings.TrimSpace(input.Remark),
-		Lines:          input.Lines,
-		ReturnCode:     returnCode,
-		CreditNoteCode: creditNoteCode,
-		VoucherCode:    voucherCode,
+		ReceiptID:         receiptID,
+		ReturnDate:        returnDate,
+		Reason:            strings.TrimSpace(input.Reason),
+		Remark:            strings.TrimSpace(input.Remark),
+		Lines:             input.Lines,
+		ReturnCode:        returnCode,
+		CreditNoteCode:    creditNoteCode,
+		VoucherCode:       voucherCode,
+		ApprovalRequestID: approvalRequestID,
 	})
+}
+
+func (s *ReturnService) PrepareReturnApproval(
+	ctx context.Context,
+	receiptID string,
+	input ReturnInput,
+) (*ReturnApprovalDraft, error) {
+	tenantID, _, _ := tenantActor(ctx)
+	receiptID = strings.TrimSpace(receiptID)
+	if receiptID == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	if _, err := uuid.Parse(receiptID); err != nil {
+		return nil, domain.ErrInvalidInput
+	}
+
+	returnDate := input.ReturnDate
+	if returnDate.IsZero() {
+		returnDate = time.Now()
+	}
+	receipt, err := s.returns.Prepare(ctx, scope.FromActor(ctx, tenantID), tenantID, receiptID, returnDate)
+	if err != nil {
+		return nil, err
+	}
+	if receipt == nil {
+		return nil, domain.ErrNotFound
+	}
+	if receipt.Status != "posted" {
+		return nil, domain.ErrInvalidStatus
+	}
+	if returnDate.Format("2006-01-02") < receipt.ReceiptDate.Format("2006-01-02") {
+		return nil, domain.ErrInvalidInput
+	}
+	lines, err := domain.BuildReturnLines(receipt, input.Lines)
+	if err != nil {
+		return nil, err
+	}
+
+	preview := &domain.PurchaseReturn{Lines: lines}
+	preview.RecalculateTotals()
+	reason := strings.TrimSpace(input.Reason)
+	remark := strings.TrimSpace(input.Remark)
+	payloadLines := make([]purchaseReturnApprovalLine, 0, len(input.Lines))
+	for _, line := range input.Lines {
+		payloadLines = append(payloadLines, purchaseReturnApprovalLine{
+			ReceiptLineID: line.ReceiptLineID,
+			Quantity:      line.Quantity.String(),
+		})
+	}
+	payload, err := json.Marshal(purchaseReturnApprovalPayload{
+		ReceiptID:  receipt.ID,
+		ReturnDate: returnDate.Format("2006-01-02"),
+		Reason:     reason,
+		Remark:     remark,
+		Lines:      payloadLines,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ReturnApprovalDraft{
+		OrgID:               receipt.OrgID,
+		SourceID:            receipt.ID,
+		DocumentCode:        receipt.Code,
+		Currency:            receipt.Currency,
+		RequestedAmount:     preview.TotalAmount,
+		RequestedBaseAmount: preview.BaseTotalAmount,
+		Reason:              reason,
+		Payload:             payload,
+	}, nil
 }
 
 func (s *ReturnService) List(

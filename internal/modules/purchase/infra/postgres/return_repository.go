@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
@@ -37,6 +39,25 @@ func (r *ReturnRepository) Create(
 		return nil, fmt.Errorf("begin create purchase return: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if params.ApprovalRequestID != "" {
+		if err := approvalintent.LockPending(
+			ctx, tx, tenantID, params.ApprovalRequestID,
+			string(approvaldomain.DocumentPurchaseReturn), params.ReceiptID,
+		); err != nil {
+			return nil, err
+		}
+	} else {
+		pending, err := approvalintent.HasPending(
+			ctx, tx, tenantID, string(approvaldomain.DocumentPurchaseReturn), params.ReceiptID, "",
+		)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			return nil, domain.ErrReturnApprovalPending
+		}
+	}
 
 	args := []any{tenantID, params.ReceiptID}
 	where := "r.tenant_id = $1 AND r.id = $2"
@@ -109,6 +130,7 @@ func (r *ReturnRepository) Create(
 		Code:             receiptCode,
 		OrderID:          orderID,
 		OrderCode:        orderCode,
+		Currency:         currency,
 		WarehouseID:      warehouseID,
 		ReceiptDate:      receiptDate,
 		Status:           status,
@@ -404,11 +426,21 @@ func (r *ReturnRepository) Create(
 		}
 	}
 
+	if params.ApprovalRequestID != "" {
+		if err := approvalintent.MarkExecuted(ctx, tx, tenantID, params.ApprovalRequestID, userID); err != nil {
+			return nil, err
+		}
+	}
+
+	result, err := getPurchaseReturn(ctx, tx, filter, tenantID, ret.ID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit create purchase return: %w", err)
 	}
 
-	return r.Get(ctx, filter, tenantID, ret.ID)
+	return result, nil
 }
 
 type purchaseReturnCreditApplication struct {
@@ -478,8 +510,101 @@ func applyPurchaseReturnCredit(
 	}
 }
 
+func (r *ReturnRepository) Prepare(
+	ctx context.Context,
+	filter scope.Filter,
+	tenantID, receiptID string,
+	returnDate time.Time,
+) (*domain.Receipt, error) {
+	args := []any{tenantID, receiptID}
+	where := "r.tenant_id = $1 AND r.id = $2"
+	appendScope(&where, &args, "r", filter)
+
+	var orgID, receiptCode, orderID, orderCode, supplierID, warehouseID, status, currency string
+	var exchangeRateRaw string
+	var loadedReceiptDate time.Time
+	var priceIncludesTax bool
+	err := r.db.QueryRow(ctx, `
+		SELECT r.id::text, r.org_id::text, r.code, r.order_id::text, o.code,
+		       o.supplier_id::text, r.warehouse_id::text, r.receipt_date, r.status,
+		       r.exchange_rate::text, r.price_includes_tax, o.currency
+		FROM erp.purchase_receipts r
+		JOIN erp.purchase_orders o ON o.tenant_id = r.tenant_id AND o.id = r.order_id
+		WHERE `+where, args...).Scan(
+		&receiptID, &orgID, &receiptCode, &orderID, &orderCode,
+		&supplierID, &warehouseID, &loadedReceiptDate, &status,
+		&exchangeRateRaw, &priceIncludesTax, &currency,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load purchase receipt: %w", err)
+	}
+	if status != "posted" {
+		return nil, domain.ErrInvalidStatus
+	}
+	if returnDate.IsZero() ||
+		returnDate.Format("2006-01-02") < loadedReceiptDate.Format("2006-01-02") {
+		return nil, domain.ErrInvalidInput
+	}
+
+	lineRows, err := r.db.Query(ctx, `
+		SELECT rl.id::text, rl.tenant_id::text, rl.receipt_id::text, rl.order_line_id::text,
+		       rl.material_id::text, COALESCE(m.name, ''), rl.quantity::text,
+		       rl.unit_price::text, COALESCE(rl.tax_rate_id::text, ''), rl.tax_rate::text,
+		       rl.amount::text, rl.tax_amount::text, rl.gross_amount::text,
+		       rl.base_amount::text, rl.base_tax_amount::text, rl.base_gross_amount::text,
+		       rl.returned_qty::text
+		FROM erp.purchase_receipt_lines rl
+		LEFT JOIN erp.materials m ON m.tenant_id = rl.tenant_id AND m.id = rl.material_id
+		WHERE rl.tenant_id = $1 AND rl.receipt_id = $2
+		ORDER BY rl.id`, tenantID, receiptID)
+	if err != nil {
+		return nil, fmt.Errorf("load purchase receipt lines: %w", err)
+	}
+	defer lineRows.Close()
+
+	receiptLines := make([]*domain.ReceiptLine, 0)
+	for lineRows.Next() {
+		line, scanErr := scanReceiptLine(lineRows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		receiptLines = append(receiptLines, line)
+	}
+	if err := lineRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate purchase receipt lines: %w", err)
+	}
+
+	return &domain.Receipt{
+		ID:               receiptID,
+		TenantID:         tenantID,
+		OrgID:            orgID,
+		Code:             receiptCode,
+		OrderID:          orderID,
+		OrderCode:        orderCode,
+		Currency:         currency,
+		WarehouseID:      warehouseID,
+		ReceiptDate:      loadedReceiptDate,
+		Status:           status,
+		PriceIncludesTax: priceIncludesTax,
+		ExchangeRate:     decimal.RequireFromString(exchangeRateRaw),
+		Lines:            receiptLines,
+	}, nil
+}
+
 func (r *ReturnRepository) Get(
 	ctx context.Context,
+	filter scope.Filter,
+	tenantID, id string,
+) (*domain.PurchaseReturn, error) {
+	return getPurchaseReturn(ctx, r.db, filter, tenantID, id)
+}
+
+func getPurchaseReturn(
+	ctx context.Context,
+	q querier,
 	filter scope.Filter,
 	tenantID, id string,
 ) (*domain.PurchaseReturn, error) {
@@ -487,12 +612,12 @@ func (r *ReturnRepository) Get(
 	where := "r.tenant_id = $1 AND r.id = $2"
 	appendScope(&where, &args, "r", filter)
 
-	row := r.db.QueryRow(ctx, purchaseReturnSelectSQL+` WHERE `+where, args...)
+	row := q.QueryRow(ctx, purchaseReturnSelectSQL+` WHERE `+where, args...)
 	ret, err := scanPurchaseReturnHeader(row)
 	if err != nil {
 		return nil, err
 	}
-	linesByReturn, err := loadPurchaseReturnLinesForReturns(ctx, r.db, tenantID, []string{id})
+	linesByReturn, err := loadPurchaseReturnLinesForReturns(ctx, q, tenantID, []string{id})
 	if err != nil {
 		return nil, err
 	}
