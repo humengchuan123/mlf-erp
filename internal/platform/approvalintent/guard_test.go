@@ -149,6 +149,30 @@ func TestMarkExecuted(t *testing.T) {
 	}
 }
 
+func TestWithExecutor(t *testing.T) {
+	if got := ExecutorFrom(context.Background()); got != "" {
+		t.Fatalf("ExecutorFrom(background) = %q, want empty", got)
+	}
+	ctx := WithExecutor(context.Background(), " approver-1 ")
+	if got := ExecutorFrom(ctx); got != "approver-1" {
+		t.Fatalf("ExecutorFrom() = %q, want approver-1", got)
+	}
+	if got := ExecutorFrom(WithExecutor(context.Background(), "   ")); got != "" {
+		t.Fatalf("ExecutorFrom(blank) = %q, want empty", got)
+	}
+}
+
+func TestMarkExecutedUsesApprovalExecutor(t *testing.T) {
+	q := &fakeExecQuerier{tag: pgconn.NewCommandTag("UPDATE 1")}
+	ctx := WithExecutor(context.Background(), "approver-1")
+	if err := markExecuted(ctx, q, "tenant-1", "intent-1", "requester-1"); err != nil {
+		t.Fatalf("markExecuted() error = %v", err)
+	}
+	if len(q.args) != 3 || q.args[2] != "approver-1" {
+		t.Fatalf("markExecuted() executed_by = %v, want approver-1", q.args)
+	}
+}
+
 func TestHasPending(t *testing.T) {
 	queryErr := errors.New("query failed")
 	tests := []struct {

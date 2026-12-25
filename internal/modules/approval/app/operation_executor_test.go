@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 )
 
 func TestOperationExecutorExecuteApprovedPending(t *testing.T) {
@@ -15,9 +16,11 @@ func TestOperationExecutorExecuteApprovedPending(t *testing.T) {
 
 	calls := 0
 	gotID := ""
+	executorUser := ""
 	executor := NewOperationExecutor(service, func(ctx context.Context, intentID string) error {
 		calls++
 		gotID = intentID
+		executorUser = approvalintent.ExecutorFrom(ctx)
 		return service.MarkStatus(ctx, intentID, domain.OperationIntentStatusExecuted)
 	})
 
@@ -29,6 +32,9 @@ func TestOperationExecutorExecuteApprovedPending(t *testing.T) {
 	}
 	if gotID != "intent-1" {
 		t.Fatalf("execute callback intent ID = %q, want intent-1", gotID)
+	}
+	if executorUser != "actor-1" {
+		t.Fatalf("execute callback executor = %q, want actor-1", executorUser)
 	}
 	stored := repo.intents[intentKey("tenant-1", "intent-1")]
 	if stored.Status != domain.OperationIntentStatusExecuted || stored.ExecutedBy != "actor-1" {
