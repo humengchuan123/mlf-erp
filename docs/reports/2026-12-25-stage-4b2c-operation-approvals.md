@@ -5,7 +5,7 @@
 > 功能 HEAD：`a19b740`（设计/计划 `e6f89e6`；操作意图/执行器/事务守卫 `275d0b0`；期间重开接入 `bf35d53`；采购收货/退货接入 `e117edb`；销售发货/退货接入 `b417942`；SDK/OpenAPI/前端 `2d9d0e8`；API 执行器/路由接线 `a843762`；首轮接口测试/脚本/文档/报告 `5226ba1`；复核修复 `f3f293c` 销售退货事务内读取、`9d5b524` 意图执行人归因审批人、`152e089` 执行人上下文单测；复核补测/文档 `a19b740`；最终文档/复审结论回填：本次提交）
 > 设计：`docs/superpowers/specs/2026-12-25-stage-4b2c-operation-approvals-design.md`
 > 计划：`docs/superpowers/plans/2026-12-25-stage-4b2c-operation-approvals.md`
-> 状态：实现、单元测试、专用库接口测试（连续两次）、脚本、文档、SDK/OpenAPI/前端、复核修复（销售退货事务内读取、意图执行人归因）、复核补测（executed_by 归因、并发 execute/cancel、GL 冲销凭证、发货/收货拒绝无副作用、6 类 legacy 直连 pending 守卫）、干净库全链路回归与数据核对、静态检查完成；最终规格复核 **SPEC COMPLIANT**；质量复核仅余文档子测试计数修正并待确认；用户审阅待进行。
+> 状态：实现、单元测试、专用库接口测试（连续两次）、脚本、文档、SDK/OpenAPI/前端、复核修复（销售退货事务内读取、意图执行人归因）、复核补测（executed_by 归因、并发 execute/cancel、GL 冲销凭证、发货/收货拒绝无副作用、6 类 legacy 直连 pending 守卫）、干净库全链路回归与数据核对、静态检查完成；最终规格复核 **SPEC COMPLIANT**、最终质量复核 **APPROVED**（`a19b740`/`bc332ae`），待用户审阅。
 
 ---
 
@@ -250,7 +250,7 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 
 ## 6. 审核状态与重点关注
 
-- 审核记录：首轮规格/质量复核阻塞项已修复（`f3f293c` 销售退货事务内读取、`9d5b524` + `152e089` 意图执行人归因审批人及单测、`a19b740` 测试补测与报告刷新、`inventory/README.md` 校验顺序修正）；最终规格复核 **SPEC COMPLIANT**；质量复核确认实现/测试/数据无误，仅指出 `README.md` 与路线图仍写 14 个子测试（已修正为 16，本次文档提交），待质量复核最终确认；用户审阅待进行。
+- 审核记录：首轮规格/质量复核阻塞项已修复（`f3f293c` 销售退货事务内读取、`9d5b524` + `152e089` 意图执行人归因审批人及单测、`a19b740` 测试补测与报告刷新、`inventory/README.md` 校验顺序修正）；最终规格复核 **SPEC COMPLIANT**；质量复核确认实现/测试/数据无误，`bc332ae` 修正 README/路线图子测试计数为 16 后最终质量复核 **APPROVED**（`a19b740`/`bc332ae`）；用户审阅待进行。
 - 建议审阅重点关注：
   - 202 待审批响应中的 `request_id` 为操作意图 ID（审批请求 `document_id`），不是审批请求 ID；测试按 `document_type + document_id=<意图ID>` 查审批请求/待办；`document_code` 为源单据编号/期间 `YYYY-MM`。
   - 无流程兼容：6 端点保持原 201/200 与错误码/幂等行为且不创建操作意图；GL 期间已 open 保持 legacy 200 no-op 不创建意图；成本期间校验顺序为 UUID → 请求体 JSON 绑定 → 原因必填/长度 → 期间存在 → closed，先于审批门（README 已同步）。
@@ -282,5 +282,5 @@ go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 - [x] 单元测试、专用库接口测试连续两次、干净库 Stage 3B–4B2C 全链路回归与数据核对通过。
 - [x] 静态检查全部通过（gofmt/build/go test/go vet/integration vet/compile/OpenAPI YAML/typecheck/test:frontend/build:web）。
 - [x] 最终规格复核（`a19b740`：SPEC COMPLIANT）。
-- [ ] 最终质量复核（文档计数修正后待确认）。
+- [x] 最终质量复核（`a19b740`/`bc332ae`：APPROVED）。
 - [ ] 用户审阅。
