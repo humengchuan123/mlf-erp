@@ -445,11 +445,14 @@ func (r *ReturnRepository) Create(
 		}
 	}
 
+	result, err := r.getWithQuerier(ctx, tx, filter, tenantID, ret.ID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit create sales return: %w", err)
 	}
-
-	return r.Get(ctx, filter, tenantID, ret.ID)
+	return result, nil
 }
 
 // Prepare loads a posted shipment and its lines without locking or writing so
@@ -517,16 +520,25 @@ func (r *ReturnRepository) Get(
 	filter scope.Filter,
 	tenantID, id string,
 ) (*domain.SalesReturn, error) {
+	return r.getWithQuerier(ctx, r.db, filter, tenantID, id)
+}
+
+func (r *ReturnRepository) getWithQuerier(
+	ctx context.Context,
+	q querier,
+	filter scope.Filter,
+	tenantID, id string,
+) (*domain.SalesReturn, error) {
 	args := []any{tenantID, id}
 	where := "r.tenant_id = $1 AND r.id = $2"
 	appendScope(&where, &args, "r", filter)
 
-	row := r.db.QueryRow(ctx, returnSelectSQL+` WHERE `+where, args...)
+	row := q.QueryRow(ctx, returnSelectSQL+` WHERE `+where, args...)
 	ret, err := scanReturnHeader(row)
 	if err != nil {
 		return nil, err
 	}
-	linesByReturn, err := loadReturnLinesForReturns(ctx, r.db, tenantID, []string{id})
+	linesByReturn, err := loadReturnLinesForReturns(ctx, q, tenantID, []string{id})
 	if err != nil {
 		return nil, err
 	}
