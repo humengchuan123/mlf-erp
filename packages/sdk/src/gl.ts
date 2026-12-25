@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { ApprovalPendingResponse } from './approval'
 import type { Paged } from './system'
 
 export interface GlAccount {
@@ -33,6 +34,11 @@ export interface GlPeriod {
   status: string
   closed_at?: string
   closed_by: string
+}
+
+export interface GlPeriodReopenResult {
+  id: string
+  status: string
 }
 
 export interface YearCloseStatus {
@@ -291,8 +297,15 @@ export const glApi = {
     close(id: string): Promise<unknown> {
       return api.post(`/finance/periods/${id}/close`)
     },
-    reopen(id: string): Promise<unknown> {
-      return api.post(`/finance/periods/${id}/reopen`)
+    reopen(
+      id: string,
+      idempotencyKey?: string
+    ): Promise<GlPeriodReopenResult | ApprovalPendingResponse> {
+      return api.post<GlPeriodReopenResult | ApprovalPendingResponse>(
+        `/finance/periods/${id}/reopen`,
+        undefined,
+        { idempotencyKey }
+      )
     },
     closeYear(year: number): Promise<unknown> {
       return api.post(`/finance/years/${year}/close`)

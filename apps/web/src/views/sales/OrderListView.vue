@@ -342,10 +342,12 @@ import {
   inventoryApi,
   masterDataApi,
   salesApi,
+  type ApprovalPendingResponse,
   type ApprovalRequest,
   type Material,
   type Partner,
   type SalesOrder,
+  type Shipment,
   type TaxRate,
   type Warehouse
 } from '@mlf-erp/sdk'
@@ -450,6 +452,16 @@ function statusTagType(status: string) {
 
 function canCancel(status: string) {
   return status === 'draft' || status === 'submitted' || status === 'approved'
+}
+
+function isPendingApproval(
+  result: Shipment | ApprovalPendingResponse
+): result is ApprovalPendingResponse {
+  return (
+    'approval_pending' in result &&
+    result.approval_pending === true &&
+    result.status === 'pending_approval'
+  )
 }
 
 async function loadOrders() {
@@ -881,13 +893,17 @@ async function saveShip() {
 
   saving.value = true
   try {
-    await salesApi.ship(shipOrderTarget.value.id, {
+    const result = await salesApi.ship(shipOrderTarget.value.id, {
       shipment_date: shipForm.shipment_date,
       remark: shipForm.remark,
       lines
     }, shipIdempotencyKey.value)
     shipIdempotencyKey.value = ''
-    ElMessage.success('发货成功，库存已扣减并生成应收发票')
+    if (isPendingApproval(result)) {
+      ElMessage.success('已提交发货审批，审批通过后执行')
+    } else {
+      ElMessage.success('发货成功，库存已扣减并生成应收发票')
+    }
     shipVisible.value = false
     await loadOrders()
     if (detailVisible.value && detailOrder.value?.id === shipOrderTarget.value.id) {

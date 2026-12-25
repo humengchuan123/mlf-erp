@@ -335,10 +335,12 @@ import {
   approvalApi,
   masterDataApi,
   purchaseApi,
+  type ApprovalPendingResponse,
   type ApprovalRequest,
   type Material,
   type Partner,
   type PurchaseOrder,
+  type PurchaseReceipt,
   type TaxRate,
   type Warehouse
 } from '@mlf-erp/sdk'
@@ -441,6 +443,16 @@ function statusTagType(status: string) {
 
 function canCancel(status: string) {
   return status === 'draft' || status === 'submitted' || status === 'approved'
+}
+
+function isPendingApproval(
+  result: PurchaseReceipt | ApprovalPendingResponse
+): result is ApprovalPendingResponse {
+  return (
+    'approval_pending' in result &&
+    result.approval_pending === true &&
+    result.status === 'pending_approval'
+  )
 }
 
 async function loadOrders() {
@@ -826,13 +838,17 @@ async function saveReceive() {
 
   saving.value = true
   try {
-    await purchaseApi.receive(receiveOrder.value.id, {
+    const result = await purchaseApi.receive(receiveOrder.value.id, {
       receipt_date: receiveForm.receipt_date,
       remark: receiveForm.remark,
       lines
     }, receiveIdempotencyKey.value)
     receiveIdempotencyKey.value = ''
-    ElMessage.success('收货成功，库存已入库')
+    if (isPendingApproval(result)) {
+      ElMessage.success('已提交收货审批，审批通过后执行')
+    } else {
+      ElMessage.success('收货成功，库存已入库')
+    }
     receiveVisible.value = false
     await loadOrders()
     if (detailVisible.value && detailOrder.value?.id === receiveOrder.value.id) {

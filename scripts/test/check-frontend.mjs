@@ -133,6 +133,18 @@ assertFile('apps/web/src/views/system/ApprovalFlowListView.vue', [
   '贷项退款',
   'payment_unallocate',
   '收付款反核销',
+  'sales_shipment',
+  'purchase_receipt',
+  'sales_return',
+  'purchase_return',
+  'gl_period_reopen',
+  'cost_period_reopen',
+  '销售发货',
+  '采购收货',
+  '销售退货',
+  '采购退货',
+  '总账期间重开',
+  '成本期间重开',
   'documentTypeLabel'
 ])
 
@@ -172,7 +184,25 @@ assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
   '放弃执行',
   '撤回申请',
   "取消执行失败：${result.execution_error || '未知错误'}，请在详情中重试取消",
-  '取消后申请终止，不执行任何业务或财务处理'
+  '取消后申请终止，不执行任何业务或财务处理',
+  'sales_shipment',
+  'purchase_receipt',
+  'sales_return',
+  'purchase_return',
+  'gl_period_reopen',
+  'cost_period_reopen',
+  "documentType === 'sales_shipment'",
+  "documentType === 'purchase_receipt'",
+  "documentType === 'sales_return'",
+  "documentType === 'purchase_return'",
+  "documentType === 'gl_period_reopen'",
+  "documentType === 'cost_period_reopen'",
+  '销售发货',
+  '采购收货',
+  '销售退货',
+  '采购退货',
+  '总账期间重开',
+  '成本期间重开'
 ])
 
 assertFile('apps/web/src/views/finance/ExchangeRateListView.vue', [
@@ -190,6 +220,7 @@ assertFile('apps/web/src/views/sales/OrderListView.vue', [
   'el-dialog',
   'el-drawer',
   'salesApi.ship',
+  'salesApi.ship(',
   'sales.order.write',
   'price_includes_tax',
   'tax_rate_id',
@@ -207,7 +238,13 @@ assertFile('apps/web/src/views/sales/OrderListView.vue', [
   'v-if="canReadApproval"',
   'if (canReadApproval.value)',
   "action === 'skip'",
-  '已跳过'
+  '已跳过',
+  'ApprovalPendingResponse',
+  'Shipment | ApprovalPendingResponse',
+  'isPendingApproval',
+  'pending_approval',
+  'approval_pending',
+  '已提交发货审批，审批通过后执行'
 ])
 
 assertFile('apps/web/src/views/purchase/OrderListView.vue', [
@@ -215,6 +252,7 @@ assertFile('apps/web/src/views/purchase/OrderListView.vue', [
   'el-table',
   'el-dialog',
   'purchaseApi.receive',
+  'purchaseApi.receive(',
   'price_includes_tax',
   'tax_rate_id',
   'tax_amount',
@@ -230,7 +268,13 @@ assertFile('apps/web/src/views/purchase/OrderListView.vue', [
   'v-if="canReadApproval"',
   'if (canReadApproval.value)',
   "action === 'skip'",
-  '已跳过'
+  '已跳过',
+  'ApprovalPendingResponse',
+  'PurchaseReceipt | ApprovalPendingResponse',
+  'isPendingApproval',
+  'pending_approval',
+  'approval_pending',
+  '已提交收货审批，审批通过后执行'
 ])
 
 assertFile('apps/web/src/views/purchase/PurchaseReceiptListView.vue', [
@@ -242,7 +286,13 @@ assertFile('apps/web/src/views/purchase/PurchaseReceiptListView.vue', [
   'returnable_qty',
   'return_qty',
   'returnIdempotencyKey',
-  'newIdempotencyKey'
+  'newIdempotencyKey',
+  'ApprovalPendingResponse',
+  'PurchaseReturn | ApprovalPendingResponse',
+  'isPendingApproval',
+  'pending_approval',
+  'approval_pending',
+  '已提交采购退货审批，审批通过后执行'
 ])
 
 assertFile('apps/web/src/views/purchase/PurchaseReturnListView.vue', [
@@ -265,7 +315,13 @@ assertFile('apps/web/src/views/sales/ShipmentListView.vue', [
   'tax_amount',
   'total_cost',
   'returnIdempotencyKey',
-  'newIdempotencyKey'
+  'newIdempotencyKey',
+  'ApprovalPendingResponse',
+  'SalesReturn | ApprovalPendingResponse',
+  'isPendingApproval',
+  'pending_approval',
+  'approval_pending',
+  '已提交销售退货审批，审批通过后执行'
 ])
 
 assertFile('apps/web/src/views/sales/SalesReturnListView.vue', [
@@ -439,7 +495,14 @@ assertFile('apps/web/src/views/inventory/CostReportView.vue', [
   '已生成差异凭证',
   '差异在容差内，无凭证',
   '已冲回差异凭证',
-  '正数表示存货价值高于 GL'
+  '正数表示存货价值高于 GL',
+  'ApprovalPendingResponse',
+  'CostPeriod | ApprovalPendingResponse',
+  'isPendingApproval',
+  'reloadCostPeriodDetail',
+  'pending_approval',
+  'approval_pending',
+  '已提交成本期间重开审批，审批通过后执行'
 ])
 
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])
@@ -466,6 +529,21 @@ assertFile('packages/sdk/src/approval.ts', [
   "'skip'",
   'credit_note_refund',
   'payment_unallocate',
+  'sales_shipment',
+  'purchase_receipt',
+  'sales_return',
+  'purchase_return',
+  'gl_period_reopen',
+  'cost_period_reopen',
+  'ApprovalPendingResponse',
+  'ApprovalDocumentType',
+  "status: 'pending_approval'",
+  'document_type: ApprovalDocumentType',
+  'document_code: string',
+  'source_id: string',
+  'request_id: string',
+  'base_amount: string',
+  'approval_pending: true',
   'ApprovalExecutionStatus',
   'ApprovalExecutionResponse',
   'execution_status',
@@ -515,7 +593,13 @@ assertFile('apps/web/src/views/finance/PeriodListView.vue', [
   'glApi.periods.reopen',
   'glApi.periods.ensureYear',
   'glApi.periods.closeYear',
-  'glApi.periods.yearCloseStatus'
+  'glApi.periods.yearCloseStatus',
+  'ApprovalPendingResponse',
+  'GlPeriodReopenResult | ApprovalPendingResponse',
+  'isPendingApproval',
+  'pending_approval',
+  'approval_pending',
+  '已提交反关账审批，审批通过后执行'
 ])
 
 assertFile('apps/web/src/views/finance/VoucherListView.vue', [
@@ -573,7 +657,11 @@ assertFile('packages/sdk/src/sales.ts', [
   'gross_amount',
   'exchange_rate',
   'base_total_amount',
-  'idempotencyKey'
+  'idempotencyKey',
+  'ApprovalPendingResponse',
+  'ship(id: string, input: ShipInput)',
+  'Promise<Shipment | ApprovalPendingResponse>',
+  'Promise<SalesReturn | ApprovalPendingResponse>'
 ])
 
 assertFile('packages/sdk/src/finance.ts', [
@@ -637,7 +725,11 @@ assertFile('packages/sdk/src/purchase.ts', [
   'gross_amount',
   'exchange_rate',
   'base_total_amount',
-  'idempotencyKey'
+  'idempotencyKey',
+  'ApprovalPendingResponse',
+  'receive(',
+  'Promise<PurchaseReceipt | ApprovalPendingResponse>',
+  'Promise<PurchaseReturn | ApprovalPendingResponse>'
 ])
 
 assertFile('packages/sdk/src/inventory.ts', [
@@ -675,7 +767,9 @@ assertFile('packages/sdk/src/inventory.ts', [
   '/inventory/cost-periods',
   '/inventory/cost-periods/close',
   '/inventory/cost-periods/${id}/reopen',
-  'idempotencyKey'
+  'idempotencyKey',
+  'ApprovalPendingResponse',
+  'Promise<CostPeriod | ApprovalPendingResponse>'
 ])
 
 assertFile('api/openapi.yaml', [
@@ -766,7 +860,30 @@ assertFile('api/openapi.yaml', [
   'Stage 4C-2B adds cost period variance carryforward',
   'Stage 4B-2A adds credit note refund approval flows',
   'Stage 4B-2B adds payment unallocation approval flows',
-  'version: 1.8.0',
+  'Stage 4B-2C adds operation approval flows for sales shipments',
+  'version: 1.9.0',
+  'ApprovalPendingResponse:',
+  'ApprovalPendingListResponse:',
+  'GlPeriodReopenResult:',
+  'SALES_SHIPMENT_APPROVAL_PENDING',
+  'PURCHASE_RECEIPT_APPROVAL_PENDING',
+  'SALES_RETURN_APPROVAL_PENDING',
+  'PURCHASE_RETURN_APPROVAL_PENDING',
+  'GL_PERIOD_REOPEN_APPROVAL_PENDING',
+  'COST_PERIOD_REOPEN_APPROVAL_PENDING',
+  'enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]',
+  'Accepted for approval — a matching `sales_shipment` approval flow exists',
+  'Accepted for approval — a matching `purchase_receipt` approval flow exists',
+  'Accepted for approval — a matching `sales_return` approval flow exists',
+  'Accepted for approval — a matching `purchase_return` approval flow exists',
+  'Accepted for approval — a matching `gl_period_reopen` approval flow exists',
+  'Accepted for approval — a matching `cost_period_reopen` approval flow exists',
+  'source_id:',
+  'request_id:',
+  'document_code:',
+  'base_amount:',
+  'YEAR_CLOSED',
+  '/finance/periods/{id}/reopen:',
   'variance_amount:',
   'variance_voucher_code:',
   'reversal_voucher_code:',
@@ -801,7 +918,12 @@ assertFile('packages/sdk/src/gl.ts', [
   'vatSummary(',
   'CashFlowStatement',
   'cashFlow',
-  '/finance/reports/cash-flow'
+  '/finance/reports/cash-flow',
+  'GlPeriodReopenResult',
+  'ApprovalPendingResponse',
+  'reopen(',
+  '/finance/periods/${id}/reopen',
+  'Promise<GlPeriodReopenResult | ApprovalPendingResponse>'
 ])
 
 assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:frontend'])

@@ -168,9 +168,11 @@ import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
   purchaseApi,
+  type ApprovalPendingResponse,
   type CreatePurchaseReturnLineInput,
   type PurchaseReceipt,
-  type PurchaseReceiptLine
+  type PurchaseReceiptLine,
+  type PurchaseReturn
 } from '@mlf-erp/sdk'
 import { newIdempotencyKey, shouldRetainIdempotencyKey } from '../../utils/idempotency'
 import { useAuthStore } from '@/stores/auth'
@@ -263,6 +265,16 @@ function openDetail(row: PurchaseReceipt) {
 
 function hasReturnable(row: PurchaseReceipt) {
   return row.lines.some((line) => Number(line.returnable_qty) > 0)
+}
+
+function isPendingApproval(
+  result: PurchaseReturn | ApprovalPendingResponse
+): result is ApprovalPendingResponse {
+  return (
+    'approval_pending' in result &&
+    result.approval_pending === true &&
+    result.status === 'pending_approval'
+  )
 }
 
 function openReturn(row: PurchaseReceipt) {
@@ -379,14 +391,18 @@ async function saveReturn() {
 
   returning.value = true
   try {
-    await purchaseApi.returns.create(returnTarget.value.id, {
+    const result = await purchaseApi.returns.create(returnTarget.value.id, {
       return_date: returnForm.return_date,
       reason: returnForm.reason,
       remark: returnForm.remark,
       lines
     }, returnIdempotencyKey.value)
     returnIdempotencyKey.value = ''
-    ElMessage.success('采购退货已创建')
+    if (isPendingApproval(result)) {
+      ElMessage.success('已提交采购退货审批，审批通过后执行')
+    } else {
+      ElMessage.success('采购退货已创建')
+    }
     returnVisible.value = false
     await load()
   } catch (error) {

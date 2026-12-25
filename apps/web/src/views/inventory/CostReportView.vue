@@ -636,6 +636,7 @@ import {
   ApiError,
   inventoryApi,
   masterDataApi,
+  type ApprovalPendingResponse,
   type CostPeriod,
   type InventoryCOGS,
   type InventoryReconciliation,
@@ -949,6 +950,16 @@ function differenceTag(value: string): 'success' | 'danger' {
   return Number(value) === 0 ? 'success' : 'danger'
 }
 
+function isPendingApproval(
+  result: CostPeriod | ApprovalPendingResponse
+): result is ApprovalPendingResponse {
+  return (
+    'approval_pending' in result &&
+    result.approval_pending === true &&
+    result.status === 'pending_approval'
+  )
+}
+
 async function loadCostPeriods() {
   const request = ++costPeriodsRequest
   costPeriodsLoading.value = true
@@ -976,6 +987,25 @@ async function openCostPeriodDetail(period: CostPeriod) {
   costPeriodDetail.value = null
   try {
     const result = await inventoryApi.costPeriod(period.id)
+    if (request !== costPeriodDetailRequest) return
+    costPeriodDetail.value = result
+  } catch (error) {
+    if (request !== costPeriodDetailRequest) return
+    costPeriodDetailError.value = costPeriodErrorMessage(error, '加载月结成本详情失败')
+  } finally {
+    if (request === costPeriodDetailRequest) {
+      costPeriodDetailLoading.value = false
+    }
+  }
+}
+
+async function reloadCostPeriodDetail(periodID: string) {
+  if (!costPeriodDetailVisible.value || costPeriodDetail.value?.id !== periodID) return
+  const request = ++costPeriodDetailRequest
+  costPeriodDetailLoading.value = true
+  costPeriodDetailError.value = ''
+  try {
+    const result = await inventoryApi.costPeriod(periodID)
     if (request !== costPeriodDetailRequest) return
     costPeriodDetail.value = result
   } catch (error) {
@@ -1039,8 +1069,18 @@ async function submitReopen() {
     return
   }
   reopening.value = true
+  const targetID = reopenTarget.value.id
   try {
-    const result = await inventoryApi.reopenCostPeriod(reopenTarget.value.id, { reason })
+    const result = await inventoryApi.reopenCostPeriod(targetID, { reason })
+    if (isPendingApproval(result)) {
+      reopenDialogVisible.value = false
+      reopenTarget.value = null
+      reopenReason.value = ''
+      ElMessage.success('已提交成本期间重开审批，审批通过后执行')
+      await reloadCostPeriodDetail(targetID)
+      await loadCostPeriods()
+      return
+    }
     if (costPeriodDetail.value?.id === result.id) {
       costPeriodDetail.value = result
     }

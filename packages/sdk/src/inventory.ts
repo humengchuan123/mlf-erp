@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { ApprovalPendingResponse } from './approval'
 import type { Paged } from './system'
 
 export interface InventoryBalance {
@@ -235,7 +236,15 @@ export const inventoryApi = {
   closeCostPeriod(input: CloseCostPeriodInput): Promise<CostPeriod> {
     return api.post<CostPeriod>('/inventory/cost-periods/close', input)
   },
-  reopenCostPeriod(id: string, input: ReopenCostPeriodInput): Promise<CostPeriod> {
-    return api.post<CostPeriod>(`/inventory/cost-periods/${id}/reopen`, input)
+  reopenCostPeriod(
+    id: string,
+    input: ReopenCostPeriodInput,
+    idempotencyKey?: string
+  ): Promise<CostPeriod | ApprovalPendingResponse> {
+    return api.post<CostPeriod | ApprovalPendingResponse>(
+      `/inventory/cost-periods/${id}/reopen`,
+      input,
+      { idempotencyKey }
+    )
   }
 }

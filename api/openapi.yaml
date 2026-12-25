@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.8.0
+  version: 1.9.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -17,6 +17,13 @@ info:
     Stage 4B-2B adds payment unallocation approval flows (`payment_unallocate`), pending
     unallocation responses (HTTP 202) that block new allocations and unallocations for the
     payment until approval completes, and reuses the generic approval executor action endpoints.
+    Stage 4B-2C adds operation approval flows for sales shipments (`sales_shipment`), purchase
+    receipts (`purchase_receipt`), sales returns (`sales_return`), purchase returns
+    (`purchase_return`), GL period reopen (`gl_period_reopen`), and cost period reopen
+    (`cost_period_reopen`); matching flows return an approval-pending HTTP 202 response with
+    no business, inventory, invoice, GL, or period side effects until approval executes, while
+    duplicate pending operations return HTTP 409 `*_APPROVAL_PENDING`. Legacy no-flow responses
+    (HTTP 201/200) remain unchanged.
     Stage 4C-1 adds inventory cost adjustments, inventory valuation, COGS detail, and
     inventory-to-GL reconciliation report endpoints under /inventory.
     Stage 4C-2A adds monthly inventory cost period snapshots, idempotent close/reopen, and
@@ -166,7 +173,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
+            enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]
         - in: query
           name: active
           required: false
@@ -359,7 +366,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApprovalPendingResponse'
+                $ref: '#/components/schemas/ApprovalPendingListResponse'
         '403':
           description: FORBIDDEN when the caller lacks `system.approval.read`
           content:
@@ -376,7 +383,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
+            enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]
         - in: query
           name: document_id
           required: false
@@ -436,7 +443,7 @@ paths:
       summary: Approve the current step of an approval request through the generic executor
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund` and `payment_unallocate`) are supported; order approvals continue to use the
+        (such as `credit_note_refund`, `payment_unallocate`, `sales_shipment`, `purchase_receipt`, `sales_return`, `purchase_return`, `gl_period_reopen`, and `cost_period_reopen`) are supported; order approvals continue to use the
         sales/purchase order approve endpoints. Requires a pending request where the caller
         is the current step approver (or a super administrator fallback). Non-final steps
         keep the request pending without executing. Final approval runs the executor and
@@ -487,9 +494,11 @@ paths:
       summary: Reject an approval request and run the executor rejection hook
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund` and `payment_unallocate`) are supported. A non-empty `comment` is required.
+        (such as `credit_note_refund`, `payment_unallocate`, `sales_shipment`, `purchase_receipt`, `sales_return`, `purchase_return`, `gl_period_reopen`, and `cost_period_reopen`) are supported. A non-empty `comment` is required.
         On rejection the request becomes `rejected` and the executor rejection hook runs
-        (for example, marking a pending refund or unallocation rejected without balance or GL changes).
+        (for example, marking a pending refund, unallocation, or business operation intent
+        rejected without balance, inventory, invoice, GL, or period changes; shipment,
+        receipt, and return requests are released so the source document can be resubmitted).
         Execution outcome is recorded in `execution_status`/`execution_error`; execution
         failure still returns HTTP 200 with `execution_status: failed`.
       requestBody:
@@ -536,7 +545,7 @@ paths:
       summary: Cancel an approval request and run the executor cancellation hook
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund` and `payment_unallocate`) are supported. A non-empty
+        (such as `credit_note_refund`, `payment_unallocate`, `sales_shipment`, `purchase_receipt`, `sales_return`, `purchase_return`, `gl_period_reopen`, and `cost_period_reopen`) are supported. A non-empty
         `comment` is required. Allowed when the request is `pending`, when it is
         `approved` with `execution_status=failed` (an escape path for requests whose
         post-approval execution could not complete), or when it is `cancelled` with
@@ -545,12 +554,14 @@ paths:
         On cancellation the request becomes `cancelled` with `completed_at` set and a
         `cancel` action recorded (retrying a `cancelled + failed` request keeps the original
         action and `completed_at`). Before changing the request an executor may refuse
-        cancellation (`CancelGuard`), for example when the finance intent was already executed
-        or the refund already posted; the endpoint then returns INVALID_STATUS and leaves the
-        request unchanged. The executor cancellation hook runs (`ExecuteCancelled`
-        when implemented, otherwise `ExecuteRejected` as fallback), and its outcome is
-        recorded in `execution_status`/`execution_error`; execution failure still returns
-        HTTP 200 with `execution_status: failed`.
+        cancellation (`CancelGuard`), for example when the finance intent or operation intent
+        was already executed or the refund already posted; the endpoint then returns
+        INVALID_STATUS and leaves the request unchanged. The executor cancellation hook runs
+        (`ExecuteCancelled` when implemented, otherwise `ExecuteRejected` as fallback), and its
+        outcome is recorded in `execution_status`/`execution_error`; execution failure still
+        returns HTTP 200 with `execution_status: failed`. Cancelling an operation request
+        (shipment, receipt, return, or period reopen) marks the intent cancelled without any
+        business, inventory, invoice, GL, or period side effects and releases the pending block.
       requestBody:
         required: true
         content:
@@ -595,7 +606,7 @@ paths:
       summary: Retry execution of an approved approval request
       description: |
         Requires `system.approval.act`. Only document types with a registered executor
-        (such as `credit_note_refund` and `payment_unallocate`) are supported. Allowed when `status=approved`;
+        (such as `credit_note_refund`, `payment_unallocate`, `sales_shipment`, `purchase_receipt`, `sales_return`, `purchase_return`, `gl_period_reopen`, and `cost_period_reopen`) are supported. Allowed when `status=approved`;
         retries the executor when execution previously failed or has not run. Calling it
         again for an already `executed` request is idempotent and returns the current
         request without executing again.
@@ -927,7 +938,16 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Receive goods and create a payable invoice
+      summary: Receive goods and create a payable invoice, or submit a pending receipt approval
+      description: |
+        Receives goods and creates the inventory inbound, payable invoice, and GL posting.
+        When an active `purchase_receipt` approval flow matches, no inventory, payable invoice,
+        or GL side effects occur and the endpoint responds with HTTP 202 and an
+        `ApprovalPendingResponse`; approval executes the receipt once through the generic
+        approval executor endpoints. When no flow matches, the receipt posts immediately with
+        HTTP 201 (legacy behavior). While a pending `purchase_receipt` approval exists for the
+        source order, new receipts for that order are blocked with HTTP 409
+        `PURCHASE_RECEIPT_APPROVAL_PENDING`. Idempotency is enforced via `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -938,19 +958,30 @@ paths:
               $ref: '#/components/schemas/PurchaseReceiveInput'
       responses:
         '201':
-          description: Receipt posted
+          description: Receipt posted immediately (no matching approval flow)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PurchaseReceiptResponse'
+        '202':
+          description: Accepted for approval — a matching `purchase_receipt` approval flow exists; no receipt, inventory, payable invoice, or GL side effects yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApprovalPendingResponse'
         '400':
-          description: 'Idempotency key validation failed: IDEMPOTENCY_KEY_REQUIRED when enforcement is enabled and the header is missing, IDEMPOTENCY_KEY_INVALID when the key format is invalid.'
+          description: 'Invalid receipt payload; also idempotency key validation failed: IDEMPOTENCY_KEY_REQUIRED when enforcement is enabled and the header is missing, IDEMPOTENCY_KEY_INVALID when the key format is invalid.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'Idempotency key reuse conflict: IDEMPOTENCY_CONFLICT when the same key was used with a different payload, IDEMPOTENCY_IN_PROGRESS while the original request is still running, or IDEMPOTENCY_RESPONSE_UNAVAILABLE when the stored response is too large to replay.'
+          description: 'PURCHASE_RECEIPT_APPROVAL_PENDING when the source purchase order already has a pending receipt approval; OVER_RECEIVE, INVALID_STATUS, PERIOD_CLOSED, CONFLICT, or GL_CONFLICT; also idempotency key reuse conflict: IDEMPOTENCY_CONFLICT when the same key was used with a different payload, IDEMPOTENCY_IN_PROGRESS while the original request is still running, or IDEMPOTENCY_RESPONSE_UNAVAILABLE when the stored response is too large to replay.'
           content:
             application/json:
               schema:
@@ -989,7 +1020,16 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Create a purchase return, credit note and inventory issue
+      summary: Create a purchase return, credit note and inventory issue, or submit a pending return approval
+      description: |
+        Creates a purchase return, credit note and inventory issue. When an active
+        `purchase_return` approval flow matches, no return, inventory, credit note, payable,
+        or GL side effects occur and the endpoint responds with HTTP 202 and an
+        `ApprovalPendingResponse`; approval executes the return once through the generic
+        approval executor endpoints. When no flow matches, the return posts immediately with
+        HTTP 201 (legacy behavior). While a pending `purchase_return` approval exists for the
+        source receipt, further returns for that receipt are blocked with HTTP 409
+        `PURCHASE_RETURN_APPROVAL_PENDING`. Idempotency is enforced via `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -1000,11 +1040,22 @@ paths:
               $ref: '#/components/schemas/CreatePurchaseReturnInput'
       responses:
         '201':
-          description: Purchase return posted
+          description: Purchase return posted immediately (no matching approval flow)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PurchaseReturnResponse'
+        '202':
+          description: Accepted for approval — a matching `purchase_return` approval flow exists; no return, inventory, credit note, payable, or GL side effects yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApprovalPendingResponse'
         '400':
           description: Invalid return payload; also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency key validation failures
           content:
@@ -1018,7 +1069,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'OVER_RETURN when return quantity exceeds remaining receipt quantity; INSUFFICIENT_STOCK when inventory is insufficient; COST_VALUATION_NEGATIVE when returning at original cost would make inventory valuation negative (cost adjustment required before this return); COST_VARIANCE_RESIDUAL when a full return would strand a positive cost residual without remaining inventory (cost adjustment required before full return); INVALID_STATUS when the status does not allow the return; PERIOD_CLOSED when the accounting period is closed; CONFLICT for concurrent data changes; GL_CONFLICT when general ledger posting conflicts; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
+          description: 'PURCHASE_RETURN_APPROVAL_PENDING when the source purchase receipt already has a pending return approval; OVER_RETURN when return quantity exceeds remaining receipt quantity; INSUFFICIENT_STOCK when inventory is insufficient; COST_VALUATION_NEGATIVE when returning at original cost would make inventory valuation negative (cost adjustment required before this return); COST_VARIANCE_RESIDUAL when a full return would strand a positive cost residual without remaining inventory (cost adjustment required before full return); INVALID_STATUS when the status does not allow the return; PERIOD_CLOSED when the accounting period is closed; CONFLICT for concurrent data changes; GL_CONFLICT when general ledger posting conflicts; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
@@ -1295,7 +1346,16 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Ship goods, deduct inventory and create a receivable invoice
+      summary: Ship goods, deduct inventory and create a receivable invoice, or submit a pending shipment approval
+      description: |
+        Ships goods and posts the inventory deduction, receivable invoice, and GL entries.
+        When an active `sales_shipment` approval flow matches, no shipment, inventory, invoice,
+        or GL side effects occur and the endpoint responds with HTTP 202 and an
+        `ApprovalPendingResponse`; approval executes the shipment once through the generic
+        approval executor endpoints. When no flow matches, the shipment posts immediately with
+        HTTP 201 (legacy behavior). While a pending `sales_shipment` approval exists for the
+        source order, new shipments for that order are blocked with HTTP 409
+        `SALES_SHIPMENT_APPROVAL_PENDING`. Idempotency is enforced via `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -1306,19 +1366,30 @@ paths:
               $ref: '#/components/schemas/SalesShipInput'
       responses:
         '201':
-          description: Shipment posted
+          description: Shipment posted immediately (no matching approval flow)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ShipmentResponse'
+        '202':
+          description: Accepted for approval — a matching `sales_shipment` approval flow exists; no shipment, inventory, invoice, or GL side effects yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApprovalPendingResponse'
         '400':
-          description: 'Idempotency key validation failed: IDEMPOTENCY_KEY_REQUIRED when enforcement is enabled and the header is missing, IDEMPOTENCY_KEY_INVALID when the key format is invalid.'
+          description: 'Invalid shipment payload; also idempotency key validation failed: IDEMPOTENCY_KEY_REQUIRED when enforcement is enabled and the header is missing, IDEMPOTENCY_KEY_INVALID when the key format is invalid.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: 'OVER_SHIPMENT when shipped quantity exceeds remaining quantity; INSUFFICIENT_STOCK when inventory is insufficient; INVALID_STATUS when the status does not allow shipment; PERIOD_CLOSED when the accounting period is closed; CONFLICT for concurrent data changes; GL_CONFLICT when general ledger posting conflicts; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
+          description: 'SALES_SHIPMENT_APPROVAL_PENDING when the source sales order already has a pending shipment approval; OVER_SHIPMENT when shipped quantity exceeds remaining quantity; INSUFFICIENT_STOCK when inventory is insufficient; INVALID_STATUS when the status does not allow shipment; PERIOD_CLOSED when the accounting period is closed; CONFLICT for concurrent data changes; GL_CONFLICT when general ledger posting conflicts; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
@@ -1357,7 +1428,16 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Create a sales return, credit note and inventory receipt
+      summary: Create a sales return, credit note and inventory receipt, or submit a pending return approval
+      description: |
+        Creates a sales return, credit note and inventory receipt. When an active
+        `sales_return` approval flow matches, no return, inventory, credit note, invoice, or GL
+        side effects occur and the endpoint responds with HTTP 202 and an
+        `ApprovalPendingResponse`; approval executes the return once through the generic
+        approval executor endpoints. When no flow matches, the return posts immediately with
+        HTTP 201 (legacy behavior). While a pending `sales_return` approval exists for the
+        source shipment, further returns for that shipment are blocked with HTTP 409
+        `SALES_RETURN_APPROVAL_PENDING`. Idempotency is enforced via `Idempotency-Key`.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -1368,11 +1448,22 @@ paths:
               $ref: '#/components/schemas/CreateSalesReturnInput'
       responses:
         '201':
-          description: Sales return posted
+          description: Sales return posted immediately (no matching approval flow)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SalesReturnResponse'
+        '202':
+          description: Accepted for approval — a matching `sales_return` approval flow exists; no return, inventory, credit note, invoice, or GL side effects yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApprovalPendingResponse'
         '400':
           description: Invalid return payload; also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency key validation failures
           content:
@@ -1386,7 +1477,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: Over return, invalid status or closed accounting period; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse
+          description: 'SALES_RETURN_APPROVAL_PENDING when the source shipment already has a pending return approval; over return, invalid status or closed accounting period; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse'
           content:
             application/json:
               schema:
@@ -1891,11 +1982,23 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Reopen a closed monthly inventory cost period
-      description: >-
+      summary: Reopen a closed monthly inventory cost period, or submit a pending reopen approval
+      description: |
         Requires inventory.cost.close. Reopens a closed period with a mandatory reason. The
-        snapshot rows are preserved and overwritten by the next close; no GL voucher is generated.
-        After reopening, inventory write-backs in the period are allowed again.
+        snapshot rows are preserved and overwritten by the next close; no GL voucher is generated
+        on reopen except reversal of variance carryforward vouchers when present. After reopening,
+        inventory write-backs in the period are allowed again. Validation (UUID format, reason
+        required, and length) runs before approval matching.
+        When an active `cost_period_reopen` approval flow matches, the cost period remains closed
+        with no reversal voucher or inventory side effects and the endpoint responds with HTTP 202
+        and an `ApprovalPendingResponse`; approval executes the reopen once through the generic
+        approval executor endpoints. When no flow matches, the period reopens immediately with
+        HTTP 200 and the updated cost period (legacy behavior). While a pending
+        `cost_period_reopen` approval exists for the period, further reopen requests are blocked
+        with HTTP 409 `COST_PERIOD_REOPEN_APPROVAL_PENDING`. Idempotency is enforced via
+        `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1904,14 +2007,27 @@ paths:
               $ref: '#/components/schemas/ReopenCostPeriodInput'
       responses:
         '200':
-          description: Cost period reopened
+          description: Cost period reopened immediately (no matching approval flow)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CostPeriodResponse'
+        '202':
+          description: Accepted for approval — a matching `cost_period_reopen` approval flow exists; the cost period remains closed and no reversal voucher is generated yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApprovalPendingResponse'
         '400':
           description: >-
-            BAD_REQUEST for an invalid id; REASON_REQUIRED when the reopen reason is empty.
+            BAD_REQUEST for an invalid id; REASON_REQUIRED when the reopen reason is empty;
+            also IDEMPOTENCY_KEY_REQUIRED or IDEMPOTENCY_KEY_INVALID for idempotency key
+            validation failures.
           content:
             application/json:
               schema:
@@ -1929,7 +2045,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: CONFLICT when the cost period is not closed
+          description: >-
+            COST_PERIOD_REOPEN_APPROVAL_PENDING when the cost period already has a pending reopen
+            approval; CONFLICT when the cost period is not closed; PERIOD_CLOSED when the
+            accounting period is closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or
+            IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.
           content:
             application/json:
               schema:
@@ -2686,10 +2806,70 @@ paths:
     parameters:
       - $ref: '#/components/parameters/ID'
     post:
-      summary: Reopen an accounting period
+      summary: Reopen an accounting period, or submit a pending reopen approval
+      description: |
+        Requires finance.period.close. Reopens a closed accounting period and posts the
+        reversal of period-end closing/FX revaluation vouchers. An already open period remains a
+        legacy HTTP 200 no-op (`{id, status: open}`) and does not create an approval intent.
+        When an active `gl_period_reopen` approval flow matches a closed period, the period
+        remains closed with no reversal or FX vouchers and the endpoint responds with HTTP 202
+        and an `ApprovalPendingResponse`; approval executes the reopen once through the generic
+        approval executor endpoints using the requester identity. When no flow matches, the
+        period reopens immediately with HTTP 200 and `{id, status}` (legacy behavior). While a
+        pending `gl_period_reopen` approval exists for the period, further reopen requests are
+        blocked with HTTP 409 `GL_PERIOD_REOPEN_APPROVAL_PENDING`. Idempotency is enforced via
+        `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
-          description: Reopened
+          description: Reopened immediately (no matching approval flow) or already open no-op
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GlPeriodReopenResult'
+        '202':
+          description: Accepted for approval — a matching `gl_period_reopen` approval flow exists; the period remains closed and no reversal or FX vouchers are generated yet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApprovalPendingResponse'
+        '400':
+          description: >-
+            BAD_REQUEST for an invalid period id; also IDEMPOTENCY_KEY_REQUIRED or
+            IDEMPOTENCY_KEY_INVALID for idempotency key validation failures.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing finance.period.close permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Accounting period not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: >-
+            GL_PERIOD_REOPEN_APPROVAL_PENDING when the period already has a pending reopen
+            approval; YEAR_CLOSED when the fiscal year is closed; PERIOD_CLOSED when the period
+            state does not allow reopening; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or
+            IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.
           content:
             application/json:
               schema:
@@ -5400,6 +5580,18 @@ components:
           format: date-time
         closed_by:
           type: string
+    GlPeriodReopenResult:
+      type: object
+      description: Legacy immediate GL period reopen response data returned with HTTP 200; the period is open.
+      required: [id, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [open]
+          description: Period status after a legacy immediate reopen or already-open no-op.
     GlVoucherLine:
       type: object
       properties:
@@ -5887,7 +6079,7 @@ components:
           type: string
         document_type:
           type: string
-          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]
         condition_type:
           type: string
           enum: [always, amount_gte]
@@ -5934,7 +6126,7 @@ components:
           type: string
         document_type:
           type: string
-          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]
         org_id:
           type: string
           description: Omit or leave empty for tenant-level; otherwise the organization scope.
@@ -6016,7 +6208,7 @@ components:
           format: uuid
         document_type:
           type: string
-          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate]
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]
         document_id:
           type: string
           format: uuid
@@ -6043,7 +6235,7 @@ components:
         execution_status:
           type: string
           enum: [none, executed, failed]
-          description: Execution state for registered executors (such as `credit_note_refund` and `payment_unallocate`); stays `none` for order approvals without an executor.
+          description: Execution state for registered executors (such as `credit_note_refund`, `payment_unallocate`, `sales_shipment`, `purchase_receipt`, `sales_return`, `purchase_return`, `gl_period_reopen`, and `cost_period_reopen`); stays `none` for order approvals without an executor.
         execution_error:
           type: string
           description: Most recent executor error; empty string when execution has not failed.
@@ -6096,6 +6288,60 @@ components:
             data:
               $ref: '#/components/schemas/ApprovalRequest'
     ApprovalPendingResponse:
+      type: object
+      description: >-
+        Returned with HTTP 202 when a matching approval flow defers a sales shipment
+        (`sales_shipment`), purchase receipt (`purchase_receipt`), sales return
+        (`sales_return`), purchase return (`purchase_return`), GL period reopen
+        (`gl_period_reopen`), or cost period reopen (`cost_period_reopen`) until approval.
+        No business, inventory, invoice, GL, or period side effects have occurred.
+      required:
+        - status
+        - document_type
+        - document_code
+        - source_id
+        - request_id
+        - amount
+        - base_amount
+        - currency
+        - approval_pending
+      properties:
+        status:
+          type: string
+          enum: [pending_approval]
+        document_type:
+          type: string
+          enum: [sales_order, purchase_order, credit_note_refund, payment_unallocate, sales_shipment, purchase_receipt, sales_return, purchase_return, gl_period_reopen, cost_period_reopen]
+        document_code:
+          type: string
+          description: >-
+            Source document code (sales/purchase order, shipment, or receipt code), or `YYYY-MM`
+            for GL/cost period reopen requests.
+        source_id:
+          type: string
+          format: uuid
+          description: Source business document ID (order, shipment, receipt, or period ID).
+        request_id:
+          type: string
+          format: uuid
+          description: >-
+            Operation intent ID (the approval request `document_id`), not the approval request ID.
+        amount:
+          type: string
+          description: Requested amount in the source currency; `0.0000` for period reopen.
+        base_amount:
+          type: string
+          description: >-
+            Requested amount in base currency used for approval flow matching; `0.0000` for
+            period reopen.
+        currency:
+          type: string
+          description: Approval currency; `CNY` for period reopen.
+        approval_pending:
+          type: boolean
+          const: true
+          description: Always true; the operation awaits approval and has not executed.
+    ApprovalPendingListResponse:
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object

@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { ApprovalPendingResponse } from './approval'
 import type { Paged } from './system'
 
 export interface SalesOrderLine {
@@ -206,7 +207,57 @@ function queryString(params: Record<string, string | number | undefined>): strin
   return query ? `?${query}` : ''
 }
 
-export const salesApi = {
+interface SalesReturnsApi {
+  list(params?: {
+    shipment_id?: string
+    customer_id?: string
+    keyword?: string
+    start_date?: string
+    end_date?: string
+    page?: number
+    page_size?: number
+  }): Promise<Paged<SalesReturn>>
+  get(id: string): Promise<SalesReturn>
+  create(
+    shipmentID: string,
+    input: CreateSalesReturnInput
+  ): Promise<SalesReturn | ApprovalPendingResponse>
+  create(
+    shipmentID: string,
+    input: CreateSalesReturnInput,
+    idempotencyKey: string
+  ): Promise<SalesReturn | ApprovalPendingResponse>
+}
+
+interface SalesApi {
+  list(params?: {
+    status?: string
+    keyword?: string
+    page?: number
+    page_size?: number
+  }): Promise<Paged<SalesOrder>>
+  get(id: string): Promise<SalesOrder>
+  create(input: SalesOrderInput): Promise<SalesOrder>
+  update(id: string, input: SalesOrderInput): Promise<SalesOrder>
+  submit(id: string): Promise<unknown>
+  approve(id: string, input?: { comment?: string }): Promise<unknown>
+  reject(id: string, input: { comment: string }): Promise<unknown>
+  cancel(id: string): Promise<unknown>
+  ship(id: string, input: ShipInput): Promise<Shipment | ApprovalPendingResponse>
+  ship(
+    id: string,
+    input: ShipInput,
+    idempotencyKey: string
+  ): Promise<Shipment | ApprovalPendingResponse>
+  shipments(params?: {
+    order_id?: string
+    page?: number
+    page_size?: number
+  }): Promise<Paged<Shipment>>
+  returns: SalesReturnsApi
+}
+
+export const salesApi: SalesApi = {
   list(params: { status?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<SalesOrder>> {
     return api.get<Paged<SalesOrder>>(`/sales/orders${queryString(params)}`)
   },
@@ -231,8 +282,14 @@ export const salesApi = {
   cancel(id: string): Promise<unknown> {
     return api.post(`/sales/orders/${id}/cancel`)
   },
-  ship(id: string, input: ShipInput, idempotencyKey?: string): Promise<Shipment> {
-    return api.post<Shipment>(`/sales/orders/${id}/ship`, input, { idempotencyKey })
+  ship(
+    id: string,
+    input: ShipInput,
+    idempotencyKey?: string
+  ): Promise<Shipment | ApprovalPendingResponse> {
+    return api.post<Shipment | ApprovalPendingResponse>(`/sales/orders/${id}/ship`, input, {
+      idempotencyKey
+    })
   },
   shipments(params: { order_id?: string; page?: number; page_size?: number } = {}): Promise<Paged<Shipment>> {
     return api.get<Paged<Shipment>>(`/sales/shipments${queryString(params)}`)
@@ -252,8 +309,16 @@ export const salesApi = {
     get(id: string): Promise<SalesReturn> {
       return api.get<SalesReturn>(`/sales/returns/${id}`)
     },
-    create(shipmentID: string, input: CreateSalesReturnInput, idempotencyKey?: string): Promise<SalesReturn> {
-      return api.post<SalesReturn>(`/sales/shipments/${shipmentID}/returns`, input, { idempotencyKey })
+    create(
+      shipmentID: string,
+      input: CreateSalesReturnInput,
+      idempotencyKey?: string
+    ): Promise<SalesReturn | ApprovalPendingResponse> {
+      return api.post<SalesReturn | ApprovalPendingResponse>(
+        `/sales/shipments/${shipmentID}/returns`,
+        input,
+        { idempotencyKey }
+      )
     }
   }
 }

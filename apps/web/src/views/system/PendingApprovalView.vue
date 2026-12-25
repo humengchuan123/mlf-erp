@@ -2,14 +2,14 @@
   <div>
     <PageHeader
       title="待我审批"
-      description="查看当前由您审批的销售/采购订单、贷项退款及收付款反核销申请；批准或拒绝需要对应订单的审批权限或 system.approval.act。"
+      description="查看当前由您审批的销售/采购订单、贷项退款、收付款反核销及发货、收货、退货、期间重开申请；批准或拒绝需要对应订单的审批权限或 system.approval.act。"
     >
       <el-button plain @click="loadPending">刷新</el-button>
     </PageHeader>
 
     <el-card shadow="never">
       <el-table v-loading="loading" :data="requests" border stripe>
-        <el-table-column label="单据类型" width="110">
+        <el-table-column label="单据类型" width="130">
           <template #default="{ row }">{{ documentTypeLabel(row.document_type) }}</template>
         </el-table-column>
         <el-table-column prop="document_code" label="单据编号" min-width="160" />
@@ -231,7 +231,16 @@ defineOptions({ name: 'PendingApprovalView' })
 const authStore = useAuthStore()
 
 function usesGenericApproval(documentType: string) {
-  return documentType === 'credit_note_refund' || documentType === 'payment_unallocate'
+  return (
+    documentType === 'credit_note_refund' ||
+    documentType === 'payment_unallocate' ||
+    documentType === 'sales_shipment' ||
+    documentType === 'purchase_receipt' ||
+    documentType === 'sales_return' ||
+    documentType === 'purchase_return' ||
+    documentType === 'gl_period_reopen' ||
+    documentType === 'cost_period_reopen'
+  )
 }
 
 function canApprove(row: ApprovalRequest | null) {
@@ -291,6 +300,12 @@ function documentTypeLabel(value: string) {
   if (value === 'purchase_order') return '采购订单'
   if (value === 'credit_note_refund') return '贷项退款'
   if (value === 'payment_unallocate') return '收付款反核销'
+  if (value === 'sales_shipment') return '销售发货'
+  if (value === 'purchase_receipt') return '采购收货'
+  if (value === 'sales_return') return '销售退货'
+  if (value === 'purchase_return') return '采购退货'
+  if (value === 'gl_period_reopen') return '总账期间重开'
+  if (value === 'cost_period_reopen') return '成本期间重开'
   return value || '-'
 }
 

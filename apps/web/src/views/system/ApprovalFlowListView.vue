@@ -2,7 +2,7 @@
   <div>
     <PageHeader
       title="审批流程"
-      description="配置销售/采购订单、贷项退款、收付款反核销的顺序审批流程；已有审批请求的流程不能编辑或删除，请停用后新建。"
+      description="配置销售/采购订单、贷项退款、收付款反核销、销售发货、采购收货、销售退货、采购退货及总账/成本期间重开的顺序审批流程；已有审批请求的流程不能编辑或删除，请停用后新建。"
     >
       <el-button v-if="canWrite" type="primary" @click="openCreate">新建流程</el-button>
     </PageHeader>
@@ -20,6 +20,12 @@
           <el-option label="采购订单" value="purchase_order" />
           <el-option label="贷项退款" value="credit_note_refund" />
           <el-option label="收付款反核销" value="payment_unallocate" />
+          <el-option label="销售发货" value="sales_shipment" />
+          <el-option label="采购收货" value="purchase_receipt" />
+          <el-option label="销售退货" value="sales_return" />
+          <el-option label="采购退货" value="purchase_return" />
+          <el-option label="总账期间重开" value="gl_period_reopen" />
+          <el-option label="成本期间重开" value="cost_period_reopen" />
         </el-select>
         <el-select
           v-model="activeFilter"
@@ -99,6 +105,12 @@
                 <el-option label="采购订单" value="purchase_order" />
                 <el-option label="贷项退款" value="credit_note_refund" />
                 <el-option label="收付款反核销" value="payment_unallocate" />
+                <el-option label="销售发货" value="sales_shipment" />
+                <el-option label="采购收货" value="purchase_receipt" />
+                <el-option label="销售退货" value="sales_return" />
+                <el-option label="采购退货" value="purchase_return" />
+                <el-option label="总账期间重开" value="gl_period_reopen" />
+                <el-option label="成本期间重开" value="cost_period_reopen" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -309,6 +321,12 @@ function documentTypeLabel(value: string) {
   if (value === 'purchase_order') return '采购订单'
   if (value === 'credit_note_refund') return '贷项退款'
   if (value === 'payment_unallocate') return '收付款反核销'
+  if (value === 'sales_shipment') return '销售发货'
+  if (value === 'purchase_receipt') return '采购收货'
+  if (value === 'sales_return') return '销售退货'
+  if (value === 'purchase_return') return '采购退货'
+  if (value === 'gl_period_reopen') return '总账期间重开'
+  if (value === 'cost_period_reopen') return '成本期间重开'
   return value || '-'
 }
 

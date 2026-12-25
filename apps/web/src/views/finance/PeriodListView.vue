@@ -55,7 +55,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
-import { glApi, type GlPeriod, type YearCloseStatus } from '@mlf-erp/sdk'
+import {
+  glApi,
+  type ApprovalPendingResponse,
+  type GlPeriod,
+  type GlPeriodReopenResult,
+  type YearCloseStatus
+} from '@mlf-erp/sdk'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -67,6 +73,16 @@ const loading = ref(false)
 const now = new Date()
 const year = ref(now.getFullYear())
 const years = Array.from({ length: 11 }, (_, index) => now.getFullYear() - 5 + index)
+
+function isPendingApproval(
+  result: GlPeriodReopenResult | ApprovalPendingResponse
+): result is ApprovalPendingResponse {
+  return (
+    'approval_pending' in result &&
+    result.approval_pending === true &&
+    result.status === 'pending_approval'
+  )
+}
 
 async function load() {
   loading.value = true
@@ -114,8 +130,12 @@ async function reopenPeriod(period: GlPeriod) {
     return
   }
   try {
-    await glApi.periods.reopen(period.id)
-    ElMessage.success('期间已重新打开')
+    const result = await glApi.periods.reopen(period.id)
+    if (isPendingApproval(result)) {
+      ElMessage.success('已提交反关账审批，审批通过后执行')
+    } else {
+      ElMessage.success('期间已重新打开')
+    }
     await load()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '反关账失败')

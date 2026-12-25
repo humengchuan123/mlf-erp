@@ -1,7 +1,17 @@
 import { api } from './client'
 import type { Paged } from './system'
 
-export type ApprovalDocumentType = 'sales_order' | 'purchase_order' | 'credit_note_refund' | 'payment_unallocate'
+export type ApprovalDocumentType =
+  | 'sales_order'
+  | 'purchase_order'
+  | 'credit_note_refund'
+  | 'payment_unallocate'
+  | 'sales_shipment'
+  | 'purchase_receipt'
+  | 'sales_return'
+  | 'purchase_return'
+  | 'gl_period_reopen'
+  | 'cost_period_reopen'
 export type ApprovalConditionType = 'always' | 'amount_gte'
 export type ApprovalApproverType = 'role' | 'user'
 export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
@@ -88,6 +98,18 @@ export interface ApprovalRequest {
 export interface ApprovalExecutionResponse extends ApprovalRequest {
   execution_status: ApprovalExecutionStatus
   execution_error: string
+}
+
+export interface ApprovalPendingResponse {
+  status: 'pending_approval'
+  document_type: ApprovalDocumentType
+  document_code: string
+  source_id: string
+  request_id: string
+  amount: string
+  base_amount: string
+  currency: string
+  approval_pending: true
 }
 
 export interface ApprovalActionInput {
