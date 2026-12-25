@@ -32,6 +32,13 @@ type RequestRepository interface {
 	WithActionLock(ctx context.Context, tenantID, requestID string, fn func() error) error
 }
 
+type OperationIntentRepository interface {
+	CreateOperationIntent(ctx context.Context, intent *OperationIntent) error
+	GetOperationIntent(ctx context.Context, tenantID, id string) (*OperationIntent, error)
+	MarkOperationIntentStatus(ctx context.Context, tenantID, id, status, userID string) error
+	HasPendingOperationIntent(ctx context.Context, tenantID string, documentType DocumentType, sourceID, excludeIntentID string) (bool, error)
+}
+
 type ApproverValidator interface {
 	RoleExists(ctx context.Context, tenantID, roleID string) (bool, error)
 	UserExists(ctx context.Context, tenantID, userID string) (bool, error)

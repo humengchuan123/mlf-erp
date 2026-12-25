@@ -137,7 +137,16 @@ func (s *FlowService) buildFlow(ctx context.Context, tenantID string, input Flow
 		return nil, domain.ErrInvalidFlow
 	}
 	switch input.DocumentType {
-	case domain.DocumentSalesOrder, domain.DocumentPurchaseOrder, domain.DocumentCreditNoteRefund, domain.DocumentPaymentUnallocate:
+	case domain.DocumentSalesOrder,
+		domain.DocumentPurchaseOrder,
+		domain.DocumentCreditNoteRefund,
+		domain.DocumentPaymentUnallocate,
+		domain.DocumentSalesShipment,
+		domain.DocumentPurchaseReceipt,
+		domain.DocumentSalesReturn,
+		domain.DocumentPurchaseReturn,
+		domain.DocumentGLPeriodReopen,
+		domain.DocumentCostPeriodReopen:
 	default:
 		return nil, domain.ErrInvalidFlow
 	}

@@ -14,6 +14,12 @@ const (
 	DocumentPurchaseOrder     DocumentType = "purchase_order"
 	DocumentCreditNoteRefund  DocumentType = "credit_note_refund"
 	DocumentPaymentUnallocate DocumentType = "payment_unallocate"
+	DocumentSalesShipment     DocumentType = "sales_shipment"
+	DocumentPurchaseReceipt   DocumentType = "purchase_receipt"
+	DocumentSalesReturn       DocumentType = "sales_return"
+	DocumentPurchaseReturn    DocumentType = "purchase_return"
+	DocumentGLPeriodReopen    DocumentType = "gl_period_reopen"
+	DocumentCostPeriodReopen  DocumentType = "cost_period_reopen"
 )
 
 type ConditionType string

@@ -62,6 +62,47 @@ func startInput() domain.StartInput {
 	}
 }
 
+func TestRequestServiceMatchFlow(t *testing.T) {
+	flowRepo := newFakeFlowRepo()
+	service := NewRequestService(flowRepo, newFakeRequestRepo())
+
+	matched, err := service.MatchFlow(testContext(), "org-1", domain.DocumentSalesShipment, decimal.RequireFromString("88.5000"))
+	if err != nil {
+		t.Fatalf("MatchFlow() error = %v", err)
+	}
+	if matched {
+		t.Fatal("MatchFlow() = true without a matching flow")
+	}
+	if flowRepo.lastMatchTenant != "tenant-1" || flowRepo.lastMatchOrg != "org-1" {
+		t.Fatalf("FindMatching() tenant/org = %q/%q, want tenant-1/org-1", flowRepo.lastMatchTenant, flowRepo.lastMatchOrg)
+	}
+	if flowRepo.lastMatchType != domain.DocumentSalesShipment {
+		t.Fatalf("FindMatching() document type = %q, want sales_shipment", flowRepo.lastMatchType)
+	}
+	if !flowRepo.lastMatchAmount.Equal(decimal.RequireFromString("88.5000")) {
+		t.Fatalf("FindMatching() amount = %s, want 88.5000", flowRepo.lastMatchAmount)
+	}
+
+	flowRepo.matching = requestFlow()
+	matched, err = service.MatchFlow(testContext(), "org-1", domain.DocumentSalesShipment, decimal.RequireFromString("120.0000"))
+	if err != nil {
+		t.Fatalf("MatchFlow() error = %v", err)
+	}
+	if !matched {
+		t.Fatal("MatchFlow() = false with a matching flow")
+	}
+
+	queryErr := errors.New("flow lookup failed")
+	flowRepo.findMatchingErr = queryErr
+	matched, err = service.MatchFlow(testContext(), "org-1", domain.DocumentSalesShipment, decimal.Zero)
+	if !errors.Is(err, queryErr) {
+		t.Fatalf("MatchFlow() error = %v, want %v", err, queryErr)
+	}
+	if matched {
+		t.Fatal("MatchFlow() = true when repository failed")
+	}
+}
+
 func TestRequestServiceStartCreatesPendingRequest(t *testing.T) {
 	flowRepo := newFakeFlowRepo()
 	flowRepo.matching = requestFlow()

@@ -565,6 +565,33 @@ func TestFlowServiceCreateAllowsPaymentUnallocate(t *testing.T) {
 	}
 }
 
+func TestFlowServiceCreateAllowsOperationDocumentTypes(t *testing.T) {
+	documentTypes := []domain.DocumentType{
+		domain.DocumentSalesShipment,
+		domain.DocumentPurchaseReceipt,
+		domain.DocumentSalesReturn,
+		domain.DocumentPurchaseReturn,
+		domain.DocumentGLPeriodReopen,
+		domain.DocumentCostPeriodReopen,
+	}
+	for _, documentType := range documentTypes {
+		t.Run(string(documentType), func(t *testing.T) {
+			repo := newFakeFlowRepo()
+			service := NewFlowService(repo, newFakeApproverValidator())
+			input := validFlowInput()
+			input.DocumentType = documentType
+
+			flow, err := service.Create(testContext(), input)
+			if err != nil {
+				t.Fatalf("Create() error = %v", err)
+			}
+			if flow.DocumentType != documentType {
+				t.Fatalf("DocumentType = %q, want %q", flow.DocumentType, documentType)
+			}
+		})
+	}
+}
+
 func TestFlowServiceCreateValidatesInput(t *testing.T) {
 	tests := []struct {
 		name   string

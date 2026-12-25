@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/shopspring/decimal"
 )
 
 type RequestService struct {
@@ -18,6 +19,16 @@ type RequestService struct {
 
 func NewRequestService(flows domain.FlowRepository, requests domain.RequestRepository) *RequestService {
 	return &RequestService{flows: flows, requests: requests}
+}
+
+// MatchFlow reports whether an active approval flow matches the document type,
+// organization and base amount without creating an approval request.
+func (s *RequestService) MatchFlow(ctx context.Context, orgID string, documentType domain.DocumentType, baseAmount decimal.Decimal) (bool, error) {
+	flow, err := s.flows.FindMatching(ctx, currentTenantID(ctx), orgID, documentType, baseAmount)
+	if err != nil {
+		return false, err
+	}
+	return flow != nil, nil
 }
 
 func (s *RequestService) Start(ctx context.Context, input domain.StartInput) (bool, error) {
