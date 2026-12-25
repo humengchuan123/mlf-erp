@@ -1,7 +1,9 @@
 package inventoryhttp
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -9,27 +11,41 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	approvalapp "github.com/mlf-erp/mlf-erp/internal/modules/approval/app"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/app"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
 	systemapp "github.com/mlf-erp/mlf-erp/internal/modules/system/app"
+	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
+	"github.com/shopspring/decimal"
 )
 
 type CostPeriodHandler struct {
-	periods *app.CostPeriodService
-	audit   *systemapp.AuditService
-	log     *slog.Logger
+	periods    *app.CostPeriodService
+	approvals  *approvalapp.RequestService
+	intents    *approvalapp.IntentService
+	operations *app.OperationApprovalService
+	audit      *systemapp.AuditService
+	log        *slog.Logger
 }
 
 func RegisterCostPeriod(
 	group *gin.RouterGroup,
 	periods *app.CostPeriodService,
+	approvals *approvalapp.RequestService,
+	intents *approvalapp.IntentService,
+	operations *app.OperationApprovalService,
 	audit *systemapp.AuditService,
 	log *slog.Logger,
 ) {
-	h := &CostPeriodHandler{periods: periods, audit: audit, log: log}
+	h := &CostPeriodHandler{
+		periods: periods, approvals: approvals, intents: intents,
+		operations: operations, audit: audit, log: log,
+	}
 	inventory := group.Group("/inventory")
 	inventory.GET("/cost-periods", authmw.RequirePermission("inventory.cost.read"), h.list)
 	inventory.GET("/cost-periods/:id", authmw.RequirePermission("inventory.cost.read"), h.get)
@@ -44,6 +60,23 @@ type closeCostPeriodRequest struct {
 
 type reopenCostPeriodRequest struct {
 	Reason string `json:"reason"`
+}
+
+type costPeriodReopenPayload struct {
+	PeriodID string `json:"period_id"`
+	Reason   string `json:"reason"`
+}
+
+type approvalPendingResponse struct {
+	Status          string `json:"status"`
+	DocumentType    string `json:"document_type"`
+	DocumentCode    string `json:"document_code"`
+	SourceID        string `json:"source_id"`
+	RequestID       string `json:"request_id"`
+	Amount          string `json:"amount"`
+	BaseAmount      string `json:"base_amount"`
+	Currency        string `json:"currency"`
+	ApprovalPending bool   `json:"approval_pending"`
 }
 
 type costPeriodLineResponse struct {
@@ -170,12 +203,108 @@ func (h *CostPeriodHandler) reopen(c *gin.Context) {
 		return
 	}
 
-	item, err := h.periods.Reopen(c.Request.Context(), id, request.Reason)
+	ctx := c.Request.Context()
+	period, err := h.periods.PrepareReopen(ctx, id, request.Reason)
 	if err != nil {
 		h.handleError(c, err)
 		return
 	}
 
+	actor, _ := auth.ActorFrom(ctx)
+	orgID := actor.OrgID
+	if orgID == "" {
+		if info, ok := tenant.From(ctx); ok {
+			orgID = info.OrgID
+		}
+	}
+	matched, err := h.approvals.MatchFlow(ctx, orgID, approvaldomain.DocumentCostPeriodReopen, decimal.Zero)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	if !matched {
+		item, err := h.periods.Reopen(ctx, period.ID, request.Reason)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		h.respondReopenSuccess(c, item)
+		return
+	}
+
+	reason := strings.TrimSpace(request.Reason)
+	payload, err := json.Marshal(costPeriodReopenPayload{PeriodID: period.ID, Reason: reason})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	documentCode := fmt.Sprintf("%04d-%02d", period.Year, period.Month)
+	intent, err := h.intents.Create(ctx, approvalapp.CreateIntentInput{
+		TenantID:            actor.TenantID,
+		RequestedBy:         actor.UserID,
+		OrgID:               orgID,
+		DocumentType:        approvaldomain.DocumentCostPeriodReopen,
+		SourceID:            period.ID,
+		DocumentCode:        documentCode,
+		Currency:            "CNY",
+		RequestedAmount:     decimal.Zero,
+		RequestedBaseAmount: decimal.Zero,
+		Reason:              reason,
+		Payload:             payload,
+	})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	started, err := h.approvals.Start(ctx, approvaldomain.StartInput{
+		TenantID:     actor.TenantID,
+		OrgID:        orgID,
+		DocumentType: approvaldomain.DocumentCostPeriodReopen,
+		DocumentID:   intent.ID,
+		DocumentCode: intent.DocumentCode,
+		RequestedBy:  actor.UserID,
+		Amount:       decimal.Zero,
+		BaseAmount:   decimal.Zero,
+		Currency:     "CNY",
+	})
+	if err != nil {
+		_ = h.intents.Cancel(ctx, intent.ID)
+		h.handleError(c, err)
+		return
+	}
+	if !started {
+		if err := h.operations.ExecuteReopen(ctx, intent.ID); err != nil {
+			_ = h.intents.Cancel(ctx, intent.ID)
+			h.handleError(c, err)
+			return
+		}
+		detail, err := h.periods.Get(ctx, period.ID)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		h.respondReopenSuccess(c, detail)
+		return
+	}
+
+	response := approvalPendingResponse{
+		Status:          approvaldomain.OperationIntentStatusPendingApproval,
+		DocumentType:    string(approvaldomain.DocumentCostPeriodReopen),
+		DocumentCode:    intent.DocumentCode,
+		SourceID:        period.ID,
+		RequestID:       intent.ID,
+		Amount:          intent.RequestedAmount.StringFixed(4),
+		BaseAmount:      intent.RequestedBaseAmount.StringFixed(4),
+		Currency:        intent.Currency,
+		ApprovalPending: true,
+	}
+	if err := recordAudit(c, h.audit, "inventory.cost_period.reopen_request", "inventory_cost_period", period.ID, nil, response); err != nil {
+		h.log.Error("inventory cost period reopen request audit failed", "period_id", period.ID, "error", err)
+	}
+	httpx.Accepted(c, response)
+}
+
+func (h *CostPeriodHandler) respondReopenSuccess(c *gin.Context, item *domain.CostPeriod) {
 	response := toCostPeriodResponse(item, true)
 	if err := recordAudit(c, h.audit, "inventory.cost_period.reopen", "inventory_cost_period", item.ID, nil, response); err != nil {
 		h.log.Error("inventory cost period reopen audit failed", "period_id", item.ID, "error", err)
@@ -191,10 +320,34 @@ func (h *CostPeriodHandler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusBadRequest, "REASON_REQUIRED", "reopen reason is required")
 	case errors.Is(err, domain.ErrPeriodClosed):
 		httpx.Error(c, http.StatusConflict, "PERIOD_CLOSED", "accounting period is closed")
+	case errors.Is(err, domain.ErrCostPeriodApprovalPending),
+		errors.Is(err, approvaldomain.ErrOperationPending):
+		httpx.Error(c, http.StatusConflict, "COST_PERIOD_REOPEN_APPROVAL_PENDING", "cost period reopen already has a pending approval request")
 	case errors.Is(err, domain.ErrConflict):
 		httpx.Error(c, http.StatusConflict, "CONFLICT", "cost period is in conflict")
 	case errors.Is(err, domain.ErrInvalidInput):
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid input")
+	case errors.Is(err, approvaldomain.ErrNotFound):
+		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "resource not found")
+	case errors.Is(err, approvaldomain.ErrInvalidFlow):
+		httpx.Error(c, http.StatusBadRequest, "INVALID_APPROVAL_FLOW", "invalid approval flow")
+	case errors.Is(err, approvaldomain.ErrFlowInUse):
+		httpx.Error(c, http.StatusConflict, "FLOW_IN_USE", "approval flow has approval requests")
+	case errors.Is(err, approvaldomain.ErrPendingExists):
+		httpx.Error(c, http.StatusConflict, "PENDING_APPROVAL_EXISTS", "pending approval already exists")
+	case errors.Is(err, approvaldomain.ErrNoPending):
+		httpx.Error(c, http.StatusConflict, "NO_PENDING_APPROVAL", "no pending approval")
+	case errors.Is(err, approvaldomain.ErrNotApprover):
+		httpx.Error(c, http.StatusForbidden, "NOT_APPROVER", "not the current approver")
+	case errors.Is(err, approvaldomain.ErrSelfApproval):
+		httpx.Error(c, http.StatusForbidden, "SELF_APPROVAL", "cannot approve own request")
+	case errors.Is(err, approvaldomain.ErrAlreadyActed):
+		httpx.Error(c, http.StatusConflict, "ALREADY_ACTED", "approval step already acted")
+	case errors.Is(err, approvaldomain.ErrNoApprover):
+		httpx.Error(c, http.StatusConflict, "APPROVAL_NO_APPROVER", "no eligible approver")
+	case errors.Is(err, approvaldomain.ErrInvalidStatus),
+		errors.Is(err, approvaldomain.ErrOperationNotPending):
+		httpx.Error(c, http.StatusConflict, "INVALID_STATUS", "approval status does not allow this operation")
 	default:
 		h.log.Error("inventory cost period request failed",
 			"error", err,

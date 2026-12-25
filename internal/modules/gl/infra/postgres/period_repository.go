@@ -10,7 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	"github.com/mlf-erp/mlf-erp/internal/modules/gl/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/shopspring/decimal"
 )
 
@@ -141,12 +143,26 @@ func (r *PeriodRepository) Close(ctx context.Context, tenantID, orgID, id, userI
 	return nil
 }
 
-func (r *PeriodRepository) Reopen(ctx context.Context, tenantID, orgID, id, userID, reversalCode, fxReopenCode, fxReversalReopenCode string) error {
+func (r *PeriodRepository) Reopen(ctx context.Context, tenantID, orgID, id, userID, reversalCode, fxReopenCode, fxReversalReopenCode, approvalRequestID string) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin reopen period: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if approvalRequestID != "" {
+		if err := approvalintent.LockPending(ctx, tx, tenantID, approvalRequestID, string(approvaldomain.DocumentGLPeriodReopen), id); err != nil {
+			return err
+		}
+	} else {
+		pending, err := approvalintent.HasPending(ctx, tx, tenantID, string(approvaldomain.DocumentGLPeriodReopen), id, "")
+		if err != nil {
+			return err
+		}
+		if pending {
+			return domain.ErrPeriodReopenApprovalPending
+		}
+	}
 
 	row := tx.QueryRow(ctx, periodSelectSQL+`
 		WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id)
@@ -162,6 +178,14 @@ func (r *PeriodRepository) Reopen(ctx context.Context, tenantID, orgID, id, user
 		return domain.ErrYearClosed
 	}
 	if period.Status == domain.PeriodStatusOpen {
+		if approvalRequestID != "" {
+			if err := approvalintent.MarkExecuted(ctx, tx, tenantID, approvalRequestID, userID); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return fmt.Errorf("commit reopen period: %w", err)
+			}
+		}
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `
@@ -262,6 +286,11 @@ func (r *PeriodRepository) Reopen(ctx context.Context, tenantID, orgID, id, user
 		SET status = 'open', closed_at = NULL, closed_by = NULL
 		WHERE tenant_id = $1 AND id = $2`, tenantID, id); err != nil {
 		return fmt.Errorf("reopen period: %w", err)
+	}
+	if approvalRequestID != "" {
+		if err := approvalintent.MarkExecuted(ctx, tx, tenantID, approvalRequestID, userID); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit reopen period: %w", err)

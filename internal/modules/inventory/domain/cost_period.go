@@ -9,7 +9,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-var ErrPeriodClosed = errors.New("cost period is closed")
+var (
+	ErrPeriodClosed              = errors.New("cost period is closed")
+	ErrCostPeriodApprovalPending = errors.New("cost period reopen has a pending approval request")
+)
 
 const (
 	CostPeriodStatusOpen   = "open"
@@ -76,7 +79,7 @@ type CostPeriodRepository interface {
 	List(ctx context.Context, filter scope.Filter, tenantID string, year int, status string) ([]*CostPeriod, int, error)
 	Get(ctx context.Context, filter scope.Filter, tenantID, id string) (*CostPeriod, error)
 	Close(ctx context.Context, filter scope.Filter, tenantID, userID string, year, month int) (*CostPeriod, error)
-	Reopen(ctx context.Context, filter scope.Filter, tenantID, id, userID, reason string) (*CostPeriod, error)
+	Reopen(ctx context.Context, filter scope.Filter, tenantID, id, userID, reason, approvalRequestID string) (*CostPeriod, error)
 }
 
 // PeriodTotals sums header values from snapshot lines. The snapshot is

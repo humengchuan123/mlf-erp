@@ -1,6 +1,7 @@
 package glhttp
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,12 +11,17 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	approvalapp "github.com/mlf-erp/mlf-erp/internal/modules/approval/app"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	"github.com/mlf-erp/mlf-erp/internal/modules/gl/app"
 	"github.com/mlf-erp/mlf-erp/internal/modules/gl/domain"
 	systemapp "github.com/mlf-erp/mlf-erp/internal/modules/system/app"
+	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
 	"github.com/shopspring/decimal"
 )
 
@@ -25,6 +31,9 @@ type Handler struct {
 	vouchers   *app.VoucherService
 	reports    *app.ReportService
 	dimensions *app.DimensionService
+	approvals  *approvalapp.RequestService
+	intents    *approvalapp.IntentService
+	operations *app.OperationApprovalService
 	audit      *systemapp.AuditService
 	log        *slog.Logger
 }
@@ -36,10 +45,17 @@ func Register(
 	vouchers *app.VoucherService,
 	reports *app.ReportService,
 	dimensions *app.DimensionService,
+	approvals *approvalapp.RequestService,
+	intents *approvalapp.IntentService,
+	operations *app.OperationApprovalService,
 	audit *systemapp.AuditService,
 	log *slog.Logger,
 ) {
-	handler := &Handler{accounts: accounts, periods: periods, vouchers: vouchers, reports: reports, dimensions: dimensions, audit: audit, log: log}
+	handler := &Handler{
+		accounts: accounts, periods: periods, vouchers: vouchers, reports: reports,
+		dimensions: dimensions, approvals: approvals, intents: intents,
+		operations: operations, audit: audit, log: log,
+	}
 	finance := group.Group("/finance")
 	finance.GET("/accounts", authmw.RequirePermission("finance.account.read"), handler.listAccounts)
 	finance.POST("/accounts", authmw.RequirePermission("finance.account.write"), handler.createAccount)
@@ -105,6 +121,22 @@ type periodResponse struct {
 	Status    string     `json:"status"`
 	ClosedAt  *time.Time `json:"closed_at,omitempty"`
 	ClosedBy  string     `json:"closed_by"`
+}
+
+type approvalPendingResponse struct {
+	Status          string `json:"status"`
+	DocumentType    string `json:"document_type"`
+	DocumentCode    string `json:"document_code"`
+	SourceID        string `json:"source_id"`
+	RequestID       string `json:"request_id"`
+	Amount          string `json:"amount"`
+	BaseAmount      string `json:"base_amount"`
+	Currency        string `json:"currency"`
+	ApprovalPending bool   `json:"approval_pending"`
+}
+
+type periodReopenPayload struct {
+	PeriodID string `json:"period_id"`
 }
 
 type voucherLineRequest struct {
@@ -454,12 +486,113 @@ func (h *Handler) closePeriod(c *gin.Context) {
 }
 
 func (h *Handler) reopenPeriod(c *gin.Context) {
-	if err := h.periods.Reopen(c.Request.Context(), c.Param("id")); err != nil {
+	parsedID, err := uuid.Parse(strings.TrimSpace(c.Param("id")))
+	if err != nil {
+		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid id")
+		return
+	}
+	ctx := c.Request.Context()
+	period, err := h.periods.PrepareReopen(ctx, parsedID.String())
+	if err != nil {
 		h.handleError(c, err)
 		return
 	}
-	h.recordAudit(c, "finance.period.reopen", "gl_period", c.Param("id"), nil)
-	httpx.OK(c, gin.H{"id": c.Param("id"), "status": "open"})
+	if period.Status == domain.PeriodStatusOpen {
+		h.reopenLegacy(c, period.ID)
+		return
+	}
+
+	actor, _ := auth.ActorFrom(ctx)
+	orgID := actor.OrgID
+	if orgID == "" {
+		if info, ok := tenant.From(ctx); ok {
+			orgID = info.OrgID
+		}
+	}
+	matched, err := h.approvals.MatchFlow(ctx, orgID, approvaldomain.DocumentGLPeriodReopen, decimal.Zero)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	if !matched {
+		h.reopenLegacy(c, period.ID)
+		return
+	}
+
+	payload, err := json.Marshal(periodReopenPayload{PeriodID: period.ID})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	documentCode := fmt.Sprintf("%04d-%02d", period.Year, period.Month)
+	intent, err := h.intents.Create(ctx, approvalapp.CreateIntentInput{
+		TenantID:            actor.TenantID,
+		RequestedBy:         actor.UserID,
+		OrgID:               orgID,
+		DocumentType:        approvaldomain.DocumentGLPeriodReopen,
+		SourceID:            period.ID,
+		DocumentCode:        documentCode,
+		Currency:            "CNY",
+		RequestedAmount:     decimal.Zero,
+		RequestedBaseAmount: decimal.Zero,
+		Payload:             payload,
+	})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	started, err := h.approvals.Start(ctx, approvaldomain.StartInput{
+		TenantID:     actor.TenantID,
+		OrgID:        orgID,
+		DocumentType: approvaldomain.DocumentGLPeriodReopen,
+		DocumentID:   intent.ID,
+		DocumentCode: intent.DocumentCode,
+		RequestedBy:  actor.UserID,
+		Amount:       decimal.Zero,
+		BaseAmount:   decimal.Zero,
+		Currency:     "CNY",
+	})
+	if err != nil {
+		_ = h.intents.Cancel(ctx, intent.ID)
+		h.handleError(c, err)
+		return
+	}
+	if !started {
+		if err := h.operations.ExecuteReopen(ctx, intent.ID); err != nil {
+			_ = h.intents.Cancel(ctx, intent.ID)
+			h.handleError(c, err)
+			return
+		}
+		h.reopenLegacySuccess(c, period.ID)
+		return
+	}
+
+	response := approvalPendingResponse{
+		Status:          approvaldomain.OperationIntentStatusPendingApproval,
+		DocumentType:    string(approvaldomain.DocumentGLPeriodReopen),
+		DocumentCode:    intent.DocumentCode,
+		SourceID:        period.ID,
+		RequestID:       intent.ID,
+		Amount:          intent.RequestedAmount.StringFixed(4),
+		BaseAmount:      intent.RequestedBaseAmount.StringFixed(4),
+		Currency:        intent.Currency,
+		ApprovalPending: true,
+	}
+	h.recordAudit(c, "finance.period.reopen_request", "gl_period", period.ID, response)
+	httpx.Accepted(c, response)
+}
+
+func (h *Handler) reopenLegacy(c *gin.Context, periodID string) {
+	if err := h.periods.Reopen(c.Request.Context(), periodID); err != nil {
+		h.handleError(c, err)
+		return
+	}
+	h.reopenLegacySuccess(c, periodID)
+}
+
+func (h *Handler) reopenLegacySuccess(c *gin.Context, periodID string) {
+	h.recordAudit(c, "finance.period.reopen", "gl_period", periodID, nil)
+	httpx.OK(c, gin.H{"id": periodID, "status": "open"})
 }
 
 func (h *Handler) listVouchers(c *gin.Context) {
@@ -849,8 +982,32 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusBadRequest, "EXCHANGE_RATE_NOT_FOUND", "exchange rate not found")
 	case errors.Is(err, domain.ErrInvalidStatus):
 		httpx.Error(c, http.StatusConflict, "INVALID_STATUS", "voucher status does not allow this operation")
+	case errors.Is(err, domain.ErrPeriodReopenApprovalPending),
+		errors.Is(err, approvaldomain.ErrOperationPending):
+		httpx.Error(c, http.StatusConflict, "GL_PERIOD_REOPEN_APPROVAL_PENDING", "accounting period reopen already has a pending approval request")
 	case errors.Is(err, domain.ErrConflict):
 		httpx.Error(c, http.StatusConflict, "CONFLICT", "accounting record is in conflict")
+	case errors.Is(err, approvaldomain.ErrNotFound):
+		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "resource not found")
+	case errors.Is(err, approvaldomain.ErrInvalidFlow):
+		httpx.Error(c, http.StatusBadRequest, "INVALID_APPROVAL_FLOW", "invalid approval flow")
+	case errors.Is(err, approvaldomain.ErrFlowInUse):
+		httpx.Error(c, http.StatusConflict, "FLOW_IN_USE", "approval flow has approval requests")
+	case errors.Is(err, approvaldomain.ErrPendingExists):
+		httpx.Error(c, http.StatusConflict, "PENDING_APPROVAL_EXISTS", "pending approval already exists")
+	case errors.Is(err, approvaldomain.ErrNoPending):
+		httpx.Error(c, http.StatusConflict, "NO_PENDING_APPROVAL", "no pending approval")
+	case errors.Is(err, approvaldomain.ErrNotApprover):
+		httpx.Error(c, http.StatusForbidden, "NOT_APPROVER", "not the current approver")
+	case errors.Is(err, approvaldomain.ErrSelfApproval):
+		httpx.Error(c, http.StatusForbidden, "SELF_APPROVAL", "cannot approve own request")
+	case errors.Is(err, approvaldomain.ErrAlreadyActed):
+		httpx.Error(c, http.StatusConflict, "ALREADY_ACTED", "approval step already acted")
+	case errors.Is(err, approvaldomain.ErrNoApprover):
+		httpx.Error(c, http.StatusConflict, "APPROVAL_NO_APPROVER", "no eligible approver")
+	case errors.Is(err, approvaldomain.ErrInvalidStatus),
+		errors.Is(err, approvaldomain.ErrOperationNotPending):
+		httpx.Error(c, http.StatusConflict, "INVALID_STATUS", "approval status does not allow this operation")
 	default:
 		h.log.Error("general ledger request failed",
 			"error", err,

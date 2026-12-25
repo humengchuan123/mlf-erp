@@ -10,9 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	gldomain "github.com/mlf-erp/mlf-erp/internal/modules/gl/domain"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
@@ -303,7 +305,7 @@ func (r *CostPeriodRepository) Close(
 func (r *CostPeriodRepository) Reopen(
 	ctx context.Context,
 	filter scope.Filter,
-	tenantID, id, userID, reason string,
+	tenantID, id, userID, reason, approvalRequestID string,
 ) (*domain.CostPeriod, error) {
 	reason = strings.TrimSpace(reason)
 	if tenantID == "" || userID == "" {
@@ -318,6 +320,20 @@ func (r *CostPeriodRepository) Reopen(
 		return nil, fmt.Errorf("begin inventory cost period reopen: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if approvalRequestID != "" {
+		if err := approvalintent.LockPending(ctx, tx, tenantID, approvalRequestID, string(approvaldomain.DocumentCostPeriodReopen), id); err != nil {
+			return nil, err
+		}
+	} else {
+		pending, err := approvalintent.HasPending(ctx, tx, tenantID, string(approvaldomain.DocumentCostPeriodReopen), id, "")
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			return nil, domain.ErrCostPeriodApprovalPending
+		}
+	}
 
 	var status string
 	var year, month int
@@ -378,6 +394,12 @@ func (r *CostPeriodRepository) Reopen(
 		tenantID, id, userID, reason, reversalVoucherCode,
 	); err != nil {
 		return nil, fmt.Errorf("update inventory cost period reopen: %w", err)
+	}
+
+	if approvalRequestID != "" {
+		if err := approvalintent.MarkExecuted(ctx, tx, tenantID, approvalRequestID, userID); err != nil {
+			return nil, err
+		}
 	}
 
 	item, err := loadCostPeriodDetail(ctx, tx, tenantID, id)

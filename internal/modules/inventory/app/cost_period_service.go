@@ -67,6 +67,12 @@ func (s *CostPeriodService) Close(ctx context.Context, year, month int) (*domain
 }
 
 func (s *CostPeriodService) Reopen(ctx context.Context, id, reason string) (*domain.CostPeriod, error) {
+	return s.reopen(ctx, id, reason, "")
+}
+
+// PrepareReopen validates the reopen request and loads a closed cost period
+// without consuming codes or writing data.
+func (s *CostPeriodService) PrepareReopen(ctx context.Context, id, reason string) (*domain.CostPeriod, error) {
 	tenantID, _, userID := tenantActor(ctx)
 	if tenantID == "" || userID == "" {
 		return nil, domain.ErrInvalidInput
@@ -82,5 +88,42 @@ func (s *CostPeriodService) Reopen(ctx context.Context, id, reason string) (*dom
 	if utf8.RuneCountInString(reason) > maxReasonLength {
 		return nil, domain.ErrInvalidInput
 	}
-	return s.repo.Reopen(ctx, scope.FromActor(ctx, tenantID), tenantID, id, userID, reason)
+	item, err := s.repo.Get(ctx, scope.FromActor(ctx, tenantID), tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if item.Status != domain.CostPeriodStatusClosed {
+		return nil, domain.ErrConflict
+	}
+	return item, nil
+}
+
+// ReopenForApproval reopens the cost period and records the approval intent as
+// executed inside the reopen transaction.
+func (s *CostPeriodService) ReopenForApproval(ctx context.Context, id, reason, intentID string) error {
+	intentID = strings.TrimSpace(intentID)
+	if intentID == "" {
+		return domain.ErrInvalidInput
+	}
+	_, err := s.reopen(ctx, id, reason, intentID)
+	return err
+}
+
+func (s *CostPeriodService) reopen(ctx context.Context, id, reason, approvalRequestID string) (*domain.CostPeriod, error) {
+	tenantID, _, userID := tenantActor(ctx)
+	if tenantID == "" || userID == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return nil, domain.ErrReasonRequired
+	}
+	if utf8.RuneCountInString(reason) > maxReasonLength {
+		return nil, domain.ErrInvalidInput
+	}
+	return s.repo.Reopen(ctx, scope.FromActor(ctx, tenantID), tenantID, id, userID, reason, approvalRequestID)
 }

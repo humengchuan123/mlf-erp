@@ -21,7 +21,7 @@ type PeriodRepository interface {
 	Ensure(ctx context.Context, tenantID string, date time.Time) (*Period, error)
 	EnsureYear(ctx context.Context, tenantID string, year int) error
 	Close(ctx context.Context, tenantID, orgID, id, userID, voucherCode, fxVoucherCode, fxReversalCode string) error
-	Reopen(ctx context.Context, tenantID, orgID, id, userID, reversalCode, fxReopenCode, fxReversalReopenCode string) error
+	Reopen(ctx context.Context, tenantID, orgID, id, userID, reversalCode, fxReopenCode, fxReversalReopenCode, approvalRequestID string) error
 	CloseYear(ctx context.Context, tenantID, orgID string, year int, userID, voucherCode string) error
 	YearCloseStatus(ctx context.Context, tenantID string, year int) (*YearClose, error)
 }

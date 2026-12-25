@@ -38,14 +38,16 @@ type fakeCostPeriodRepository struct {
 	closeItem   *domain.CostPeriod
 	closeErr    error
 
-	reopenCalls  int
-	reopenFilter scope.Filter
-	reopenTenant string
-	reopenID     string
-	reopenUser   string
-	reopenReason string
-	reopenItem   *domain.CostPeriod
-	reopenErr    error
+	reopenCalls      int
+	reopenCtx        context.Context
+	reopenFilter     scope.Filter
+	reopenTenant     string
+	reopenID         string
+	reopenUser       string
+	reopenReason     string
+	reopenApprovalID string
+	reopenItem       *domain.CostPeriod
+	reopenErr        error
 }
 
 func (f *fakeCostPeriodRepository) List(_ context.Context, filter scope.Filter, tenantID string, year int, status string) ([]*domain.CostPeriod, int, error) {
@@ -75,13 +77,15 @@ func (f *fakeCostPeriodRepository) Close(_ context.Context, filter scope.Filter,
 	return f.closeItem, f.closeErr
 }
 
-func (f *fakeCostPeriodRepository) Reopen(_ context.Context, filter scope.Filter, tenantID, id, userID, reason string) (*domain.CostPeriod, error) {
+func (f *fakeCostPeriodRepository) Reopen(ctx context.Context, filter scope.Filter, tenantID, id, userID, reason, approvalRequestID string) (*domain.CostPeriod, error) {
 	f.reopenCalls++
+	f.reopenCtx = ctx
 	f.reopenFilter = filter
 	f.reopenTenant = tenantID
 	f.reopenID = id
 	f.reopenUser = userID
 	f.reopenReason = reason
+	f.reopenApprovalID = approvalRequestID
 	return f.reopenItem, f.reopenErr
 }
 
@@ -203,6 +207,9 @@ func TestCostPeriodServiceReopenDelegation(t *testing.T) {
 	}
 	if repo.reopenID != "period-1" || repo.reopenUser != "user-1" || repo.reopenReason != "fix snapshot" {
 		t.Fatalf("Reopen() args = %q/%q/%q", repo.reopenID, repo.reopenUser, repo.reopenReason)
+	}
+	if repo.reopenApprovalID != "" {
+		t.Fatalf("legacy Reopen() approval request ID = %q, want empty", repo.reopenApprovalID)
 	}
 }
 
