@@ -921,6 +921,21 @@ func (r *CreditNoteRepository) ExecutePendingRefund(
 	return refund, nil
 }
 
+func (r *CreditNoteRepository) GetRefundStatus(ctx context.Context, tenantID, refundID string) (string, error) {
+	var status string
+	err := r.db.QueryRow(ctx, `
+		SELECT status
+		FROM erp.finance_credit_note_refunds
+		WHERE tenant_id = $1 AND id = $2`, tenantID, refundID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("get credit note refund status: %w", mapDBError(err))
+	}
+	return status, nil
+}
+
 func (r *CreditNoteRepository) SetRefundStatus(ctx context.Context, tenantID, refundID, status string) error {
 	if status != domain.CreditNoteRefundStatusRejected && status != domain.CreditNoteRefundStatusCancelled {
 		return domain.ErrInvalidInput

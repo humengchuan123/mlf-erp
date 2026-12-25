@@ -171,8 +171,7 @@ assertFile('apps/web/src/views/system/PendingApprovalView.vue', [
   '重试取消',
   '放弃执行',
   '撤回申请',
-  '取消执行失败',
-  '请在详情中重试取消',
+  "取消执行失败：${result.execution_error || '未知错误'}，请在详情中重试取消",
   '取消后申请终止，不执行任何业务或财务处理'
 ])
 

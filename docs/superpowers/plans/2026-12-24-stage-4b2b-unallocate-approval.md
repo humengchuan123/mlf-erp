@@ -79,8 +79,8 @@
 
 ## 6. Task 5：测试/脚本/文档/干净库/报告
 
-- `TestStage4B2B` 独立库 `mlf_erp_stage4b2b_test`，端口 18101；覆盖设计 §8.2（含审核补充：202 幂等重放/冲突、取消 pending、取消 `approved/failed`、取消退款、并发 execute/cancel、取消失败重试、订单无执行器通用动作拒绝）。
-- 审批通用动作请求级动作锁/锁内重读与反核销事务内意图状态复核、退款行锁/取消重试路径。
+- `TestStage4B2B` 独立库 `mlf_erp_stage4b2b_test`，端口 18101；覆盖设计 §8.2（含审核补充：202 幂等重放/冲突、取消 pending、取消 `approved/failed`、取消退款、并发 execute/cancel、取消失败重试、取消预检拒绝已执行意图、12 并发取消池压力、订单无执行器通用动作拒绝）。
+- 审批通用动作请求级会话锁（独立锁连接/进程内 8 并行）/锁内重读与反核销事务内意图状态复核、退款行锁/取消预检与取消重试路径。
 - 干净库 `mlf_erp_stage4b2b_clean`，Stage 3B–4B2B；数据核对。
 - README/finance/approval/roadmap/报告。
 

@@ -47,11 +47,18 @@ type fakeCancelExecutor struct {
 	fakeActionExecutor
 	cancelledErr   error
 	cancelledCalls []executorCall
+	validateErr    error
+	validateCalls  []executorCall
 }
 
 func (f *fakeCancelExecutor) ExecuteCancelled(_ context.Context, documentID, requestID string) error {
 	f.cancelledCalls = append(f.cancelledCalls, executorCall{documentID: documentID, requestID: requestID})
 	return f.cancelledErr
+}
+
+func (f *fakeCancelExecutor) ValidateCancel(_ context.Context, documentID, requestID string) error {
+	f.validateCalls = append(f.validateCalls, executorCall{documentID: documentID, requestID: requestID})
+	return f.validateErr
 }
 
 type actionCall struct {
@@ -901,6 +908,9 @@ func TestActionHandlerCancelRetriesCancelledFailedRequest(t *testing.T) {
 	if data.ExecutedAt == nil || data.ExecutedBy != "user-1" {
 		t.Fatalf("executed_at/by = %v/%q, want timestamp/user-1", data.ExecutedAt, data.ExecutedBy)
 	}
+	if data.CompletedAt == nil || !data.CompletedAt.Equal(now) {
+		t.Fatalf("completed_at = %v, want original %v", data.CompletedAt, now)
+	}
 	if len(data.Actions) != 1 {
 		t.Fatalf("actions = %+v, want the original single cancel action", data.Actions)
 	}
@@ -915,6 +925,40 @@ func TestActionHandlerCancelRetriesCancelledFailedRequest(t *testing.T) {
 	}
 	if len(repo.markCalls) != 1 || repo.markCalls[0].status != domain.ExecutionExecuted || repo.markCalls[0].errMsg != "" {
 		t.Fatalf("mark calls = %+v, want one executed with cleared error", repo.markCalls)
+	}
+}
+
+func TestActionHandlerCancelGuardRefusesBeforeTransition(t *testing.T) {
+	request := actionTestRequest()
+	request.Status = domain.RequestApproved
+	request.ExecutionStatus = domain.ExecutionFailed
+	request.ExecutionError = "period closed"
+	repo := newFakeActionRequestRepo(request)
+	executor := &fakeCancelExecutor{validateErr: domain.ErrInvalidStatus}
+	h := newActionTestHandler(repo, creditNoteExecutorRegistry(executor))
+
+	rec := callActionHandler(t, h, h.cancelRequest, request.ID, `{"comment":"try cancel executed intent"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	if code := decodeActionCode(t, rec); code != "INVALID_STATUS" {
+		t.Fatalf("code = %q, want INVALID_STATUS", code)
+	}
+	if len(executor.validateCalls) != 1 || executor.validateCalls[0].documentID != "refund-1" {
+		t.Fatalf("ValidateCancel calls = %+v, want one for document", executor.validateCalls)
+	}
+	if len(repo.cancelByIDCalls) != 0 {
+		t.Fatalf("CancelByID calls = %d, want 0 when guard refuses", len(repo.cancelByIDCalls))
+	}
+	if len(executor.cancelledCalls) != 0 {
+		t.Fatalf("ExecuteCancelled calls = %d, want 0 when guard refuses", len(executor.cancelledCalls))
+	}
+	if len(repo.markCalls) != 0 {
+		t.Fatalf("mark calls = %d, want 0 when guard refuses", len(repo.markCalls))
+	}
+	still := repo.requests[request.ID]
+	if still == nil || still.Status != domain.RequestApproved || still.ExecutionStatus != domain.ExecutionFailed {
+		t.Fatalf("request after guard refusal = %+v, want approved/failed", still)
 	}
 }
 

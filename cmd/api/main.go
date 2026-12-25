@@ -16,6 +16,7 @@ import (
 	approvalhttp "github.com/mlf-erp/mlf-erp/internal/modules/approval/http"
 	approvalpostgres "github.com/mlf-erp/mlf-erp/internal/modules/approval/infra/postgres"
 	financeapp "github.com/mlf-erp/mlf-erp/internal/modules/finance/app"
+	financedomain "github.com/mlf-erp/mlf-erp/internal/modules/finance/domain"
 	financehttp "github.com/mlf-erp/mlf-erp/internal/modules/finance/http"
 	financepostgres "github.com/mlf-erp/mlf-erp/internal/modules/finance/infra/postgres"
 	glapp "github.com/mlf-erp/mlf-erp/internal/modules/gl/app"
@@ -287,6 +288,16 @@ func (e refundApprovalExecutor) ExecuteCancelled(ctx context.Context, documentID
 	return e.service.CancelRefund(ctx, documentID)
 }
 
+func (e refundApprovalExecutor) ValidateCancel(ctx context.Context, documentID, requestID string) error {
+	if err := e.service.ValidateCancelRefund(ctx, documentID); err != nil {
+		if errors.Is(err, financedomain.ErrRefundNotPending) {
+			return approvaldomain.ErrInvalidStatus
+		}
+		return err
+	}
+	return nil
+}
+
 type unallocateApprovalExecutor struct {
 	service *financeapp.PaymentService
 }
@@ -301,4 +312,14 @@ func (e unallocateApprovalExecutor) ExecuteRejected(ctx context.Context, documen
 
 func (e unallocateApprovalExecutor) ExecuteCancelled(ctx context.Context, documentID, requestID string) error {
 	return e.service.CancelUnallocateRequest(ctx, documentID)
+}
+
+func (e unallocateApprovalExecutor) ValidateCancel(ctx context.Context, documentID, requestID string) error {
+	if err := e.service.ValidateCancelUnallocateRequest(ctx, documentID); err != nil {
+		if errors.Is(err, financedomain.ErrUnallocateNotPending) {
+			return approvaldomain.ErrInvalidStatus
+		}
+		return err
+	}
+	return nil
 }

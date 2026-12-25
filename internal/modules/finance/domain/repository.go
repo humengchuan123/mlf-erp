@@ -30,6 +30,7 @@ type CreditNoteRepository interface {
 		input RefundInput, code string) (*CreditNoteRefund, error)
 	ExecutePendingRefund(ctx context.Context, tenantID, refundID, userID, voucherCode string) (*CreditNoteRefund, error)
 	SetRefundStatus(ctx context.Context, tenantID, refundID, status string) error
+	GetRefundStatus(ctx context.Context, tenantID, refundID string) (string, error)
 }
 
 type PaymentRepository interface {

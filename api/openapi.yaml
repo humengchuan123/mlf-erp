@@ -543,7 +543,11 @@ paths:
         `execution_status=failed` (retrying the cancellation executor without recording
         another cancel action); other statuses return INVALID_STATUS.
         On cancellation the request becomes `cancelled` with `completed_at` set and a
-        `cancel` action recorded. The executor cancellation hook runs (`ExecuteCancelled`
+        `cancel` action recorded (retrying a `cancelled + failed` request keeps the original
+        action and `completed_at`). Before changing the request an executor may refuse
+        cancellation (`CancelGuard`), for example when the finance intent was already executed
+        or the refund already posted; the endpoint then returns INVALID_STATUS and leaves the
+        request unchanged. The executor cancellation hook runs (`ExecuteCancelled`
         when implemented, otherwise `ExecuteRejected` as fallback), and its outcome is
         recorded in `execution_status`/`execution_error`; execution failure still returns
         HTTP 200 with `execution_status: failed`.
@@ -579,7 +583,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: INVALID_STATUS when the request is not pending and not approved with execution_status failed
+          description: INVALID_STATUS when the request is not pending, not approved with execution_status failed, or not cancelled with execution_status failed (retry)
           content:
             application/json:
               schema:

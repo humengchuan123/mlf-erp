@@ -16,11 +16,15 @@ import (
 )
 
 type RequestRepository struct {
-	db *pgxpool.Pool
+	db              *pgxpool.Pool
+	actionLockSlots chan struct{}
 }
 
 func NewRequestRepository(db *pgxpool.Pool) *RequestRepository {
-	return &RequestRepository{db: db}
+	return &RequestRepository{
+		db:              db,
+		actionLockSlots: make(chan struct{}, 8),
+	}
 }
 
 func (r *RequestRepository) Create(ctx context.Context, request *domain.Request) error {
@@ -294,22 +298,31 @@ func (r *RequestRepository) WithActionLock(
 	tenantID, requestID string,
 	fn func() error,
 ) error {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin approval action lock: %w", err)
+	// The lock connection is deliberately outside the shared application pool:
+	// fn acquires connections from r.db for reads, MarkExecution and finance
+	// work, so holding a pool connection for the lock could exhaust the pool
+	// while lock waiters block without a connection. Closing the dedicated
+	// session releases the session advisory lock even on error or cancellation.
+	if r.actionLockSlots != nil {
+		select {
+		case r.actionLockSlots <- struct{}{}:
+			defer func() { <-r.actionLockSlots }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	defer tx.Rollback(ctx)
+	conn, err := pgx.ConnectConfig(ctx, r.db.Config().ConnConfig.Copy())
+	if err != nil {
+		return fmt.Errorf("connect approval action lock connection: %w", err)
+	}
+	defer func() {
+		_ = conn.Close(context.Background())
+	}()
 	key := "approval-request-action:" + tenantID + ":" + requestID
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, key); err != nil {
 		return fmt.Errorf("lock approval request action: %w", err)
 	}
-	if err := fn(); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("unlock approval request action: %w", err)
-	}
-	return nil
+	return fn()
 }
 
 func (r *RequestRepository) MarkExecution(

@@ -289,6 +289,30 @@ func (s *CreditNoteService) CancelRefund(ctx context.Context, refundID string) e
 	return s.setRefundStatus(ctx, refundID, domain.CreditNoteRefundStatusCancelled)
 }
 
+// ValidateCancelRefund rejects cancellation before the approval request
+// transitions when the refund was already posted or rejected.
+func (s *CreditNoteService) ValidateCancelRefund(ctx context.Context, refundID string) error {
+	tenantID, _, _ := tenantActor(ctx)
+	parsed, err := uuid.Parse(strings.TrimSpace(refundID))
+	if err != nil {
+		return domain.ErrInvalidInput
+	}
+	status, err := s.notes.GetRefundStatus(ctx, tenantID, parsed.String())
+	if err != nil {
+		return err
+	}
+	switch status {
+	case domain.CreditNoteRefundStatusPendingApproval,
+		domain.CreditNoteRefundStatusCancelled:
+		return nil
+	case domain.CreditNoteRefundStatusPosted,
+		domain.CreditNoteRefundStatusRejected:
+		return domain.ErrRefundNotPending
+	default:
+		return domain.ErrInvalidInput
+	}
+}
+
 func (s *CreditNoteService) setRefundStatus(ctx context.Context, refundID, status string) error {
 	tenantID, _, _ := tenantActor(ctx)
 	parsed, err := uuid.Parse(strings.TrimSpace(refundID))

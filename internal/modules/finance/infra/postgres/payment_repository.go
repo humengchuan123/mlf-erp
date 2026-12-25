@@ -500,8 +500,14 @@ func (r *PaymentRepository) Unallocate(
 		case domain.PaymentUnallocationStatusExecuted:
 			// A concurrent executor already applied the reversal; roll back the
 			// empty transaction and return the current payment idempotently.
+			// Read the payment inside the transaction so no post-commit read can
+			// report a committed execution as failed.
+			payment, err := r.getPaymentTx(ctx, tx, filter, tenantID, paymentID)
+			if err != nil {
+				return nil, err
+			}
 			_ = tx.Rollback(ctx)
-			return r.Get(ctx, filter, tenantID, paymentID)
+			return payment, nil
 		case domain.PaymentUnallocationStatusPendingApproval:
 		default:
 			return nil, domain.ErrUnallocateNotPending
@@ -841,10 +847,27 @@ func (r *PaymentRepository) Unallocate(
 		}
 	}
 
+	payment, err := r.getPaymentTx(ctx, tx, filter, tenantID, paymentID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit unallocate payment: %w", err)
 	}
-	return r.Get(ctx, filter, tenantID, paymentID)
+	return payment, nil
+}
+
+func (r *PaymentRepository) getPaymentTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	filter scope.Filter,
+	tenantID, id string,
+) (*domain.Payment, error) {
+	args := []any{tenantID, id}
+	where := "p.tenant_id = $1 AND p.id = $2"
+	appendScope(&where, &args, "p", filter)
+	row := tx.QueryRow(ctx, paymentSelectSQL+` WHERE `+where, args...)
+	return scanPayment(row)
 }
 
 func (r *PaymentRepository) ListAllocations(ctx context.Context, filter scope.Filter, tenantID, paymentID string) ([]*domain.PaymentAllocation, error) {

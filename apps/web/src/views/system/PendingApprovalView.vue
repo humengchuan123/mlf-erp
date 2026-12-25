@@ -470,7 +470,7 @@ async function submitCancel() {
     cancelVisible.value = false
     if (result.execution_status === 'failed') {
       ElMessage.warning(
-        `取消执行失败：${result.execution_error || '请在详情中重试取消'}`
+        `取消执行失败：${result.execution_error || '未知错误'}，请在详情中重试取消`
       )
     } else {
       ElMessage.success('申请已取消')

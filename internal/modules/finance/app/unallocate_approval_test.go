@@ -447,10 +447,8 @@ func TestExecuteUnallocateRequestSuccess(t *testing.T) {
 		repo.lastUnallocIn.InvoiceIDs[1] != testUnallocateInvoiceB {
 		t.Fatalf("ExecuteUnallocateRequest() input = %+v, want stored request fields with approval request id", repo.lastUnallocIn)
 	}
-	if repo.markCalls != 1 || repo.lastMarkTen != "tenant-1" || repo.lastMarkID != testUnallocateRequestID ||
-		repo.lastMarkStat != domain.PaymentUnallocationStatusExecuted || repo.lastMarkUsr != "user-1" {
-		t.Fatalf("ExecuteUnallocateRequest() mark = calls=%d tenant=%q id=%q status=%q user=%q",
-			repo.markCalls, repo.lastMarkTen, repo.lastMarkID, repo.lastMarkStat, repo.lastMarkUsr)
+	if repo.markCalls != 0 {
+		t.Fatalf("ExecuteUnallocateRequest() mark = calls=%d, want 0 (executed mark is atomic in Unallocate)", repo.markCalls)
 	}
 }
 
@@ -524,18 +522,19 @@ func TestExecuteUnallocateRequestStateHandling(t *testing.T) {
 		}
 	})
 
-	t.Run("mark error propagates", func(t *testing.T) {
-		boom := errors.New("mark failed")
+	t.Run("success does not run a separate mark call", func(t *testing.T) {
 		repo := &stubPaymentRepository{
 			payment: unallocateTestPayment(),
 			request: pendingUnallocateRequest(),
-			markErr: boom,
+			markErr: errors.New("mark should not be called"),
 		}
 		service := NewPaymentService(repo, nil, nil, nil)
 
-		err := service.ExecuteUnallocateRequest(unallocateTestContext(), testUnallocateRequestID)
-		if !errors.Is(err, boom) {
-			t.Fatalf("ExecuteUnallocateRequest() error = %v, want mark failed", err)
+		if err := service.ExecuteUnallocateRequest(unallocateTestContext(), testUnallocateRequestID); err != nil {
+			t.Fatalf("ExecuteUnallocateRequest() error = %v", err)
+		}
+		if repo.markCalls != 0 {
+			t.Fatalf("ExecuteUnallocateRequest() mark calls = %d, want 0", repo.markCalls)
 		}
 	})
 }
@@ -618,6 +617,58 @@ func TestExecuteUnallocateRequestDefensiveRecovery(t *testing.T) {
 	})
 }
 
+func TestValidateCancelUnallocateRequest(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+		want   error
+	}{
+		{name: "pending can cancel", status: domain.PaymentUnallocationStatusPendingApproval},
+		{name: "cancelled can retry", status: domain.PaymentUnallocationStatusCancelled},
+		{name: "executed cannot cancel", status: domain.PaymentUnallocationStatusExecuted, want: domain.ErrUnallocateNotPending},
+		{name: "rejected cannot cancel", status: domain.PaymentUnallocationStatusRejected, want: domain.ErrUnallocateNotPending},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := pendingUnallocateRequest()
+			request.Status = tt.status
+			repo := &stubPaymentRepository{request: request}
+			service := NewPaymentService(repo, nil, nil, nil)
+
+			err := service.ValidateCancelUnallocateRequest(unallocateTestContext(), testUnallocateRequestID)
+			if tt.want == nil {
+				if err != nil {
+					t.Fatalf("ValidateCancelUnallocateRequest() error = %v, want nil", err)
+				}
+			} else if !errors.Is(err, tt.want) {
+				t.Fatalf("ValidateCancelUnallocateRequest() error = %v, want %v", err, tt.want)
+			}
+			if repo.getRequestCalls != 1 {
+				t.Fatalf("GetUnallocationRequest calls = %d, want 1", repo.getRequestCalls)
+			}
+		})
+	}
+
+	t.Run("invalid id", func(t *testing.T) {
+		repo := &stubPaymentRepository{}
+		service := NewPaymentService(repo, nil, nil, nil)
+		if err := service.ValidateCancelUnallocateRequest(unallocateTestContext(), "not-a-uuid"); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("ValidateCancelUnallocateRequest() error = %v, want ErrInvalidInput", err)
+		}
+		if repo.getRequestCalls != 0 {
+			t.Fatalf("GetUnallocationRequest calls = %d, want 0", repo.getRequestCalls)
+		}
+	})
+
+	t.Run("lookup error propagates", func(t *testing.T) {
+		repo := &stubPaymentRepository{getRequestErr: domain.ErrNotFound}
+		service := NewPaymentService(repo, nil, nil, nil)
+		if err := service.ValidateCancelUnallocateRequest(unallocateTestContext(), testUnallocateRequestID); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("ValidateCancelUnallocateRequest() error = %v, want ErrNotFound", err)
+		}
+	})
+}
+
 func TestRejectAndCancelUnallocateRequest(t *testing.T) {
 	t.Run("reject marks rejected", func(t *testing.T) {
 		repo := &stubPaymentRepository{}
@@ -681,9 +732,10 @@ func TestUnallocateApprovalWrappers(t *testing.T) {
 		if err := service.ExecuteUnallocateForApproval(unallocateTestContext(), testUnallocateRequestID); err != nil {
 			t.Fatalf("ExecuteUnallocateForApproval() error = %v", err)
 		}
-		if repo.unallocCalls != 1 || repo.markCalls != 1 || repo.lastMarkStat != domain.PaymentUnallocationStatusExecuted {
-			t.Fatalf("ExecuteUnallocateForApproval() calls unalloc=%d mark=%d status=%q",
-				repo.unallocCalls, repo.markCalls, repo.lastMarkStat)
+		if repo.unallocCalls != 1 || repo.markCalls != 0 ||
+			repo.lastUnallocIn.ApprovalRequestID != testUnallocateRequestID {
+			t.Fatalf("ExecuteUnallocateForApproval() calls unalloc=%d mark=%d approval_request_id=%q",
+				repo.unallocCalls, repo.markCalls, repo.lastUnallocIn.ApprovalRequestID)
 		}
 	})
 

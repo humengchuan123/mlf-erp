@@ -45,6 +45,10 @@ type stubCreditNoteRepo struct {
 	lastStatusTenantID string
 	lastStatusRefundID string
 	lastStatus         string
+
+	refundStatus    string
+	refundStatusErr error
+	getStatusCalls  int
 }
 
 func (r *stubCreditNoteRepo) List(
@@ -136,6 +140,14 @@ func (r *stubCreditNoteRepo) SetRefundStatus(ctx context.Context, tenantID, refu
 	r.lastStatusRefundID = refundID
 	r.lastStatus = status
 	return r.statusErr
+}
+
+func (r *stubCreditNoteRepo) GetRefundStatus(ctx context.Context, tenantID, refundID string) (string, error) {
+	r.getStatusCalls++
+	if r.refundStatusErr != nil {
+		return "", r.refundStatusErr
+	}
+	return r.refundStatus, nil
 }
 
 type stubCodeGenerator struct {
@@ -346,6 +358,55 @@ func TestExecuteRefundErrors(t *testing.T) {
 		}
 		if repo.executeCalls != 0 || len(codes.entities) != 0 {
 			t.Fatalf("ExecuteRefund() calls repo=%d codes=%v, want none", repo.executeCalls, codes.entities)
+		}
+	})
+}
+
+func TestValidateCancelRefund(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+		want   error
+	}{
+		{name: "pending can cancel", status: domain.CreditNoteRefundStatusPendingApproval},
+		{name: "cancelled can retry", status: domain.CreditNoteRefundStatusCancelled},
+		{name: "posted cannot cancel", status: domain.CreditNoteRefundStatusPosted, want: domain.ErrRefundNotPending},
+		{name: "rejected cannot cancel", status: domain.CreditNoteRefundStatusRejected, want: domain.ErrRefundNotPending},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &stubCreditNoteRepo{refundStatus: tt.status}
+			service := NewCreditNoteService(repo, nil, nil)
+			err := service.ValidateCancelRefund(refundTestContext(), testRefundID)
+			if tt.want == nil {
+				if err != nil {
+					t.Fatalf("ValidateCancelRefund() error = %v, want nil", err)
+				}
+			} else if !errors.Is(err, tt.want) {
+				t.Fatalf("ValidateCancelRefund() error = %v, want %v", err, tt.want)
+			}
+			if repo.getStatusCalls != 1 {
+				t.Fatalf("GetRefundStatus calls = %d, want 1", repo.getStatusCalls)
+			}
+		})
+	}
+
+	t.Run("invalid id", func(t *testing.T) {
+		repo := &stubCreditNoteRepo{}
+		service := NewCreditNoteService(repo, nil, nil)
+		if err := service.ValidateCancelRefund(refundTestContext(), "not-a-uuid"); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("ValidateCancelRefund() error = %v, want ErrInvalidInput", err)
+		}
+		if repo.getStatusCalls != 0 {
+			t.Fatalf("GetRefundStatus calls = %d, want 0", repo.getStatusCalls)
+		}
+	})
+
+	t.Run("lookup error propagates", func(t *testing.T) {
+		repo := &stubCreditNoteRepo{refundStatusErr: domain.ErrNotFound}
+		service := NewCreditNoteService(repo, nil, nil)
+		if err := service.ValidateCancelRefund(refundTestContext(), testRefundID); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("ValidateCancelRefund() error = %v, want ErrNotFound", err)
 		}
 	})
 }

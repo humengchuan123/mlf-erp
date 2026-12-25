@@ -541,15 +541,16 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 同一收付款同一时间最多一个待审批反核销意图（部分唯一索引），重复反核销返回 409 `UNALLOCATE_APPROVAL_PENDING`；待审批期间对该收付款新增核销也返回 409 `UNALLOCATE_APPROVAL_PENDING`。拒绝/取消后解除阻塞，可重新申请或核销。
 - 通用审批动作复用 `/approvals/requests/:id/approve|reject|execute|cancel` 与执行器注册表（`payment_unallocate`）：最终通过执行反核销事务，删除选中发票核销行、恢复收付款已核销金额/状态与发票已付金额/状态、按需生成 `fx_settlement_reversal` 凭证并标记意图 `executed`（记录 `executed_at/by`）；重复执行幂等。
 - 拒绝将意图标记 `rejected`，不修改核销/发票/GL；拒绝后可重新申请或继续核销。
-- 取消 `pending` 请求或审批通过但执行失败的请求（`POST /approvals/requests/:id/cancel`，body `{comment}` 必填）：请求转 `cancelled` 并记录 `cancel` 动作，意图标记 `cancelled`，不修改核销/发票/GL，解除收付款阻塞，可重新申请/核销；`approved/executed` 等状态取消返回 409 `INVALID_STATUS`。取消失败时请求保持 `cancelled/failed`，可再次 `/cancel` 重试（不重复写 `cancel` 动作）。
+- 取消 `pending` 请求、审批通过但执行失败的请求，或取消执行器失败的请求（`POST /approvals/requests/:id/cancel`，body `{comment}` 必填）：请求转 `cancelled` 并记录 `cancel` 动作，意图标记 `cancelled`，不修改核销/发票/GL，解除收付款阻塞，可重新申请/核销；`approved/executed` 等状态取消返回 409 `INVALID_STATUS`。取消失败时请求保持 `cancelled/failed`，可再次 `/cancel` 重试（不重复写 `cancel` 动作、不改 `completed_at`）。
+- 取消预检 `CancelGuard`：handler 在动作锁内、状态转换前调用执行器 `ValidateCancel`；反核销意图已 `executed`/`rejected` 或退款已 `posted`/`rejected` 时返回 409 `INVALID_STATUS` 且不改变请求，避免已执行财务数据对应的请求被取消。
 - 执行失败（如 GL 期间关闭）整体回滚，核销/发票/凭证不变、意图保持 pending 并继续阻塞，审批请求为 `approved` 且 `execution_status=failed`、`execution_error` 非空，HTTP 返回 200；修复后调用 `/execute` 重试一次且不重复反核销/凭证，或通过 `/cancel` 放弃并释放阻塞。
-- 串行化：通用审批动作在请求级数据库锁内执行并在锁内重读/校验请求；反核销事务内对审批意图行加锁并再次校验 `pending_approval`、在同一事务写入 `executed`；并发 `/execute` 与 `/cancel` 只有一个成功，`cancelled` 请求绝不产生反核销或凭证。
+- 串行化：通用审批动作在请求级 PostgreSQL 会话锁内执行（独立于应用主连接池的专用锁连接、进程内最多 8 个并行锁连接，关闭连接释放），锁内重读/校验请求；反核销事务内对审批意图行加锁并再次校验 `pending_approval`、在同一事务写入 `executed` 并读取收付款结果，提交后无额外状态写入/读取；并发 `/execute` 与 `/cancel` 只有一个成功，`cancelled` 请求绝不产生反核销或凭证。
 - 202 待审批申请受 `Idempotency-Key` 保护：同 key 同体重放 202 且不新增意图/审批请求，同 key 异体返回 409 `IDEMPOTENCY_CONFLICT`。
 - 禁止自批：申请人不能审批自己的请求（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`；超级管理员可越过步骤审批人限制但不能自批。
-- 审批请求 DTO 的 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by` 在列表、详情、待办一致；流程配置、待办页（含撤回申请/放弃执行/重试取消）和收付款页支持 `payment_unallocate`，反核销返回 202 时提示“已提交反核销审批，审批通过后执行”；SDK/OpenAPI 1.8.0 同步。
+- 审批请求 DTO 的 `execution_status`（`none`/`executed`/`failed`）、`execution_error`、`executed_at`、`executed_by` 在列表、详情、待办一致；流程配置、待办页（含撤回申请/放弃执行/重试取消，取消失败提示“取消执行失败：...，请在详情中重试取消”）和收付款页支持 `payment_unallocate`，反核销返回 202 时提示“已提交反核销审批，审批通过后执行”；SDK/OpenAPI 1.8.0 同步。
 - 典型错误：400 `REASON_REQUIRED` / `APPROVAL_EXECUTOR_NOT_FOUND`；403 `FORBIDDEN` / `NOT_APPROVER` / `SELF_APPROVAL`；409 `UNALLOCATE_APPROVAL_PENDING` / `UNALLOCATE_NOT_PENDING` / `NO_PENDING_APPROVAL` / `INVALID_STATUS` / `APPROVAL_NO_APPROVER` / `PERIOD_CLOSED` / `ALLOCATION_NOT_FOUND` / `IDEMPOTENCY_CONFLICT`；401/404 沿用通用错误。
-- API 测试命令：`pnpm test:api:stage4b2b`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2b_test`，执行 migrate/seed/demo 并在端口 18101 启动 API（`TestStage4B2B` 共 17 个子测试）；完整干净库回归使用独立数据库运行 Stage 3B–4B2B。
-- 已知限制：本阶段仅覆盖收付款反核销审批；销售发货、采购收货、销售/采购退货和期间重开审批留到 4B-2C。反核销仍为按发票整行、不支持部分金额，不支持撤销/反向恢复；已反核销只能重新核销；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，取消失败可重试 `/cancel`；待审批期间阻塞该收付款新增核销，可能影响并行操作；通用审批动作仅单级顺序流程，无申请人自行撤回，审批动作串行化会持有请求级锁直到执行完成。
+- API 测试命令：`pnpm test:api:stage4b2b`。脚本会 DROP/CREATE 专用库 `mlf_erp_stage4b2b_test`，执行 migrate/seed/demo 并在端口 18101 启动 API（`TestStage4B2B` 共 19 个子测试）；完整干净库回归使用独立数据库运行 Stage 3B–4B2B。
+- 已知限制：本阶段仅覆盖收付款反核销审批；销售发货、采购收货、销售/采购退货和期间重开审批留到 4B-2C。反核销仍为按发票整行、不支持部分金额，不支持撤销/反向恢复；已反核销只能重新核销；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，取消失败可重试 `/cancel`；待审批期间阻塞该收付款新增核销，可能影响并行操作；通用审批动作仅单级顺序流程，无申请人自行撤回，审批动作串行化使用独立锁连接（进程内最多 8 个并行锁）直至执行完成。
 
 ### Stage 4C-1 成本调整与存货对账
 

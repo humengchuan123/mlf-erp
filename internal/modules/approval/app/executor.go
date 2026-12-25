@@ -19,6 +19,14 @@ type CancelExecutor interface {
 	ExecuteCancelled(ctx context.Context, documentID, requestID string) error
 }
 
+// CancelGuard is an optional preflight for executors that must refuse
+// cancellation before the request transitions (for example when the linked
+// finance intent was already executed). The handler runs it under the
+// per-request action lock before CancelByID.
+type CancelGuard interface {
+	ValidateCancel(ctx context.Context, documentID, requestID string) error
+}
+
 // ExecutorRegistry maps approval document types to their executors. Types not
 // present in the registry (for example orders) cannot use generic approval
 // actions and keep their dedicated endpoints.

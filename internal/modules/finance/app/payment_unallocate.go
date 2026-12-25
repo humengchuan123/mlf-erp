@@ -141,7 +141,10 @@ func (s *PaymentService) ExecuteUnallocateRequest(ctx context.Context, requestID
 		}
 		return err
 	}
-	return s.payments.MarkUnallocationStatus(ctx, tenantID, request.ID, domain.PaymentUnallocationStatusExecuted, userID)
+	// The reversal transaction marked the intent executed atomically; there is
+	// no post-commit status update that could report a committed execution as
+	// failed.
+	return nil
 }
 
 func (s *PaymentService) recoverExecutedUnallocate(
@@ -170,6 +173,30 @@ func (s *PaymentService) recoverExecutedUnallocate(
 		return false, err
 	}
 	return true, nil
+}
+
+// ValidateCancelUnallocateRequest rejects cancellation before the approval
+// request transitions when the intent was already executed or rejected.
+func (s *PaymentService) ValidateCancelUnallocateRequest(ctx context.Context, requestID string) error {
+	tenantID, _, _ := tenantActor(ctx)
+	parsedID, err := canonicalUUID(requestID)
+	if err != nil {
+		return domain.ErrInvalidInput
+	}
+	request, err := s.payments.GetUnallocationRequest(ctx, tenantID, parsedID)
+	if err != nil {
+		return err
+	}
+	switch request.Status {
+	case domain.PaymentUnallocationStatusPendingApproval,
+		domain.PaymentUnallocationStatusCancelled:
+		return nil
+	case domain.PaymentUnallocationStatusExecuted,
+		domain.PaymentUnallocationStatusRejected:
+		return domain.ErrUnallocateNotPending
+	default:
+		return domain.ErrInvalidInput
+	}
 }
 
 func (s *PaymentService) RejectUnallocateRequest(ctx context.Context, requestID string) error {

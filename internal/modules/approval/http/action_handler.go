@@ -117,6 +117,11 @@ func (h *Handler) cancelRequest(c *gin.Context) {
 		if err != nil {
 			return err
 		}
+		if guard, ok := executor.(app.CancelGuard); ok {
+			if err := guard.ValidateCancel(ctx, current.DocumentID, current.ID); err != nil {
+				return err
+			}
+		}
 		before := toRequestResponse(current)
 
 		if err := h.requests.CancelByID(ctx, current.ID, actor.UserID, comment); err != nil {

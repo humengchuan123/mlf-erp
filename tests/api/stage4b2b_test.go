@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -2047,11 +2049,11 @@ func TestStage4B2B(t *testing.T) {
 	})
 
 	// 13. A cancellation whose executor failed can be retried: CancelByID keeps
-	// the original cancel action (no duplicate), and a transient executor
+	// the original cancel action (no duplicate) and a transient executor
 	// failure leaves the request cancelled/failed with no financial effects
-	// until a retry succeeds. The intent status is fault-injected directly in
-	// the dedicated test database because the HTTP API cannot produce a failed
-	// unallocation cancellation on its own.
+	// until a retry succeeds. The transient failure is injected with a
+	// temporary database trigger on the dedicated test database because the
+	// HTTP API cannot produce a failed unallocation cancellation on its own.
 	t.Run("cancel retry succeeds after transient executor failure", func(t *testing.T) {
 		if baseFlowID == "" {
 			t.Fatal("base payment_unallocate flow missing")
@@ -2068,7 +2070,8 @@ func TestStage4B2B(t *testing.T) {
 		cancelledRetryRequestID = requestID
 		cancelPath := "/approvals/requests/" + requestID + "/cancel"
 
-		stage4B2BSetIntentStatus(t, intentID, "executed")
+		clearFault := stage4B2BFailIntentCancelFault(t, intentID)
+		t.Cleanup(clearFault)
 		failed := admin.mustPost(cancelPath, map[string]any{"comment": "first cancel attempt"}, http.StatusOK)
 		if got := text(failed, "status"); got != "cancelled" {
 			t.Fatalf("failed cancel request status = %q, want cancelled", got)
@@ -2082,10 +2085,17 @@ func TestStage4B2B(t *testing.T) {
 		if failed["executed_at"] != nil || text(failed, "executed_by") != "" {
 			t.Fatalf("failed cancel executed_at/by = %v/%q, want empty", failed["executed_at"], text(failed, "executed_by"))
 		}
+		originalCompletedAt := text(failed, "completed_at")
+		if originalCompletedAt == "" {
+			t.Fatal("failed cancel completed_at is empty")
+		}
 
 		stillFailed := admin.mustPost(cancelPath, map[string]any{"comment": "second cancel attempt"}, http.StatusOK)
 		if got := text(stillFailed, "execution_status"); got != "failed" {
 			t.Fatalf("second failed cancel execution_status = %q, want failed", got)
+		}
+		if got := text(stillFailed, "completed_at"); got != originalCompletedAt {
+			t.Fatalf("second failed cancel completed_at = %q, want unchanged %q", got, originalCompletedAt)
 		}
 		if got := len(stage4BArray(t, stillFailed, "actions")); got != 1 {
 			t.Fatalf("retry failed cancel actions = %d, want original single cancel action", got)
@@ -2117,7 +2127,7 @@ func TestStage4B2B(t *testing.T) {
 			t.Fatalf("cancel-failed voucher total = %d, before = %d, want unchanged", got, beforeVouchers)
 		}
 
-		stage4B2BSetIntentStatus(t, intentID, "pending_approval")
+		clearFault()
 		retried := admin.mustPost(cancelPath, map[string]any{"comment": "retry cancel after transient failure"}, http.StatusOK)
 		if got := text(retried, "status"); got != "cancelled" {
 			t.Fatalf("retry cancel status = %q, want cancelled", got)
@@ -2133,6 +2143,9 @@ func TestStage4B2B(t *testing.T) {
 		}
 		if text(retried, "executed_at") == "" {
 			t.Fatal("retry cancel executed_at is empty")
+		}
+		if got := text(retried, "completed_at"); got != originalCompletedAt {
+			t.Fatalf("retry cancel completed_at = %q, want original %q", got, originalCompletedAt)
 		}
 		actions := stage4BArray(t, retried, "actions")
 		if len(actions) != 1 {
@@ -2170,7 +2183,170 @@ func TestStage4B2B(t *testing.T) {
 		admin.expectError(http.MethodPost, "/approvals/requests/"+requestID+"/execute", nil, http.StatusConflict, "INVALID_STATUS")
 	})
 
-	// 14. The generic cancel action also works for credit note refunds: the
+	// 14. Cancel guard refuses before the request transition when the linked
+	// finance intent is already executed: the request stays pending with no
+	// action/state change instead of becoming a cancelled request over executed
+	// finance data.
+	t.Run("cancel guard refuses when intent already executed", func(t *testing.T) {
+		if baseFlowID == "" {
+			t.Fatal("base payment_unallocate flow missing")
+		}
+		allocated := createAllocated(t, "stage4b2b-cancel-guard", "100.00")
+		beforeVouchers := stage4B2BVoucherTotal(t, admin)
+
+		pending := stage4B2BPendingUnallocate(
+			t, demoAdmin, allocated.PaymentID, today, "stage4b2b-cancel-guard-reason", allocated.InvoiceID,
+		)
+		intentID := stage4B2BExpectPendingUnallocate(t, pending, allocated.PaymentID, allocated.PaymentCode, "100.0000", "CNY")
+		request := stage4B2BApprovalRequestForIntent(t, admin, intentID)
+		requestID := text(request, "id")
+		cancelPath := "/approvals/requests/" + requestID + "/cancel"
+
+		stage4B2BSetIntentStatus(t, intentID, "executed")
+		admin.expectError(
+			http.MethodPost, cancelPath,
+			map[string]any{"comment": "must not cancel executed intent"},
+			http.StatusConflict, "INVALID_STATUS",
+		)
+		still := admin.mustGet("/approvals/requests/"+requestID, http.StatusOK)
+		if got := text(still, "status"); got != "pending" {
+			t.Fatalf("request status after refused cancel guard = %q, want pending", got)
+		}
+		if got := text(still, "execution_status"); got != "none" {
+			t.Fatalf("request execution_status after refused cancel guard = %q, want none", got)
+		}
+		if got := len(stage4BArray(t, still, "actions")); got != 0 {
+			t.Fatalf("request actions after refused cancel guard = %d, want 0", got)
+		}
+		payment := admin.mustGet("/finance/payments/"+allocated.PaymentID, http.StatusOK)
+		if got := text(payment, "allocated_amount"); got != "100.0000" {
+			t.Fatalf("allocated_amount after refused cancel guard = %q, want 100.0000", got)
+		}
+		if got := len(stage3KObjects(t, payment, "reversals")); got != 0 {
+			t.Fatalf("reversals after refused cancel guard = %d, want 0", got)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers {
+			t.Fatalf("cancel guard voucher total = %d, before = %d, want unchanged", got, beforeVouchers)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", intentID) == nil {
+			t.Fatalf("pending unallocation %s disappeared after refused cancel guard", intentID)
+		}
+
+		stage4B2BSetIntentStatus(t, intentID, "pending_approval")
+		rejected := stage4B2AReject(t, admin, requestID, "cleanup cancel guard")
+		if got := text(rejected, "status"); got != "rejected" {
+			t.Fatalf("cancel guard cleanup status = %q, want rejected", got)
+		}
+	})
+
+	// 15. More concurrent cancel actions than the default main pool size all
+	// complete without pool starvation: the first cancels the request, every
+	// other action reloads the cancelled request and returns INVALID_STATUS.
+	t.Run("many concurrent cancel actions serialize without pool exhaustion", func(t *testing.T) {
+		if baseFlowID == "" {
+			t.Fatal("base payment_unallocate flow missing")
+		}
+		allocated := createAllocated(t, "stage4b2b-many-cancel", "100.00")
+		beforeVouchers := stage4B2BVoucherTotal(t, admin)
+
+		pending := stage4B2BPendingUnallocate(
+			t, demoAdmin, allocated.PaymentID, today, "stage4b2b-many-cancel-reason", allocated.InvoiceID,
+		)
+		intentID := stage4B2BExpectPendingUnallocate(t, pending, allocated.PaymentID, allocated.PaymentCode, "100.0000", "CNY")
+		request := stage4B2BApprovalRequestForIntent(t, admin, intentID)
+		requestID := text(request, "id")
+
+		const concurrency = 12
+		type rawResult struct {
+			status int
+			code   string
+			data   map[string]any
+			err    error
+		}
+		results := make([]rawResult, concurrency)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < concurrency; i++ {
+			wg.Add(1)
+			go func(index int) {
+				defer wg.Done()
+				<-start
+				status, code, data, err := stage4BRawPost(
+					admin, "/approvals/requests/"+requestID+"/cancel",
+					map[string]any{"comment": fmt.Sprintf("many cancel %d", index)},
+				)
+				results[index] = rawResult{status: status, code: code, data: data, err: err}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		okCount, conflictCount := 0, 0
+		for index, result := range results {
+			if result.err != nil {
+				t.Fatalf("many cancel %d error: %v", index, result.err)
+			}
+			switch result.status {
+			case http.StatusOK:
+				okCount++
+				if result.code != "OK" {
+					t.Fatalf("many cancel %d code = %q, want OK", index, result.code)
+				}
+				if got := text(result.data, "status"); got != "cancelled" {
+					t.Fatalf("many cancel %d status = %q, want cancelled", index, got)
+				}
+				if got := text(result.data, "execution_status"); got != "executed" {
+					t.Fatalf("many cancel %d execution_status = %q, want executed", index, got)
+				}
+				if got := len(stage4BArray(t, result.data, "actions")); got != 1 {
+					t.Fatalf("many cancel %d actions = %d, want 1", index, got)
+				}
+			case http.StatusConflict:
+				conflictCount++
+				if result.code != "INVALID_STATUS" {
+					t.Fatalf("many cancel %d conflict code = %q, want INVALID_STATUS", index, result.code)
+				}
+			default:
+				t.Fatalf("many cancel %d status = %d, code = %q, want 200 or 409", index, result.status, result.code)
+			}
+		}
+		if okCount != 1 || conflictCount != concurrency-1 {
+			t.Fatalf("many cancel winners/conflicts = %d/%d, want 1/%d", okCount, conflictCount, concurrency-1)
+		}
+
+		detail := admin.mustGet("/approvals/requests/"+requestID, http.StatusOK)
+		if got := text(detail, "status"); got != "cancelled" {
+			t.Fatalf("many cancel request status = %q, want cancelled", got)
+		}
+		if got := text(detail, "execution_status"); got != "executed" {
+			t.Fatalf("many cancel request execution_status = %q, want executed", got)
+		}
+		if got := len(stage4BArray(t, detail, "actions")); got != 1 {
+			t.Fatalf("many cancel request actions = %d, want 1", got)
+		}
+		payment := admin.mustGet("/finance/payments/"+allocated.PaymentID, http.StatusOK)
+		if got := text(payment, "allocated_amount"); got != "100.0000" {
+			t.Fatalf("many cancel payment allocated_amount = %q, want 100.0000", got)
+		}
+		if got := len(stage3KObjects(t, payment, "allocations")); got != 1 {
+			t.Fatalf("many cancel payment allocations = %d, want 1", got)
+		}
+		if got := len(stage3KObjects(t, payment, "reversals")); got != 0 {
+			t.Fatalf("many cancel payment reversals = %d, want 0", got)
+		}
+		invoice := admin.mustGet("/finance/invoices/"+allocated.InvoiceID, http.StatusOK)
+		if got := text(invoice, "paid_amount"); got != "100.0000" {
+			t.Fatalf("many cancel invoice paid_amount = %q, want 100.0000", got)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers {
+			t.Fatalf("many cancel voucher total = %d, before = %d, want unchanged", got, beforeVouchers)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", intentID) != nil {
+			t.Fatalf("many-cancel unallocation %s still appears in pending list", intentID)
+		}
+	})
+
+	// 16. The generic cancel action also works for credit note refunds: the
 	// pending refund intent is marked cancelled with no voucher/balance change.
 	t.Run("cancel pending credit note refund", func(t *testing.T) {
 		flow := stage4B2ACreateFlow(
@@ -2268,7 +2444,7 @@ func TestStage4B2B(t *testing.T) {
 		}
 	})
 
-	// 15. Order requests have no registered generic executor: cancel (like
+	// 17. Order requests have no registered generic executor: cancel (like
 	// approve/reject/execute) returns APPROVAL_EXECUTOR_NOT_FOUND with no action
 	// or order state change.
 	t.Run("generic cancel refuses order request", func(t *testing.T) {
@@ -2333,7 +2509,7 @@ func TestStage4B2B(t *testing.T) {
 		}
 	})
 
-	// 16. Permissions, request detail/list contract, and audit logs.
+	// 18. Permissions, request detail/list contract, and audit logs.
 	t.Run("permissions and contract", func(t *testing.T) {
 		if pendingApprovalRequestID == "" || pendingIntentID == "" || pendingPaymentID == "" ||
 			rejectedApprovalRequestID == "" || retryApprovalRequestID == "" || concurrentApprovalRequestID == "" ||
@@ -2601,7 +2777,7 @@ func TestStage4B2B(t *testing.T) {
 		}
 	})
 
-	// 17. Leave no active payment_unallocate flows, pending intents/requests,
+	// 19. Leave no active payment_unallocate flows, pending intents/requests,
 	// or closed current period behind.
 	t.Run("cleanup", func(t *testing.T) {
 		for _, id := range createdFlows {
@@ -2772,6 +2948,55 @@ func stage4B2BSetIntentStatus(t *testing.T, intentID, status string) {
 	if tag.RowsAffected() != 1 {
 		t.Fatalf("set unallocation intent %s status=%s rows affected = %d, want 1", intentID, status, tag.RowsAffected())
 	}
+}
+
+func stage4B2BFailIntentCancelFault(t *testing.T, intentID string) func() {
+	t.Helper()
+	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if databaseURL == "" {
+		t.Fatal("DATABASE_URL is required for unallocation cancel fault injection")
+	}
+	parsed, err := uuid.Parse(intentID)
+	if err != nil {
+		t.Fatalf("invalid intent id %q for fault injection: %v", intentID, err)
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	statements := []string{
+		`CREATE OR REPLACE FUNCTION public.stage4b2b_fail_cancel() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'transient cancel failure'; END $$`,
+		fmt.Sprintf(`
+			CREATE TRIGGER stage4b2b_fail_cancel_trg
+			BEFORE UPDATE ON erp.finance_payment_unallocation_requests
+			FOR EACH ROW
+			WHEN (NEW.id = '%s'::uuid AND OLD.status = 'pending_approval' AND NEW.status = 'cancelled')
+			EXECUTE FUNCTION public.stage4b2b_fail_cancel()`, parsed.String()),
+	}
+	for _, statement := range statements {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			pool.Close()
+			t.Fatalf("install unallocation cancel fault trigger: %v", err)
+		}
+	}
+	cleared := false
+	clear := func() {
+		if cleared {
+			return
+		}
+		cleared = true
+		for _, statement := range []string{
+			`DROP TRIGGER IF EXISTS stage4b2b_fail_cancel_trg ON erp.finance_payment_unallocation_requests`,
+			`DROP FUNCTION IF EXISTS public.stage4b2b_fail_cancel()`,
+		} {
+			if _, err := pool.Exec(ctx, statement); err != nil {
+				t.Errorf("clear unallocation cancel fault trigger: %v", err)
+			}
+		}
+		pool.Close()
+	}
+	return clear
 }
 
 func stage4B2BExpectReversal(

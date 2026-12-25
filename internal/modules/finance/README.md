@@ -287,13 +287,13 @@ if amount == remaining_amount:
 ```
 其中 `request_id` 为反核销意图 ID（即审批请求 `document_id`），不是审批请求 ID；审批请求通过通用 `GET /api/v1/approvals/requests?document_type=payment_unallocate&document_id=<意图ID>` 查询。
 - 部分唯一索引保证同一收付款最多一个 `pending_approval` 反核销意图；已有待审批意图时再次反核销返回 409 `UNALLOCATE_APPROVAL_PENDING`，对该收付款新增核销同样返回 409 `UNALLOCATE_APPROVAL_PENDING`（核销事务锁定收付款后检查待审批意图）。拒绝/取消后解除阻塞，可重新申请或核销。
-- 审批最终通过后，通用审批执行器调用 `ExecuteUnallocateRequest`：以审批授权范围（租户内 `all`）执行现有反核销事务（锁收付款/发票/核销行、写反核销记录、删除核销行、恢复收付款与发票余额/状态、按需写 `fx_settlement_reversal` 凭证）；传入的 `ApprovalRequestID` 在反核销事务内对意图行 `FOR UPDATE` 并再次校验 `pending_approval`（已 `executed` 幂等返回当前收付款、`cancelled/rejected` 返回 err），并在同一事务将意图标记 `executed`、记录 `executed_at/by`（执行人为审批人），随后服务层幂等补记 executed；重复执行不重复反核销或凭证。
+- 审批最终通过后，通用审批执行器调用 `ExecuteUnallocateRequest`：以审批授权范围（租户内 `all`）执行现有反核销事务（锁收付款/发票/核销行、写反核销记录、删除核销行、恢复收付款与发票余额/状态、按需写 `fx_settlement_reversal` 凭证）；传入的 `ApprovalRequestID` 在反核销事务内对意图行 `FOR UPDATE` 并再次校验 `pending_approval`（已 `executed` 幂等返回当前收付款、`cancelled/rejected` 返回 err），并在同一事务将意图标记 `executed`、记录 `executed_at/by`（执行人为审批人）、读取收付款结果；提交后服务层不再执行额外状态写入/读取，避免已提交执行被报告为失败。重复执行不重复反核销或凭证。
 - 执行失败整体回滚：核销行、收付款/发票余额、凭证均不变，意图保持 `pending_approval` 且继续阻塞；审批请求保持 `approved` 且 `execution_status=failed`、`execution_error` 记录错误、不写 `executed_at/by`，响应仍为 200；修复原因（如重开期间）后调用 `POST /api/v1/approvals/requests/:id/execute` 重试。
-- 审批拒绝执行器将意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或继续核销。审批取消执行器将意图标记 `cancelled`，同样无财务副作用；`pending` 请求或执行失败（`approved + execution_status=failed`）的请求可通过 `POST /api/v1/approvals/requests/:id/cancel`（body `{comment}` 必填）取消，解除阻塞后可重新申请或核销；取消失败（`cancelled/failed`）可再次 `/cancel` 重试（不重复写 `cancel` 动作）。提交/执行/拒绝/取消非待审批意图返回 409 `UNALLOCATE_NOT_PENDING`。审批动作在请求级数据库锁内执行（含执行器），并发 `/execute` 与 `/cancel` 只有一个生效，`cancelled` 请求不会产生反核销或凭证。
+- 审批拒绝执行器将意图标记 `rejected`，不修改核销、发票或 GL；拒绝后可重新申请或继续核销。审批取消执行器将意图标记 `cancelled`，同样无财务副作用；`pending` 请求或执行失败（`approved + execution_status=failed`）的请求可通过 `POST /api/v1/approvals/requests/:id/cancel`（body `{comment}` 必填）取消，解除阻塞后可重新申请或核销；取消失败（`cancelled/failed`）可再次 `/cancel` 重试（不重复写 `cancel` 动作/不改 `completed_at`）。取消预检 `ValidateCancelUnallocateRequest` 在请求状态改变前拒绝已 `executed`/`rejected` 意图（映射 409 `INVALID_STATUS`），避免已取消请求带已执行意图/反核销。提交/执行/拒绝/取消非待审批意图返回 409 `UNALLOCATE_NOT_PENDING`。审批动作在请求级会话锁内执行（独立专用锁连接、进程内最多 8 个并行锁，不占用应用主连接池；含执行器），并发 `/execute` 与 `/cancel` 只有一个生效，`cancelled` 请求不会产生反核销或凭证。
 - 申请接口权限 `finance.payment.reverse`；通用审批动作（含 `/cancel`）权限 `system.approval.act`。禁止自批（403 `SELF_APPROVAL`）；仅申请人用户步骤时申请阶段返回 409 `APPROVAL_NO_APPROVER`；非当前步骤审批人返回 403 `NOT_APPROVER`。
 - 审计：无流程立即反核销记录 `finance.payment.unallocate`；匹配流程申请记录 `finance.payment.unallocate_request`，审批动作记录 `approval.request.approve/reject/execute/cancel`。
-- 接口测试：`pnpm test:api:stage4b2b`（专用库 `mlf_erp_stage4b2b_test`，端口 18101，运行 `TestStage4B2B`，17 个子测试）；完整干净库回归运行 Stage 3B–4B2B。
-- 已知限制：仅支持按发票整行反核销，不支持部分金额；不支持反核销撤销/反向恢复或已反核销恢复；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，取消失败可重试 `/cancel`；待审批期间阻塞该收付款新增核销；仅单级顺序审批，无申请人自行撤回/委托/并行/会签/通知/流程版本历史；审批动作串行化会持有请求级锁与短事务直至执行完成；审批请求列表 N+1 等既有性能限制未处理。
+- 接口测试：`pnpm test:api:stage4b2b`（专用库 `mlf_erp_stage4b2b_test`，端口 18101，运行 `TestStage4B2B`，19 个子测试）；完整干净库回归运行 Stage 3B–4B2B。
+- 已知限制：仅支持按发票整行反核销，不支持部分金额；不支持反核销撤销/反向恢复或已反核销恢复；审批通过后的执行是独立事务，失败可 `/execute` 重试或 `/cancel` 取消释放阻塞，取消失败可重试 `/cancel`；待审批期间阻塞该收付款新增核销；仅单级顺序审批，无申请人自行撤回/委托/并行/会签/通知/流程版本历史；审批动作串行化使用独立锁连接与进程内最多 8 个并行锁直至执行完成；取消预检 `ValidateCancelRefund` 拒绝已 `posted`/`rejected` 退款（409 `INVALID_STATUS`）；审批请求列表 N+1 等既有性能限制未处理。
 
 ## 资金操作幂等（Stage 4A）
 
