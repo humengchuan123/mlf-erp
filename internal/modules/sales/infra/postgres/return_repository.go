@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/sales/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
@@ -37,6 +39,20 @@ func (r *ReturnRepository) Create(
 		return nil, fmt.Errorf("begin create sales return: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if params.ApprovalRequestID != "" {
+		if err := approvalintent.LockPending(ctx, tx, tenantID, params.ApprovalRequestID, string(approvaldomain.DocumentSalesReturn), params.ShipmentID); err != nil {
+			return nil, err
+		}
+	} else {
+		pending, pendingErr := approvalintent.HasPending(ctx, tx, tenantID, string(approvaldomain.DocumentSalesReturn), params.ShipmentID, "")
+		if pendingErr != nil {
+			return nil, pendingErr
+		}
+		if pending {
+			return nil, domain.ErrReturnApprovalPending
+		}
+	}
 
 	args := []any{tenantID, params.ShipmentID}
 	where := "s.tenant_id = $1 AND s.id = $2"
@@ -423,11 +439,77 @@ func (r *ReturnRepository) Create(
 		}
 	}
 
+	if params.ApprovalRequestID != "" {
+		if err := approvalintent.MarkExecuted(ctx, tx, tenantID, params.ApprovalRequestID, userID); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit create sales return: %w", err)
 	}
 
 	return r.Get(ctx, filter, tenantID, ret.ID)
+}
+
+// Prepare loads a posted shipment and its lines without locking or writing so
+// a sales return can be validated and priced before an approval request exists.
+func (r *ReturnRepository) Prepare(
+	ctx context.Context,
+	filter scope.Filter,
+	tenantID, shipmentID string,
+) (*domain.ReturnSource, error) {
+	args := []any{tenantID, shipmentID}
+	where := "s.tenant_id = $1 AND s.id = $2"
+	appendScope(&where, &args, "s", filter)
+
+	var id, orgID, shipmentCode, orderID, orderCode, customerID, warehouseID, status, currency string
+	var exchangeRateRaw string
+	var shipmentDate time.Time
+	var priceIncludesTax bool
+	err := r.db.QueryRow(ctx, `
+		SELECT s.id::text, s.org_id::text, s.code, s.order_id::text, o.code,
+		       o.customer_id::text, s.warehouse_id::text, s.shipment_date, s.status,
+		       s.exchange_rate::text, s.price_includes_tax, o.currency
+		FROM erp.sales_shipments s
+		JOIN erp.sales_orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id
+		WHERE `+where, args...).Scan(
+		&id, &orgID, &shipmentCode, &orderID, &orderCode,
+		&customerID, &warehouseID, &shipmentDate, &status,
+		&exchangeRateRaw, &priceIncludesTax, &currency,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load sales shipment: %w", err)
+	}
+	if status != "posted" {
+		return nil, domain.ErrInvalidStatus
+	}
+
+	lines, err := loadShipmentLines(ctx, r.db, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.ReturnSource{
+		Shipment: &domain.Shipment{
+			ID:               id,
+			TenantID:         tenantID,
+			OrgID:            orgID,
+			Code:             shipmentCode,
+			OrderID:          orderID,
+			OrderCode:        orderCode,
+			CustomerID:       customerID,
+			WarehouseID:      warehouseID,
+			ShipmentDate:     shipmentDate,
+			Status:           status,
+			PriceIncludesTax: priceIncludesTax,
+			ExchangeRate:     decimal.RequireFromString(exchangeRateRaw),
+			Lines:            lines,
+		},
+		Currency: currency,
+	}, nil
 }
 
 func (r *ReturnRepository) Get(

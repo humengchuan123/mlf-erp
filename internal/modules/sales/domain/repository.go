@@ -19,6 +19,7 @@ type OrderRepository interface {
 
 type ReturnRepository interface {
 	Create(ctx context.Context, filter scope.Filter, tenantID, userID string, params ReturnCreateParams) (*SalesReturn, error)
+	Prepare(ctx context.Context, filter scope.Filter, tenantID, shipmentID string) (*ReturnSource, error)
 	List(ctx context.Context, filter scope.Filter, tenantID, shipmentID, customerID, keyword string, startDate, endDate time.Time, offset, limit int) ([]*SalesReturn, int, error)
 	Get(ctx context.Context, filter scope.Filter, tenantID, id string) (*SalesReturn, error)
 }

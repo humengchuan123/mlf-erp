@@ -26,12 +26,14 @@ import (
 )
 
 type Handler struct {
-	orders    *app.OrderService
-	shipments *app.ShipmentService
-	returns   *app.ReturnService
-	approvals *approvalapp.RequestService
-	audit     *systemapp.AuditService
-	log       *slog.Logger
+	orders     *app.OrderService
+	shipments  *app.ShipmentService
+	returns    *app.ReturnService
+	approvals  *approvalapp.RequestService
+	intents    *approvalapp.IntentService
+	operations *app.OperationApprovalService
+	audit      *systemapp.AuditService
+	log        *slog.Logger
 }
 
 func Register(
@@ -40,10 +42,16 @@ func Register(
 	shipments *app.ShipmentService,
 	returns *app.ReturnService,
 	approvals *approvalapp.RequestService,
+	intents *approvalapp.IntentService,
+	operations *app.OperationApprovalService,
 	audit *systemapp.AuditService,
 	log *slog.Logger,
 ) {
-	handler := &Handler{orders: orders, shipments: shipments, returns: returns, approvals: approvals, audit: audit, log: log}
+	handler := &Handler{
+		orders: orders, shipments: shipments, returns: returns,
+		approvals: approvals, intents: intents, operations: operations,
+		audit: audit, log: log,
+	}
 	sales := group.Group("/sales")
 	sales.GET("/orders", authmw.RequirePermission("sales.order.read"), handler.listOrders)
 	sales.POST("/orders", authmw.RequirePermission("sales.order.write"), handler.createOrder)
@@ -252,6 +260,18 @@ type salesReturnResponse struct {
 	Remark              string                    `json:"remark"`
 	CreatedAt           time.Time                 `json:"created_at"`
 	Lines               []salesReturnLineResponse `json:"lines"`
+}
+
+type approvalPendingResponse struct {
+	Status          string `json:"status"`
+	DocumentType    string `json:"document_type"`
+	DocumentCode    string `json:"document_code"`
+	SourceID        string `json:"source_id"`
+	RequestID       string `json:"request_id"`
+	Amount          string `json:"amount"`
+	BaseAmount      string `json:"base_amount"`
+	Currency        string `json:"currency"`
+	ApprovalPending bool   `json:"approval_pending"`
 }
 
 type pagedResponse[T any] struct {
@@ -463,14 +483,85 @@ func (h *Handler) shipOrder(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid ship payload")
 		return
 	}
-	shipment, err := h.shipments.Ship(c.Request.Context(), c.Param("id"), input)
+
+	ctx := c.Request.Context()
+	orderID := c.Param("id")
+	draft, err := h.shipments.PrepareShipmentApproval(ctx, orderID, input)
 	if err != nil {
 		h.handleError(c, err)
 		return
 	}
-	response := toShipmentResponse(shipment)
-	h.recordAudit(c, "sales.shipment.create", "sales_shipment", shipment.ID, response)
-	httpx.Created(c, response)
+	matched, err := h.approvals.MatchFlow(ctx, draft.OrgID, approvaldomain.DocumentSalesShipment, draft.RequestedBaseAmount)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	if !matched {
+		shipment, err := h.shipments.Ship(ctx, orderID, input)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		response := toShipmentResponse(shipment)
+		h.recordAudit(c, "sales.shipment.create", "sales_shipment", shipment.ID, response)
+		httpx.Created(c, response)
+		return
+	}
+
+	actor, _ := auth.ActorFrom(ctx)
+	intent, err := h.intents.Create(ctx, approvalapp.CreateIntentInput{
+		TenantID:            actor.TenantID,
+		RequestedBy:         actor.UserID,
+		OrgID:               draft.OrgID,
+		DocumentType:        approvaldomain.DocumentSalesShipment,
+		SourceID:            draft.SourceID,
+		DocumentCode:        draft.DocumentCode,
+		Currency:            draft.Currency,
+		RequestedAmount:     draft.RequestedAmount,
+		RequestedBaseAmount: draft.RequestedBaseAmount,
+		Reason:              draft.Reason,
+		Payload:             draft.Payload,
+	})
+	if err != nil {
+		if errors.Is(err, approvaldomain.ErrOperationPending) {
+			httpx.Error(c, http.StatusConflict, "SALES_SHIPMENT_APPROVAL_PENDING", "sales shipment has a pending approval request")
+			return
+		}
+		h.handleError(c, err)
+		return
+	}
+	started, err := h.approvals.Start(ctx, approvaldomain.StartInput{
+		TenantID:     actor.TenantID,
+		OrgID:        draft.OrgID,
+		DocumentType: approvaldomain.DocumentSalesShipment,
+		DocumentID:   intent.ID,
+		DocumentCode: intent.DocumentCode,
+		RequestedBy:  actor.UserID,
+		Amount:       intent.RequestedAmount,
+		BaseAmount:   intent.RequestedBaseAmount,
+		Currency:     intent.Currency,
+	})
+	if err != nil {
+		_ = h.intents.Cancel(ctx, intent.ID)
+		h.handleError(c, err)
+		return
+	}
+	if !started {
+		shipment, err := h.operations.ExecuteShipment(ctx, intent.ID)
+		if err != nil {
+			_ = h.intents.Cancel(ctx, intent.ID)
+			h.handleError(c, err)
+			return
+		}
+		response := toShipmentResponse(shipment)
+		h.recordAudit(c, "sales.shipment.create", "sales_shipment", shipment.ID, response)
+		httpx.Created(c, response)
+		return
+	}
+
+	response := toApprovalPendingResponse(intent)
+	h.recordAudit(c, "sales.shipment.create_request", "sales_order", draft.SourceID, response)
+	httpx.Accepted(c, response)
 }
 
 func (h *Handler) listShipments(c *gin.Context) {
@@ -499,14 +590,85 @@ func (h *Handler) createReturn(c *gin.Context) {
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid sales return payload")
 		return
 	}
-	item, err := h.returns.Create(c.Request.Context(), c.Param("id"), input)
+
+	ctx := c.Request.Context()
+	shipmentID := c.Param("id")
+	draft, err := h.returns.PrepareReturnApproval(ctx, shipmentID, input)
 	if err != nil {
 		h.handleError(c, err)
 		return
 	}
-	response := toReturnResponse(item)
-	h.recordAudit(c, "sales.return.create", "sales_return", item.ID, response)
-	httpx.Created(c, response)
+	matched, err := h.approvals.MatchFlow(ctx, draft.OrgID, approvaldomain.DocumentSalesReturn, draft.RequestedBaseAmount)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	if !matched {
+		item, err := h.returns.Create(ctx, shipmentID, input)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		response := toReturnResponse(item)
+		h.recordAudit(c, "sales.return.create", "sales_return", item.ID, response)
+		httpx.Created(c, response)
+		return
+	}
+
+	actor, _ := auth.ActorFrom(ctx)
+	intent, err := h.intents.Create(ctx, approvalapp.CreateIntentInput{
+		TenantID:            actor.TenantID,
+		RequestedBy:         actor.UserID,
+		OrgID:               draft.OrgID,
+		DocumentType:        approvaldomain.DocumentSalesReturn,
+		SourceID:            draft.SourceID,
+		DocumentCode:        draft.DocumentCode,
+		Currency:            draft.Currency,
+		RequestedAmount:     draft.RequestedAmount,
+		RequestedBaseAmount: draft.RequestedBaseAmount,
+		Reason:              draft.Reason,
+		Payload:             draft.Payload,
+	})
+	if err != nil {
+		if errors.Is(err, approvaldomain.ErrOperationPending) {
+			httpx.Error(c, http.StatusConflict, "SALES_RETURN_APPROVAL_PENDING", "sales return has a pending approval request")
+			return
+		}
+		h.handleError(c, err)
+		return
+	}
+	started, err := h.approvals.Start(ctx, approvaldomain.StartInput{
+		TenantID:     actor.TenantID,
+		OrgID:        draft.OrgID,
+		DocumentType: approvaldomain.DocumentSalesReturn,
+		DocumentID:   intent.ID,
+		DocumentCode: intent.DocumentCode,
+		RequestedBy:  actor.UserID,
+		Amount:       intent.RequestedAmount,
+		BaseAmount:   intent.RequestedBaseAmount,
+		Currency:     intent.Currency,
+	})
+	if err != nil {
+		_ = h.intents.Cancel(ctx, intent.ID)
+		h.handleError(c, err)
+		return
+	}
+	if !started {
+		item, err := h.operations.ExecuteReturn(ctx, intent.ID)
+		if err != nil {
+			_ = h.intents.Cancel(ctx, intent.ID)
+			h.handleError(c, err)
+			return
+		}
+		response := toReturnResponse(item)
+		h.recordAudit(c, "sales.return.create", "sales_return", item.ID, response)
+		httpx.Created(c, response)
+		return
+	}
+
+	response := toApprovalPendingResponse(intent)
+	h.recordAudit(c, "sales.return.create_request", "sales_shipment", draft.SourceID, response)
+	httpx.Accepted(c, response)
 }
 
 func (h *Handler) listReturns(c *gin.Context) {
@@ -699,6 +861,10 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "OVER_RETURN", "return quantity exceeds remaining shipment quantity")
 	case errors.Is(err, domain.ErrInsufficientStock):
 		httpx.Error(c, http.StatusConflict, "INSUFFICIENT_STOCK", "insufficient inventory")
+	case errors.Is(err, domain.ErrShipmentApprovalPending):
+		httpx.Error(c, http.StatusConflict, "SALES_SHIPMENT_APPROVAL_PENDING", "sales shipment has a pending approval request")
+	case errors.Is(err, domain.ErrReturnApprovalPending):
+		httpx.Error(c, http.StatusConflict, "SALES_RETURN_APPROVAL_PENDING", "sales return has a pending approval request")
 	case errors.Is(err, costperiod.ErrClosed):
 		httpx.Error(c, http.StatusConflict, "COST_PERIOD_CLOSED", "inventory cost period is closed")
 	case errors.Is(err, domain.ErrInvalidStatus):
@@ -729,6 +895,10 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "FLOW_IN_USE", "approval flow has approval requests")
 	case errors.Is(err, approvaldomain.ErrPendingExists):
 		httpx.Error(c, http.StatusConflict, "PENDING_APPROVAL_EXISTS", "pending approval already exists")
+	case errors.Is(err, approvaldomain.ErrOperationPending):
+		httpx.Error(c, http.StatusConflict, "PENDING_APPROVAL_EXISTS", "pending approval already exists")
+	case errors.Is(err, approvaldomain.ErrOperationNotPending):
+		httpx.Error(c, http.StatusConflict, "INVALID_STATUS", "operation approval is not pending")
 	case errors.Is(err, approvaldomain.ErrNoPending):
 		httpx.Error(c, http.StatusConflict, "NO_PENDING_APPROVAL", "no pending approval")
 	case errors.Is(err, approvaldomain.ErrNotApprover):
@@ -748,6 +918,20 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 			"path", c.Request.URL.Path,
 		)
 		httpx.Error(c, http.StatusInternalServerError, httpx.CodeInternal, "internal server error")
+	}
+}
+
+func toApprovalPendingResponse(intent *approvaldomain.OperationIntent) approvalPendingResponse {
+	return approvalPendingResponse{
+		Status:          approvaldomain.OperationIntentStatusPendingApproval,
+		DocumentType:    string(intent.DocumentType),
+		DocumentCode:    intent.DocumentCode,
+		SourceID:        intent.SourceID,
+		RequestID:       intent.ID,
+		Amount:          intent.RequestedAmount.StringFixed(4),
+		BaseAmount:      intent.RequestedBaseAmount.StringFixed(4),
+		Currency:        intent.Currency,
+		ApprovalPending: true,
 	}
 }
 

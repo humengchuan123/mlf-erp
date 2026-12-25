@@ -11,8 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	approvaldomain "github.com/mlf-erp/mlf-erp/internal/modules/approval/domain"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/sales/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
@@ -202,6 +204,20 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		return fmt.Errorf("begin ship: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	if shipment.ApprovalRequestID != "" {
+		if err := approvalintent.LockPending(ctx, tx, shipment.TenantID, shipment.ApprovalRequestID, string(approvaldomain.DocumentSalesShipment), shipment.OrderID); err != nil {
+			return err
+		}
+	} else {
+		pending, pendingErr := approvalintent.HasPending(ctx, tx, shipment.TenantID, string(approvaldomain.DocumentSalesShipment), shipment.OrderID, "")
+		if pendingErr != nil {
+			return pendingErr
+		}
+		if pending {
+			return domain.ErrShipmentApprovalPending
+		}
+	}
 
 	if err := costperiod.EnsureOpen(ctx, tx, shipment.TenantID, shipment.ShipmentDate); err != nil {
 		return err
@@ -446,6 +462,12 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		shipment.TenantID, shipment.OrderID, string(newStatus), shipment.CreatedBy,
 	); err != nil {
 		return fmt.Errorf("update sales order after shipment: %w", err)
+	}
+
+	if shipment.ApprovalRequestID != "" {
+		if err := approvalintent.MarkExecuted(ctx, tx, shipment.TenantID, shipment.ApprovalRequestID, shipment.CreatedBy); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

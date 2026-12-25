@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -36,8 +37,146 @@ type ShipInput struct {
 	Lines        []ShipLineInput
 }
 
+// ShipmentApprovalDraft carries the normalized, read-only result of preparing
+// a shipment request for approval.
+type ShipmentApprovalDraft struct {
+	OrgID               string
+	SourceID            string
+	DocumentCode        string
+	Currency            string
+	RequestedAmount     decimal.Decimal
+	RequestedBaseAmount decimal.Decimal
+	Reason              string
+	Payload             []byte
+}
+
+type shipmentPlan struct {
+	order          *domain.Order
+	shipmentDate   time.Time
+	exchangeRate   decimal.Decimal
+	remark         string
+	lines          []*domain.ShipmentLine
+	netTotal       decimal.Decimal
+	taxTotal       decimal.Decimal
+	grossTotal     decimal.Decimal
+	baseNetTotal   decimal.Decimal
+	baseTaxTotal   decimal.Decimal
+	baseGrossTotal decimal.Decimal
+}
+
+// PrepareShipmentApproval performs the same order, line, remaining quantity,
+// FX, tax and base currency validation as Ship without writing anything.
+func (s *ShipmentService) PrepareShipmentApproval(ctx context.Context, orderID string, input ShipInput) (*ShipmentApprovalDraft, error) {
+	plan, err := s.prepare(ctx, orderID, input)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]shipmentApprovalLinePayload, 0, len(plan.lines))
+	for _, line := range plan.lines {
+		lines = append(lines, shipmentApprovalLinePayload{
+			OrderLineID: line.OrderLineID,
+			Quantity:    line.Quantity.String(),
+		})
+	}
+	payload, err := json.Marshal(shipmentApprovalPayload{
+		OrderID:      plan.order.ID,
+		ShipmentDate: plan.shipmentDate.Format("2006-01-02"),
+		ExchangeRate: plan.exchangeRate.String(),
+		Remark:       plan.remark,
+		Lines:        lines,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ShipmentApprovalDraft{
+		OrgID:               plan.order.OrgID,
+		SourceID:            plan.order.ID,
+		DocumentCode:        plan.order.Code,
+		Currency:            plan.order.Currency,
+		RequestedAmount:     plan.grossTotal.Round(4),
+		RequestedBaseAmount: plan.baseGrossTotal.Round(4),
+		Reason:              "",
+		Payload:             payload,
+	}, nil
+}
+
 func (s *ShipmentService) Ship(ctx context.Context, orderID string, input ShipInput) (*domain.Shipment, error) {
+	return s.ship(ctx, orderID, input, "")
+}
+
+// ShipForApproval creates a shipment that is authorized by the pending
+// operation approval intent intentID. The repository locks and marks the
+// intent in the same transaction as the shipment write.
+func (s *ShipmentService) ShipForApproval(ctx context.Context, orderID string, input ShipInput, intentID string) (*domain.Shipment, error) {
+	return s.ship(ctx, orderID, input, intentID)
+}
+
+func (s *ShipmentService) ship(ctx context.Context, orderID string, input ShipInput, intentID string) (*domain.Shipment, error) {
 	tenantID, _, userID := tenantActor(ctx)
+	filter := scope.FromActor(ctx, tenantID)
+	plan, err := s.prepare(ctx, orderID, input)
+	if err != nil {
+		return nil, err
+	}
+
+	shipmentID := uuid.NewString()
+	for _, line := range plan.lines {
+		line.ID = uuid.NewString()
+		line.ShipmentID = shipmentID
+	}
+
+	code, err := s.codes.Next(ctx, tenantID, "sales_shipment")
+	if err != nil {
+		return nil, err
+	}
+	invoiceCode, err := s.codes.Next(ctx, tenantID, "sales_receivable")
+	if err != nil {
+		return nil, err
+	}
+	voucherCode, err := s.codes.Next(ctx, tenantID, "gl_voucher")
+	if err != nil {
+		return nil, err
+	}
+	shipment := &domain.Shipment{
+		ID:                shipmentID,
+		TenantID:          tenantID,
+		OrgID:             plan.order.OrgID,
+		Code:              code,
+		OrderID:           plan.order.ID,
+		OrderCode:         plan.order.Code,
+		CustomerID:        plan.order.CustomerID,
+		CustomerName:      plan.order.CustomerName,
+		WarehouseID:       plan.order.WarehouseID,
+		WarehouseName:     plan.order.WarehouseName,
+		ShipmentDate:      plan.shipmentDate,
+		Status:            "posted",
+		PriceIncludesTax:  plan.order.PriceIncludesTax,
+		ExchangeRate:      plan.exchangeRate,
+		NetAmount:         plan.netTotal.Round(4),
+		TaxAmount:         plan.taxTotal.Round(4),
+		GrossAmount:       plan.grossTotal.Round(4),
+		BaseNetAmount:     plan.baseNetTotal.Round(4),
+		BaseTaxAmount:     plan.baseTaxTotal.Round(4),
+		BaseTotalAmount:   plan.baseGrossTotal.Round(4),
+		Remark:            plan.remark,
+		CreatedBy:         userID,
+		CreatedAt:         time.Now(),
+		InvoiceID:         uuid.NewString(),
+		InvoiceCode:       invoiceCode,
+		InvoiceDueDate:    plan.shipmentDate.AddDate(0, 0, 30),
+		VoucherCode:       voucherCode,
+		Lines:             plan.lines,
+		ApprovalRequestID: intentID,
+	}
+
+	if err := s.orders.Ship(ctx, filter, shipment); err != nil {
+		return nil, err
+	}
+	return shipment, nil
+}
+
+func (s *ShipmentService) prepare(ctx context.Context, orderID string, input ShipInput) (*shipmentPlan, error) {
+	tenantID, _, _ := tenantActor(ctx)
 	filter := scope.FromActor(ctx, tenantID)
 	order, err := s.orders.Get(ctx, filter, tenantID, orderID)
 	if err != nil {
@@ -81,14 +220,13 @@ func (s *ShipmentService) Ship(ctx context.Context, orderID string, input ShipIn
 		return nil, err
 	}
 
-	shipmentID := uuid.NewString()
-	shipmentLines := make([]*domain.ShipmentLine, 0, len(lineIDs))
-	netTotal := decimal.Zero
-	taxTotal := decimal.Zero
-	grossTotal := decimal.Zero
-	baseNetTotal := decimal.Zero
-	baseTaxTotal := decimal.Zero
-	baseGrossTotal := decimal.Zero
+	plan := &shipmentPlan{
+		order:        order,
+		shipmentDate: shipmentDate,
+		exchangeRate: exchangeRate,
+		remark:       strings.TrimSpace(input.Remark),
+		lines:        make([]*domain.ShipmentLine, 0, len(lineIDs)),
+	}
 	for _, lineID := range lineIDs {
 		orderLine := lineByID[lineID]
 		quantity := requested[lineID]
@@ -102,16 +240,14 @@ func (s *ShipmentService) Ship(ctx context.Context, orderID string, input ShipIn
 		baseNet := result.Net.Mul(exchangeRate).Round(4)
 		baseGross := result.Gross.Mul(exchangeRate).Round(4)
 		baseTax := baseGross.Sub(baseNet).Round(4)
-		netTotal = netTotal.Add(result.Net)
-		taxTotal = taxTotal.Add(result.Tax)
-		grossTotal = grossTotal.Add(result.Gross)
-		baseNetTotal = baseNetTotal.Add(baseNet)
-		baseTaxTotal = baseTaxTotal.Add(baseTax)
-		baseGrossTotal = baseGrossTotal.Add(baseGross)
-		shipmentLines = append(shipmentLines, &domain.ShipmentLine{
-			ID:              uuid.NewString(),
+		plan.netTotal = plan.netTotal.Add(result.Net)
+		plan.taxTotal = plan.taxTotal.Add(result.Tax)
+		plan.grossTotal = plan.grossTotal.Add(result.Gross)
+		plan.baseNetTotal = plan.baseNetTotal.Add(baseNet)
+		plan.baseTaxTotal = plan.baseTaxTotal.Add(baseTax)
+		plan.baseGrossTotal = plan.baseGrossTotal.Add(baseGross)
+		plan.lines = append(plan.lines, &domain.ShipmentLine{
 			TenantID:        tenantID,
-			ShipmentID:      shipmentID,
 			OrderLineID:     orderLine.ID,
 			MaterialID:      orderLine.MaterialID,
 			MaterialName:    orderLine.MaterialName,
@@ -127,54 +263,7 @@ func (s *ShipmentService) Ship(ctx context.Context, orderID string, input ShipIn
 			BaseGrossAmount: baseGross,
 		})
 	}
-
-	code, err := s.codes.Next(ctx, tenantID, "sales_shipment")
-	if err != nil {
-		return nil, err
-	}
-	invoiceCode, err := s.codes.Next(ctx, tenantID, "sales_receivable")
-	if err != nil {
-		return nil, err
-	}
-	voucherCode, err := s.codes.Next(ctx, tenantID, "gl_voucher")
-	if err != nil {
-		return nil, err
-	}
-	shipment := &domain.Shipment{
-		ID:               shipmentID,
-		TenantID:         tenantID,
-		OrgID:            order.OrgID,
-		Code:             code,
-		OrderID:          order.ID,
-		OrderCode:        order.Code,
-		CustomerID:       order.CustomerID,
-		CustomerName:     order.CustomerName,
-		WarehouseID:      order.WarehouseID,
-		WarehouseName:    order.WarehouseName,
-		ShipmentDate:     shipmentDate,
-		Status:           "posted",
-		PriceIncludesTax: order.PriceIncludesTax,
-		ExchangeRate:     exchangeRate,
-		NetAmount:        netTotal.Round(4),
-		TaxAmount:        taxTotal.Round(4),
-		GrossAmount:      grossTotal.Round(4),
-		BaseNetAmount:    baseNetTotal.Round(4),
-		BaseTaxAmount:    baseTaxTotal.Round(4),
-		BaseTotalAmount:  baseGrossTotal.Round(4),
-		Remark:           strings.TrimSpace(input.Remark),
-		CreatedBy:        userID,
-		CreatedAt:        time.Now(),
-		InvoiceID:        uuid.NewString(),
-		InvoiceCode:      invoiceCode,
-		InvoiceDueDate:   shipmentDate.AddDate(0, 0, 30),
-		VoucherCode:      voucherCode,
-		Lines:            shipmentLines,
-	}
-
-	if err := s.orders.Ship(ctx, filter, shipment); err != nil {
-		return nil, err
-	}
-	return shipment, nil
+	return plan, nil
 }
 
 func (s *ShipmentService) List(ctx context.Context, orderID string, page, pageSize int) ([]*domain.Shipment, int, error) {

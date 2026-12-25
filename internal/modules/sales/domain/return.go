@@ -84,6 +84,16 @@ type ReturnCreateParams struct {
 	ReturnCode     string
 	CreditNoteCode string
 	VoucherCode    string
+	// ApprovalRequestID identifies the pending operation approval intent that
+	// authorizes this return. It is empty for legacy direct returns.
+	ApprovalRequestID string
+}
+
+// ReturnSource is the read-only source snapshot of a posted shipment used to
+// prepare a sales return before any approval intent or business write exists.
+type ReturnSource struct {
+	Shipment *Shipment
+	Currency string
 }
 
 func BuildReturnLines(shipment *Shipment, inputs []ReturnLineInput) ([]*SalesReturnLine, error) {

@@ -35,6 +35,10 @@ type Shipment struct {
 	InvoiceDueDate   time.Time
 	VoucherCode      string
 	Lines            []*ShipmentLine
+
+	// ApprovalRequestID identifies the pending operation approval intent that
+	// authorizes this shipment. It is empty for legacy direct shipments.
+	ApprovalRequestID string
 }
 
 type ShipmentLine struct {

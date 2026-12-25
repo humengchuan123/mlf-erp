@@ -11,4 +11,7 @@ var (
 	ErrOverReturn           = errors.New("return quantity exceeds remaining shipment quantity")
 	ErrInsufficientStock    = errors.New("insufficient inventory")
 	ErrShipmentLineNotFound = errors.New("shipment line not found")
+
+	ErrShipmentApprovalPending = errors.New("sales shipment has a pending approval request")
+	ErrReturnApprovalPending   = errors.New("sales return has a pending approval request")
 )
