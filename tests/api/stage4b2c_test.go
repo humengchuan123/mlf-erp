@@ -519,14 +519,15 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers+1 {
 			t.Fatalf("voucher total after shipment approval = %d, want %d", got, beforeVouchers+1)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT created_by::text FROM erp.sales_shipments WHERE id = $1::uuid`, text(shipment, "id")); got != demoAdminID {
 			t.Fatalf("approved shipment created_by = %q, want requester %q", got, demoAdminID)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "executed" {
 			t.Fatalf("shipment intent status after approval = %q, want executed", got)
 		}
+		stage4B2CExpectExecutedBy(t, db, "sales_shipment", intentID, adminID, demoAdminID)
 
 		replayed := stage4B2AExecute(t, admin, requestID)
 		if got := text(replayed, "status"); got != "approved" {
@@ -546,6 +547,77 @@ func TestStage4B2C(t *testing.T) {
 		}
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers+1 {
 			t.Fatalf("voucher total after idempotent execute = %d, want %d", got, beforeVouchers+1)
+		}
+
+		// Reject variant: no side effects and the order block is released.
+		rejectOrderID, rejectOrderCode, rejectLineID := createSalesOrder(t, "stage4b2c-shipment-reject")
+		beforeRejectBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeRejectVouchers := stage4B2BVoucherTotal(t, admin)
+		beforeRejectAllInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1")
+		beforeRejectInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?invoice_type=receivable&page_size=1")
+		rejectPending := demoAdmin.mustPost(
+			"/sales/orders/"+rejectOrderID+"/ship",
+			shipPayload(rejectLineID, "stage4b2c-shipment-reject"),
+			http.StatusAccepted,
+		)
+		rejectIntent := stage4B2CExpectPending(
+			t, rejectPending, "sales_shipment", rejectOrderCode, rejectOrderID, "100.0000", "100.0000", "CNY",
+		)
+		if findItem(stage4BPending(t, admin), "document_id", rejectIntent) == nil {
+			t.Fatalf("pending list missing shipment reject intent %s", rejectIntent)
+		}
+		rejectRequest := stage4B2CApprovalRequestForIntent(t, admin, "sales_shipment", rejectIntent)
+		rejected := stage4B2AReject(t, admin, text(rejectRequest, "id"), "reject shipment")
+		stage4B2CExpectExecutedRequest(t, rejected, "rejected", adminID)
+		rejectAction, rejectCount := stage4B2CActionOfType(t, rejected, "reject")
+		if rejectCount != 1 || text(rejectAction, "actor_id") != adminID {
+			t.Fatalf("shipment reject action = %v (count=%d), want one reject by %s", rejectAction, rejectCount, adminID)
+		}
+		if got := text(admin.mustGet("/sales/orders/"+rejectOrderID, http.StatusOK), "status"); got != "approved" {
+			t.Fatalf("order status after shipment reject = %q, want approved", got)
+		}
+		if got := len(listItems(admin, "/sales/shipments?order_id="+rejectOrderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("shipments after shipment reject = %d, want 0", got)
+		}
+		if got := stage4B2CDBInt(t, db, `
+			SELECT count(*)::int FROM erp.sales_shipments WHERE order_id = $1::uuid`, rejectOrderID); got != 0 {
+			t.Fatalf("sales_shipments rows after shipment reject = %d, want 0", got)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1"); got != beforeRejectAllInvoices {
+			t.Fatalf("invoice total after shipment reject = %d, want %d", got, beforeRejectAllInvoices)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?invoice_type=receivable&page_size=1"); got != beforeRejectInvoices {
+			t.Fatalf("receivable invoice total after shipment reject = %d, want %d", got, beforeRejectInvoices)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeRejectBalance) {
+			t.Fatalf("on_hand after shipment reject = %v, want %v", got, beforeRejectBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeRejectVouchers {
+			t.Fatalf("voucher total after shipment reject = %d, want %d", got, beforeRejectVouchers)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", rejectIntent) != nil {
+			t.Fatalf("rejected shipment intent %s still pending", rejectIntent)
+		}
+		stage4B2CExpectIntentStatus(t, db, rejectIntent, "rejected")
+
+		// Rejection released the order block: a new request is accepted and
+		// rejected for cleanup.
+		reRelease := demoAdmin.mustPost(
+			"/sales/orders/"+rejectOrderID+"/ship",
+			shipPayload(rejectLineID, "stage4b2c-shipment-reject-release"),
+			http.StatusAccepted,
+		)
+		reReleaseIntent := stage4B2CExpectPending(
+			t, reRelease, "sales_shipment", rejectOrderCode, rejectOrderID, "100.0000", "100.0000", "CNY",
+		)
+		if reReleaseIntent == rejectIntent {
+			t.Fatalf("re-request after shipment reject reused intent %s", reReleaseIntent)
+		}
+		reReleaseRequest := stage4B2CApprovalRequestForIntent(t, admin, "sales_shipment", reReleaseIntent)
+		reReleaseRejected := stage4B2AReject(t, admin, text(reReleaseRequest, "id"), "cleanup shipment reject release")
+		stage4B2CExpectExecutedRequest(t, reReleaseRejected, "rejected", adminID)
+		if got := len(listItems(admin, "/sales/shipments?order_id="+rejectOrderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("shipments after shipment reject cleanup = %d, want 0", got)
 		}
 
 		salesShipmentRecord = stage4B2COperationRecord{
@@ -629,7 +701,7 @@ func TestStage4B2C(t *testing.T) {
 		if len(receiptLines) != 1 || text(receiptLines[0], "returned_qty") != "0" {
 			t.Fatalf("approved receipt lines = %v, want one line with returned_qty 0", receiptLines)
 		}
-		payableID := stage4B2CDBString(t, db, `
+		payableID := stage4B2CQueryString(t, db, `
 			SELECT id::text FROM erp.finance_invoices
 			WHERE source_type = 'purchase_receipt' AND source_id = $1::uuid AND invoice_type = 'payable'
 			LIMIT 1`, text(receipt, "id"))
@@ -651,14 +723,15 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers+1 {
 			t.Fatalf("voucher total after receipt approval = %d, want %d", got, beforeVouchers+1)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT created_by::text FROM erp.purchase_receipts WHERE id = $1::uuid`, text(receipt, "id")); got != demoAdminID {
 			t.Fatalf("approved receipt created_by = %q, want requester %q", got, demoAdminID)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "executed" {
 			t.Fatalf("receipt intent status after approval = %q, want executed", got)
 		}
+		stage4B2CExpectExecutedBy(t, db, "purchase_receipt", intentID, adminID, demoAdminID)
 
 		replayed := stage4B2AExecute(t, admin, requestID)
 		if got := text(replayed, "status"); got != "approved" || text(replayed, "execution_status") != "executed" {
@@ -672,6 +745,77 @@ func TestStage4B2C(t *testing.T) {
 		}
 		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeBalance+1) {
 			t.Fatalf("on_hand after idempotent execute = %v, want %v", got, beforeBalance+1)
+		}
+
+		// Reject variant: no side effects and the order block is released.
+		rejectOrderID, rejectOrderCode, rejectLineID := createPurchaseOrder(t, "stage4b2c-receipt-reject")
+		beforeRejectBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeRejectVouchers := stage4B2BVoucherTotal(t, admin)
+		beforeRejectAllInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1")
+		beforeRejectPayables := stage4B2CListTotal(t, admin, "/finance/invoices?invoice_type=payable&page_size=1")
+		rejectPending := demoAdmin.mustPost(
+			"/purchase/orders/"+rejectOrderID+"/receive",
+			receivePayload(rejectLineID, "stage4b2c-receipt-reject"),
+			http.StatusAccepted,
+		)
+		rejectIntent := stage4B2CExpectPending(
+			t, rejectPending, "purchase_receipt", rejectOrderCode, rejectOrderID, "100.0000", "100.0000", "CNY",
+		)
+		if findItem(stage4BPending(t, admin), "document_id", rejectIntent) == nil {
+			t.Fatalf("pending list missing receipt reject intent %s", rejectIntent)
+		}
+		rejectRequest := stage4B2CApprovalRequestForIntent(t, admin, "purchase_receipt", rejectIntent)
+		rejected := stage4B2AReject(t, admin, text(rejectRequest, "id"), "reject receipt")
+		stage4B2CExpectExecutedRequest(t, rejected, "rejected", adminID)
+		rejectAction, rejectCount := stage4B2CActionOfType(t, rejected, "reject")
+		if rejectCount != 1 || text(rejectAction, "actor_id") != adminID {
+			t.Fatalf("receipt reject action = %v (count=%d), want one reject by %s", rejectAction, rejectCount, adminID)
+		}
+		if got := text(admin.mustGet("/purchase/orders/"+rejectOrderID, http.StatusOK), "status"); got != "approved" {
+			t.Fatalf("purchase order status after receipt reject = %q, want approved", got)
+		}
+		if got := len(listItems(admin, "/purchase/receipts?order_id="+rejectOrderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("receipts after receipt reject = %d, want 0", got)
+		}
+		if got := stage4B2CDBInt(t, db, `
+			SELECT count(*)::int FROM erp.purchase_receipts WHERE order_id = $1::uuid`, rejectOrderID); got != 0 {
+			t.Fatalf("purchase_receipts rows after receipt reject = %d, want 0", got)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1"); got != beforeRejectAllInvoices {
+			t.Fatalf("invoice total after receipt reject = %d, want %d", got, beforeRejectAllInvoices)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?invoice_type=payable&page_size=1"); got != beforeRejectPayables {
+			t.Fatalf("payable invoice total after receipt reject = %d, want %d", got, beforeRejectPayables)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeRejectBalance) {
+			t.Fatalf("on_hand after receipt reject = %v, want %v", got, beforeRejectBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeRejectVouchers {
+			t.Fatalf("voucher total after receipt reject = %d, want %d", got, beforeRejectVouchers)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", rejectIntent) != nil {
+			t.Fatalf("rejected receipt intent %s still pending", rejectIntent)
+		}
+		stage4B2CExpectIntentStatus(t, db, rejectIntent, "rejected")
+
+		// Rejection released the order block: a new request is accepted and
+		// rejected for cleanup.
+		reRelease := demoAdmin.mustPost(
+			"/purchase/orders/"+rejectOrderID+"/receive",
+			receivePayload(rejectLineID, "stage4b2c-receipt-reject-release"),
+			http.StatusAccepted,
+		)
+		reReleaseIntent := stage4B2CExpectPending(
+			t, reRelease, "purchase_receipt", rejectOrderCode, rejectOrderID, "100.0000", "100.0000", "CNY",
+		)
+		if reReleaseIntent == rejectIntent {
+			t.Fatalf("re-request after receipt reject reused intent %s", reReleaseIntent)
+		}
+		reReleaseRequest := stage4B2CApprovalRequestForIntent(t, admin, "purchase_receipt", reReleaseIntent)
+		reReleaseRejected := stage4B2AReject(t, admin, text(reReleaseRequest, "id"), "cleanup receipt reject release")
+		stage4B2CExpectExecutedRequest(t, reReleaseRejected, "rejected", adminID)
+		if got := len(listItems(admin, "/purchase/receipts?order_id="+rejectOrderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("receipts after receipt reject cleanup = %d, want 0", got)
 		}
 
 		purchaseReceiptRecord = stage4B2COperationRecord{
@@ -778,10 +922,11 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers+1 {
 			t.Fatalf("voucher total after sales return approval = %d, want %d", got, beforeVouchers+1)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT created_by::text FROM erp.sales_returns WHERE id = $1::uuid`, text(item, "id")); got != demoAdminID {
 			t.Fatalf("approved sales return created_by = %q, want requester %q", got, demoAdminID)
 		}
+		stage4B2CExpectExecutedBy(t, db, "sales_return", intentID, adminID, demoAdminID)
 
 		replayed := stage4B2AExecute(t, admin, requestID)
 		if text(replayed, "status") != "approved" || text(replayed, "execution_status") != "executed" ||
@@ -960,10 +1105,11 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers+1 {
 			t.Fatalf("voucher total after purchase return approval = %d, want %d", got, beforeVouchers+1)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT created_by::text FROM erp.purchase_returns WHERE id = $1::uuid`, text(item, "id")); got != demoAdminID {
 			t.Fatalf("approved purchase return created_by = %q, want requester %q", got, demoAdminID)
 		}
+		stage4B2CExpectExecutedBy(t, db, "purchase_return", intentID, adminID, demoAdminID)
 
 		replayed := stage4B2AExecute(t, admin, requestID)
 		if text(replayed, "status") != "approved" || text(replayed, "execution_status") != "executed" ||
@@ -1046,17 +1192,66 @@ func TestStage4B2C(t *testing.T) {
 		ensureGLPeriodOpen(t)
 		flowID := createFlow(t, "s4b2c-gl-reopen", "gl_period_reopen", 4500, adminStep("Stage 4B2C GL reopen approver"))
 
+		// Post a manual P&L expense voucher so closing the period produces a
+		// period_close voucher (earlier revenue and returns can net to zero)
+		// and reopening produces a period_close_reversal voucher.
+		accounts := getArray(admin, "/finance/accounts?page_size=200", http.StatusOK)
+		expenseAccount := findItem(accounts, "code", "6602")
+		bankAccount := findItem(accounts, "code", "1002")
+		if expenseAccount == nil || bankAccount == nil {
+			t.Fatal("accounts 6602/1002 missing for GL reopen fixture")
+		}
+		manualVoucher := admin.mustPost("/finance/vouchers", map[string]any{
+			"voucher_date": periodEnd,
+			"memo":         "stage4b2c GL reopen P&L fixture",
+			"lines": []map[string]any{
+				{"account_id": text(expenseAccount, "id"), "summary": "fixture expense", "debit": "50.00", "credit": "0"},
+				{"account_id": text(bankAccount, "id"), "summary": "fixture bank", "debit": "0", "credit": "50.00"},
+			},
+		}, http.StatusCreated)
+		manualVoucherID := text(manualVoucher, "id")
+		if manualVoucherID == "" {
+			t.Fatalf("GL reopen fixture voucher missing id: %v", manualVoucher)
+		}
+		admin.mustPost("/finance/vouchers/"+manualVoucherID+"/post", nil, http.StatusOK)
+
+		periodCloseBefore := stage4B2CVoucherCount(t, admin, "period_close")
+		vouchersBeforeClose := stage4B2BVoucherTotal(t, admin)
 		admin.mustPost("/finance/periods/"+glPeriodID+"/close", nil, http.StatusOK)
 		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "closed" {
 			t.Fatalf("GL period after close = %v, want closed", period)
 		}
+		if got := stage4B2CVoucherCount(t, admin, "period_close"); got != periodCloseBefore+1 {
+			t.Fatalf("period_close voucher count after close = %d, want %d", got, periodCloseBefore+1)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got <= vouchersBeforeClose {
+			t.Fatalf("voucher total after close = %d, want > %d", got, vouchersBeforeClose)
+		}
+		closingVoucherID := stage4B2CQueryString(t, db, `
+			SELECT COALESCE(voucher_id::text, '') FROM erp.gl_period_closes
+			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID)
+		if closingVoucherID == "" {
+			t.Fatal("GL period close did not create a closing voucher")
+		}
 
+		beforePendingVouchers := stage4B2BVoucherTotal(t, admin)
+		beforePendingReversals := stage4B2CVoucherCount(t, admin, "period_close_reversal")
+		beforePendingBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
 		pending := demoAdmin.mustPost("/finance/periods/"+glPeriodID+"/reopen", nil, http.StatusAccepted)
 		intentID := stage4B2CExpectPending(
 			t, pending, "gl_period_reopen", monthCode, glPeriodID, "0.0000", "0.0000", "CNY",
 		)
 		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "closed" {
 			t.Fatalf("GL period while reopen pending = %v, want closed", period)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforePendingVouchers {
+			t.Fatalf("voucher total while GL reopen pending = %d, want %d", got, beforePendingVouchers)
+		}
+		if got := stage4B2CVoucherCount(t, admin, "period_close_reversal"); got != beforePendingReversals {
+			t.Fatalf("period_close_reversal count while GL reopen pending = %d, want %d", got, beforePendingReversals)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforePendingBalance) {
+			t.Fatalf("on_hand while GL reopen pending = %v, want %v", got, beforePendingBalance)
 		}
 		demoAdmin.expectError(
 			http.MethodPost, "/finance/periods/"+glPeriodID+"/reopen", nil,
@@ -1085,25 +1280,55 @@ func TestStage4B2C(t *testing.T) {
 		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "open" {
 			t.Fatalf("GL period after reopen approval = %v, want open", period)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT COALESCE(reopened_by::text, '') FROM erp.gl_period_closes
 			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID); got != demoAdminID {
 			t.Fatalf("GL period close reopened_by = %q, want requester %q", got, demoAdminID)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.gl_period_closes
 			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID); got != "reopened" {
 			t.Fatalf("GL period close status after reopen = %q, want reopened", got)
 		}
-		if got := stage4B2CDBString(t, db, `
+		reversalVoucherID := stage4B2CQueryString(t, db, `
+			SELECT COALESCE(reversal_voucher_id::text, '') FROM erp.gl_period_closes
+			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID)
+		if reversalVoucherID == "" {
+			t.Fatal("GL period close after reopen missing reversal_voucher_id")
+		}
+		reversalVoucher := admin.mustGet("/finance/vouchers/"+reversalVoucherID, http.StatusOK)
+		if text(reversalVoucher, "voucher_type") != "period_close_reversal" ||
+			text(reversalVoucher, "source_type") != "period_close_reversal" ||
+			text(reversalVoucher, "source_code") != monthCode ||
+			text(reversalVoucher, "status") != "posted" ||
+			text(reversalVoucher, "reversal_of_voucher_id") != closingVoucherID {
+			t.Fatalf("GL reopen reversal voucher = %v, want posted period_close_reversal for %s reversing %s",
+				reversalVoucher, monthCode, closingVoucherID)
+		}
+		reversalList := listItems(admin, "/finance/vouchers?voucher_type=period_close_reversal&page_size=200", http.StatusOK)
+		if findItem(reversalList, "id", reversalVoucherID) == nil {
+			t.Fatalf("filtered period_close_reversal list missing voucher %s", reversalVoucherID)
+		}
+		if got := stage4B2CVoucherCount(t, admin, "period_close_reversal"); got != beforePendingReversals+1 {
+			t.Fatalf("period_close_reversal count after reopen = %d, want %d", got, beforePendingReversals+1)
+		}
+		vouchersAfterReopen := stage4B2BVoucherTotal(t, admin)
+		if vouchersAfterReopen <= beforePendingVouchers {
+			t.Fatalf("voucher total after reopen = %d, want > %d", vouchersAfterReopen, beforePendingVouchers)
+		}
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "executed" {
 			t.Fatalf("GL reopen intent status after approval = %q, want executed", got)
 		}
+		stage4B2CExpectExecutedBy(t, db, "gl_period_reopen", intentID, adminID, demoAdminID)
 
 		replayed := stage4B2AExecute(t, admin, requestID)
 		if text(replayed, "status") != "approved" || text(replayed, "execution_status") != "executed" ||
 			text(replayed, "executed_at") != executedAt {
 			t.Fatalf("idempotent GL reopen execute = %v, want unchanged approved/executed", replayed)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != vouchersAfterReopen {
+			t.Fatalf("voucher total after idempotent GL reopen execute = %d, want %d", got, vouchersAfterReopen)
 		}
 
 		noop := demoAdmin.mustPost("/finance/periods/"+glPeriodID+"/reopen", nil, http.StatusOK)
@@ -1126,14 +1351,25 @@ func TestStage4B2C(t *testing.T) {
 			RequestID: requestID, ResourceType: "gl_period", ResourceID: glPeriodID,
 		}
 
-		// Reject variant: period stays closed, no new voucher, then a new
-		// request is allowed after rejection.
+		// Reject variant: period stays closed, no new reversal voucher, then a
+		// new request is allowed after rejection.
+		periodCloseBeforeReject := stage4B2CVoucherCount(t, admin, "period_close")
 		admin.mustPost("/finance/periods/"+glPeriodID+"/close", nil, http.StatusOK)
+		if got := stage4B2CVoucherCount(t, admin, "period_close"); got != periodCloseBeforeReject+1 {
+			t.Fatalf("period_close voucher count after reject close = %d, want %d", got, periodCloseBeforeReject+1)
+		}
 		beforeRejectVouchers := stage4B2BVoucherTotal(t, admin)
+		beforeRejectReversals := stage4B2CVoucherCount(t, admin, "period_close_reversal")
 		pending2 := demoAdmin.mustPost("/finance/periods/"+glPeriodID+"/reopen", nil, http.StatusAccepted)
 		intent2 := stage4B2CExpectPending(
 			t, pending2, "gl_period_reopen", monthCode, glPeriodID, "0.0000", "0.0000", "CNY",
 		)
+		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "closed" {
+			t.Fatalf("GL period while reject reopen pending = %v, want closed", period)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeRejectVouchers {
+			t.Fatalf("voucher total while reject reopen pending = %d, want %d", got, beforeRejectVouchers)
+		}
 		request2 := stage4B2CApprovalRequestForIntent(t, admin, "gl_period_reopen", intent2)
 		request2ID := text(request2, "id")
 		rejected := stage4B2AReject(t, admin, request2ID, "reject GL reopen")
@@ -1141,17 +1377,30 @@ func TestStage4B2C(t *testing.T) {
 		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "closed" {
 			t.Fatalf("GL period after reject = %v, want closed", period)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT COALESCE(reopened_by::text, '') FROM erp.gl_period_closes
 			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID); got != "" {
 			t.Fatalf("GL period close reopened_by after reject = %q, want empty", got)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
+			SELECT status FROM erp.gl_period_closes
+			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID); got != "closed" {
+			t.Fatalf("GL period close status after reject = %q, want closed", got)
+		}
+		if got := stage4B2CQueryString(t, db, `
+			SELECT COALESCE(reversal_voucher_id::text, '') FROM erp.gl_period_closes
+			WHERE period_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 1`, glPeriodID); got != "" {
+			t.Fatalf("GL period close reversal_voucher_id after reject = %q, want empty", got)
+		}
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intent2); got != "rejected" {
 			t.Fatalf("rejected GL reopen intent status = %q, want rejected", got)
 		}
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeRejectVouchers {
 			t.Fatalf("voucher total after GL reopen reject = %d, want %d", got, beforeRejectVouchers)
+		}
+		if got := stage4B2CVoucherCount(t, admin, "period_close_reversal"); got != beforeRejectReversals {
+			t.Fatalf("period_close_reversal count after GL reopen reject = %d, want %d", got, beforeRejectReversals)
 		}
 		glReopenRejectedRequestID = request2ID
 
@@ -1170,6 +1419,14 @@ func TestStage4B2C(t *testing.T) {
 		admin.mustPost("/finance/periods/"+glPeriodID+"/reopen", nil, http.StatusOK)
 		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "open" {
 			t.Fatalf("GL period after cleanup reopen = %v, want open", period)
+		}
+		if got := stage4B2CVoucherCount(t, admin, "period_close_reversal"); got != beforeRejectReversals+1 {
+			t.Fatalf("period_close_reversal count after cleanup reopen = %d, want %d", got, beforeRejectReversals+1)
+		}
+		// Reverse the P&L fixture so later periods/tests see net zero impact.
+		manualReversal := admin.mustPost("/finance/vouchers/"+manualVoucherID+"/reverse", nil, http.StatusCreated)
+		if text(manualReversal, "voucher_type") != "reversal" || text(manualReversal, "status") != "posted" {
+			t.Fatalf("GL reopen fixture reversal = %v, want posted reversal voucher", manualReversal)
 		}
 	})
 
@@ -1259,10 +1516,11 @@ func TestStage4B2C(t *testing.T) {
 		if got := text(detail, "reopened_by"); got != demoAdminID {
 			t.Fatalf("cost period reopened_by = %q, want requester %q", got, demoAdminID)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "executed" {
 			t.Fatalf("cost reopen intent status after approval = %q, want executed", got)
 		}
+		stage4B2CExpectExecutedBy(t, db, "cost_period_reopen", intentID, adminID, demoAdminID)
 
 		replayed := stage4B2AExecute(t, admin, requestID)
 		if text(replayed, "status") != "approved" || text(replayed, "execution_status") != "executed" ||
@@ -1306,7 +1564,7 @@ func TestStage4B2C(t *testing.T) {
 		if detail := stage4C2Period(t, admin, costPeriodID); text(detail, "status") != "closed" {
 			t.Fatalf("cost period after reject = %q, want closed", text(detail, "status"))
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intent2); got != "rejected" {
 			t.Fatalf("rejected cost reopen intent status = %q, want rejected", got)
 		}
@@ -1347,7 +1605,7 @@ func TestStage4B2C(t *testing.T) {
 		if detail := stage4C2Period(t, admin, costPeriodID); text(detail, "status") != "closed" {
 			t.Fatalf("cost period after cancel pending reopen = %q, want closed", text(detail, "status"))
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intent3); got != "cancelled" {
 			t.Fatalf("cancelled cost reopen intent status = %q, want cancelled", got)
 		}
@@ -1594,7 +1852,7 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeVouchers {
 			t.Fatalf("voucher total after failed execution = %d, want %d", got, beforeVouchers)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "pending_approval" {
 			t.Fatalf("shipment intent status after failed execution = %q, want pending_approval", got)
 		}
@@ -1626,7 +1884,7 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeRetryVouchers+1 {
 			t.Fatalf("voucher total after retry = %d, want %d", got, beforeRetryVouchers+1)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "executed" {
 			t.Fatalf("shipment intent status after retry = %q, want executed", got)
 		}
@@ -1701,7 +1959,7 @@ func TestStage4B2C(t *testing.T) {
 		if approveCount != 1 || text(approveAction, "actor_id") != adminID {
 			t.Fatalf("failed receipt approve action = %v (count=%d), want one approve by %s", approveAction, approveCount, adminID)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "cancelled" {
 			t.Fatalf("cancelled receipt intent status = %q, want cancelled", got)
 		}
@@ -1835,7 +2093,7 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeFailedVouchers {
 			t.Fatalf("voucher total after closed-GL failure = %d, want %d", got, beforeFailedVouchers)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "pending_approval" {
 			t.Fatalf("cost reopen intent status after closed-GL failure = %q, want pending_approval", got)
 		}
@@ -1880,7 +2138,7 @@ func TestStage4B2C(t *testing.T) {
 		if got := stage4B2BVoucherTotal(t, admin); got != beforeRetryVouchers+1 {
 			t.Fatalf("voucher total after cost reopen retry = %d, want %d", got, beforeRetryVouchers+1)
 		}
-		if got := stage4B2CDBString(t, db, `
+		if got := stage4B2CQueryString(t, db, `
 			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != "executed" {
 			t.Fatalf("cost reopen intent status after retry = %q, want executed", got)
 		}
@@ -2061,7 +2319,214 @@ func TestStage4B2C(t *testing.T) {
 		deactivateFlow(t, flowID)
 	})
 
-	// 13. Idempotency-Key on pending 202 paths for a protected business endpoint
+	// 13. Executing and cancelling the same approved/failed operation request
+	// concurrently is serialized by the approval request action lock: exactly
+	// one action wins and a cancelled request leaves no shipment/invoice/
+	// inventory/GL side effects.
+	t.Run("concurrent execute and cancel settle one outcome", func(t *testing.T) {
+		ensureGLPeriodOpen(t)
+		stage4C2EnsurePeriodOpen(t, admin, year, month)
+		flowID := createFlow(t, "s4b2c-race-ship", "sales_shipment", 5250, adminStep("Stage 4B2C race approver"))
+		orderID, orderCode, orderLineID := createSalesOrder(t, "stage4b2c-race-ship")
+
+		closed := closeCostPeriod(t)
+		costPeriodID := text(closed, "id")
+
+		pending := demoAdmin.mustPost(
+			"/sales/orders/"+orderID+"/ship",
+			shipPayload(orderLineID, "stage4b2c-race-ship"), http.StatusAccepted,
+		)
+		intentID := stage4B2CExpectPending(
+			t, pending, "sales_shipment", orderCode, orderID, "100.0000", "100.0000", "CNY",
+		)
+		request := stage4B2CApprovalRequestForIntent(t, admin, "sales_shipment", intentID)
+		requestID := text(request, "id")
+
+		failed := stage4B2AApprove(t, admin, requestID, "approve while cost period closed for race")
+		if text(failed, "status") != "approved" || text(failed, "execution_status") != "failed" {
+			t.Fatalf("race setup request = %v, want approved/failed", failed)
+		}
+		stage4B2CExpectIntentStatus(t, db, intentID, "pending_approval")
+		if got := len(listItems(admin, "/sales/shipments?order_id="+orderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("race setup shipments after failed execution = %d, want 0", got)
+		}
+		reopened := stage4C2Reopen(t, admin, costPeriodID, "stage4b2c race reopen")
+		if text(reopened, "status") != "open" {
+			t.Fatalf("race cost period reopen status = %q, want open", text(reopened, "status"))
+		}
+
+		beforeBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeVouchers := stage4B2BVoucherTotal(t, admin)
+
+		type raceResult struct {
+			index  int
+			status int
+			code   string
+			data   map[string]any
+			err    error
+		}
+		results := make([]raceResult, 2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			status, code, data, err := stage4BRawPost(admin, "/approvals/requests/"+requestID+"/execute", nil)
+			results[0] = raceResult{index: 0, status: status, code: code, data: data, err: err}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			status, code, data, err := stage4BRawPost(
+				admin, "/approvals/requests/"+requestID+"/cancel",
+				map[string]any{"comment": "race cancel"},
+			)
+			results[1] = raceResult{index: 1, status: status, code: code, data: data, err: err}
+		}()
+		close(start)
+		wg.Wait()
+
+		winner := ""
+		okCount, conflictCount := 0, 0
+		for _, result := range results {
+			if result.err != nil {
+				t.Fatalf("race action %d error: %v", result.index, result.err)
+			}
+			switch result.status {
+			case http.StatusOK:
+				okCount++
+				if result.code != "OK" {
+					t.Fatalf("race action %d code = %q, want OK", result.index, result.code)
+				}
+				if got := text(result.data, "execution_status"); got != "executed" {
+					t.Fatalf("race action %d execution_status = %q, want executed", result.index, got)
+				}
+				if result.index == 0 {
+					if got := text(result.data, "status"); got != "approved" {
+						t.Fatalf("race execute winner status = %q, want approved", got)
+					}
+					winner = "execute"
+				} else {
+					if got := text(result.data, "status"); got != "cancelled" {
+						t.Fatalf("race cancel winner status = %q, want cancelled", got)
+					}
+					winner = "cancel"
+				}
+			case http.StatusConflict:
+				conflictCount++
+				if result.code != "INVALID_STATUS" {
+					t.Fatalf("race action %d conflict code = %q, want INVALID_STATUS", result.index, result.code)
+				}
+			default:
+				t.Fatalf("race action %d status = %d, code = %q, want 200 or 409", result.index, result.status, result.code)
+			}
+		}
+		if okCount != 1 || conflictCount != 1 {
+			t.Fatalf("race winners/conflicts = %d/%d, want 1/1 (winner=%q)", okCount, conflictCount, winner)
+		}
+
+		detail := admin.mustGet("/approvals/requests/"+requestID, http.StatusOK)
+		intentStatus := stage4B2CQueryString(t, db, `
+			SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID)
+		shipments := listItems(admin, "/sales/shipments?order_id="+orderID+"&page_size=200", http.StatusOK)
+		orderStatus := text(admin.mustGet("/sales/orders/"+orderID, http.StatusOK), "status")
+		balanceAfter := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		vouchersAfter := stage4B2BVoucherTotal(t, admin)
+		switch winner {
+		case "execute":
+			if text(detail, "status") != "approved" || text(detail, "execution_status") != "executed" ||
+				text(detail, "execution_error") != "" || text(detail, "executed_by") != adminID {
+				t.Fatalf("execute race winner detail = %v, want approved/executed by %s", detail, adminID)
+			}
+			if text(detail, "executed_at") == "" {
+				t.Fatal("execute race winner executed_at is empty")
+			}
+			if intentStatus != "executed" {
+				t.Fatalf("execute race winner intent status = %q, want executed", intentStatus)
+			}
+			if got := stage4B2CIntentExecutedBy(t, db, intentID, "sales_shipment"); got != adminID {
+				t.Fatalf("execute race winner intent executed_by = %q, want %q", got, adminID)
+			}
+			if len(shipments) != 1 || text(shipments[0], "status") != "posted" {
+				t.Fatalf("execute race winner shipments = %v, want one posted shipment", shipments)
+			}
+			if orderStatus != "shipped" {
+				t.Fatalf("execute race winner order status = %q, want shipped", orderStatus)
+			}
+			if !nearlyEqual(balanceAfter, beforeBalance-1) {
+				t.Fatalf("execute race winner on_hand = %v, want %v", balanceAfter, beforeBalance-1)
+			}
+			if vouchersAfter != beforeVouchers+1 {
+				t.Fatalf("execute race winner voucher total = %d, want %d", vouchersAfter, beforeVouchers+1)
+			}
+			if got := stage4B2CDBInt(t, db, `
+				SELECT count(*)::int FROM erp.sales_shipments WHERE order_id = $1::uuid`, orderID); got != 1 {
+				t.Fatalf("execute race winner shipment rows = %d, want 1", got)
+			}
+			if got := stage4B2CDBInt(t, db, `
+				SELECT count(*)::int FROM erp.finance_invoices
+				WHERE source_type = 'sales_shipment'
+				  AND source_id IN (SELECT id FROM erp.sales_shipments WHERE order_id = $1::uuid)`, orderID); got != 1 {
+				t.Fatalf("execute race winner shipment invoices = %d, want 1", got)
+			}
+			if got := len(stage4B2CActionsOfType(t, detail, "cancel")); got != 0 {
+				t.Fatalf("execute race winner recorded %d cancel actions, want 0", got)
+			}
+		case "cancel":
+			if text(detail, "status") != "cancelled" || text(detail, "execution_status") != "executed" ||
+				text(detail, "execution_error") != "" || text(detail, "executed_by") != adminID {
+				t.Fatalf("cancel race winner detail = %v, want cancelled/executed by %s", detail, adminID)
+			}
+			if text(detail, "executed_at") == "" {
+				t.Fatal("cancel race winner executed_at is empty")
+			}
+			if intentStatus != "cancelled" {
+				t.Fatalf("cancel race winner intent status = %q, want cancelled", intentStatus)
+			}
+			if len(shipments) != 0 {
+				t.Fatalf("cancel race winner shipments = %d, want 0", len(shipments))
+			}
+			if orderStatus != "approved" {
+				t.Fatalf("cancel race winner order status = %q, want approved", orderStatus)
+			}
+			if !nearlyEqual(balanceAfter, beforeBalance) {
+				t.Fatalf("cancel race winner on_hand = %v, want %v", balanceAfter, beforeBalance)
+			}
+			if vouchersAfter != beforeVouchers {
+				t.Fatalf("cancel race winner voucher total = %d, want %d", vouchersAfter, beforeVouchers)
+			}
+			if got := stage4B2CDBInt(t, db, `
+				SELECT count(*)::int FROM erp.sales_shipments WHERE order_id = $1::uuid`, orderID); got != 0 {
+				t.Fatalf("cancel race winner shipment rows = %d, want 0", got)
+			}
+			if got := stage4B2CDBInt(t, db, `
+				SELECT count(*)::int FROM erp.finance_invoices
+				WHERE source_type = 'sales_shipment'
+				  AND source_id IN (SELECT id FROM erp.sales_shipments WHERE order_id = $1::uuid)`, orderID); got != 0 {
+				t.Fatalf("cancel race winner shipment invoices = %d, want 0", got)
+			}
+			cancelActions := stage4B2CActionsOfType(t, detail, "cancel")
+			if len(cancelActions) != 1 || text(cancelActions[0], "actor_id") != adminID ||
+				text(cancelActions[0], "comment") != "race cancel" {
+				t.Fatalf("cancel race winner actions = %v, want one cancel by %s", cancelActions, adminID)
+			}
+		default:
+			t.Fatalf("race winner = %q, want execute or cancel", winner)
+		}
+		if findItem(stage4BPending(t, admin), "document_id", intentID) != nil {
+			t.Fatalf("race intent %s still appears in pending list", intentID)
+		}
+		if got := stage4B2CDBInt(t, db, `
+			SELECT count(*)::int FROM erp.approval_operation_requests
+			WHERE id = $1::uuid AND status = 'pending_approval'`, intentID); got != 0 {
+			t.Fatalf("race intent still pending after winner %q", winner)
+		}
+		stage4C2EnsurePeriodOpen(t, admin, year, month)
+		deactivateFlow(t, flowID)
+	})
+
+	// 14. Idempotency-Key on pending 202 paths for a protected business endpoint
 	// (sales shipment) and a protected reopen endpoint (GL period reopen):
 	// same key+body replays the same 202 without new intents; same key with a
 	// different body conflicts.
@@ -2190,7 +2655,287 @@ func TestStage4B2C(t *testing.T) {
 		}
 	})
 
-	// 14. Audit actions, request list/detail contract, and cleanup.
+	// 15. Legacy direct-path pending guards: after the matching flow is
+	// deactivated, a still-pending operation intent blocks the original
+	// endpoint with the corresponding *_APPROVAL_PENDING error and no new
+	// side effects for all six operation types.
+	t.Run("legacy direct paths honor pending guards for all six operations", func(t *testing.T) {
+		ensureGLPeriodOpen(t)
+		stage4C2EnsurePeriodOpen(t, admin, year, month)
+
+		// sales_shipment
+		shipFlowID := createFlow(t, "s4b2c-legacy-ship", "sales_shipment", 5500, adminStep("Stage 4B2C legacy ship approver"))
+		shipOrderID, shipOrderCode, shipLineID := createSalesOrder(t, "stage4b2c-legacy-ship")
+		beforeShipBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeShipVouchers := stage4B2BVoucherTotal(t, admin)
+		beforeShipInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1")
+		shipPending := demoAdmin.mustPost(
+			"/sales/orders/"+shipOrderID+"/ship",
+			shipPayload(shipLineID, "stage4b2c-legacy-ship"), http.StatusAccepted,
+		)
+		shipIntent := stage4B2CExpectPending(
+			t, shipPending, "sales_shipment", shipOrderCode, shipOrderID, "100.0000", "100.0000", "CNY",
+		)
+		shipRequest := stage4B2CApprovalRequestForIntent(t, admin, "sales_shipment", shipIntent)
+		shipRequestID := text(shipRequest, "id")
+		deactivateFlow(t, shipFlowID)
+		demoAdmin.expectError(
+			http.MethodPost, "/sales/orders/"+shipOrderID+"/ship",
+			shipPayload(shipLineID, "stage4b2c-legacy-ship-direct"),
+			http.StatusConflict, "SALES_SHIPMENT_APPROVAL_PENDING",
+		)
+		if got := text(admin.mustGet("/sales/orders/"+shipOrderID, http.StatusOK), "status"); got != "approved" {
+			t.Fatalf("legacy shipment guard order status = %q, want approved", got)
+		}
+		if got := len(listItems(admin, "/sales/shipments?order_id="+shipOrderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("legacy shipment guard shipments = %d, want 0", got)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1"); got != beforeShipInvoices {
+			t.Fatalf("legacy shipment guard invoice total = %d, want %d", got, beforeShipInvoices)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeShipBalance) {
+			t.Fatalf("legacy shipment guard on_hand = %v, want %v", got, beforeShipBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeShipVouchers {
+			t.Fatalf("legacy shipment guard voucher total = %d, want %d", got, beforeShipVouchers)
+		}
+		stage4B2CExpectIntentStatus(t, db, shipIntent, "pending_approval")
+		shipRejected := stage4B2AReject(t, admin, shipRequestID, "cleanup legacy shipment guard")
+		stage4B2CExpectExecutedRequest(t, shipRejected, "rejected", adminID)
+		stage4B2CExpectIntentStatus(t, db, shipIntent, "rejected")
+
+		// purchase_receipt
+		receiptFlowID := createFlow(t, "s4b2c-legacy-receipt", "purchase_receipt", 5510, adminStep("Stage 4B2C legacy receipt approver"))
+		receiptOrderID, receiptOrderCode, receiptLineID := createPurchaseOrder(t, "stage4b2c-legacy-receipt")
+		beforeReceiptBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeReceiptVouchers := stage4B2BVoucherTotal(t, admin)
+		beforeReceiptInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1")
+		receiptPending := demoAdmin.mustPost(
+			"/purchase/orders/"+receiptOrderID+"/receive",
+			receivePayload(receiptLineID, "stage4b2c-legacy-receipt"), http.StatusAccepted,
+		)
+		receiptIntent := stage4B2CExpectPending(
+			t, receiptPending, "purchase_receipt", receiptOrderCode, receiptOrderID, "100.0000", "100.0000", "CNY",
+		)
+		receiptRequest := stage4B2CApprovalRequestForIntent(t, admin, "purchase_receipt", receiptIntent)
+		receiptRequestID := text(receiptRequest, "id")
+		deactivateFlow(t, receiptFlowID)
+		demoAdmin.expectError(
+			http.MethodPost, "/purchase/orders/"+receiptOrderID+"/receive",
+			receivePayload(receiptLineID, "stage4b2c-legacy-receipt-direct"),
+			http.StatusConflict, "PURCHASE_RECEIPT_APPROVAL_PENDING",
+		)
+		if got := text(admin.mustGet("/purchase/orders/"+receiptOrderID, http.StatusOK), "status"); got != "approved" {
+			t.Fatalf("legacy receipt guard order status = %q, want approved", got)
+		}
+		if got := len(listItems(admin, "/purchase/receipts?order_id="+receiptOrderID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("legacy receipt guard receipts = %d, want 0", got)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1"); got != beforeReceiptInvoices {
+			t.Fatalf("legacy receipt guard invoice total = %d, want %d", got, beforeReceiptInvoices)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeReceiptBalance) {
+			t.Fatalf("legacy receipt guard on_hand = %v, want %v", got, beforeReceiptBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeReceiptVouchers {
+			t.Fatalf("legacy receipt guard voucher total = %d, want %d", got, beforeReceiptVouchers)
+		}
+		stage4B2CExpectIntentStatus(t, db, receiptIntent, "pending_approval")
+		receiptRejected := stage4B2AReject(t, admin, receiptRequestID, "cleanup legacy receipt guard")
+		stage4B2CExpectExecutedRequest(t, receiptRejected, "rejected", adminID)
+		stage4B2CExpectIntentStatus(t, db, receiptIntent, "rejected")
+
+		// sales_return
+		salesReturnFlowID := createFlow(t, "s4b2c-legacy-sales-return", "sales_return", 5520, adminStep("Stage 4B2C legacy sales return approver"))
+		returnOrderID, returnShipmentID, returnShipmentLineID, returnInvoiceID, _ := createShippedOrder(
+			t, admin, customerID, warehouseID, materialID, vat0ID,
+			"1", "100.00", true, "stage4b2c-legacy-sales-return",
+		)
+		returnShipmentCode := text(stage4B2CFindShipment(t, admin, returnOrderID, returnShipmentID), "code")
+		beforeSalesReturnBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeSalesReturnVouchers := stage4B2BVoucherTotal(t, admin)
+		beforeSalesReturnInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1")
+		salesReturnPending := demoAdmin.mustPost(
+			"/sales/shipments/"+returnShipmentID+"/returns",
+			salesReturnPayload(returnShipmentLineID, "stage4b2c-legacy-sales-return"), http.StatusAccepted,
+		)
+		salesReturnIntent := stage4B2CExpectPending(
+			t, salesReturnPending, "sales_return", returnShipmentCode, returnShipmentID,
+			"100.0000", "100.0000", "CNY",
+		)
+		salesReturnRequest := stage4B2CApprovalRequestForIntent(t, admin, "sales_return", salesReturnIntent)
+		salesReturnRequestID := text(salesReturnRequest, "id")
+		deactivateFlow(t, salesReturnFlowID)
+		demoAdmin.expectError(
+			http.MethodPost, "/sales/shipments/"+returnShipmentID+"/returns",
+			salesReturnPayload(returnShipmentLineID, "stage4b2c-legacy-sales-return-direct"),
+			http.StatusConflict, "SALES_RETURN_APPROVAL_PENDING",
+		)
+		if got := text(shipmentLineByID(t, admin, returnOrderID, returnShipmentID, returnShipmentLineID), "returned_qty"); got != "0" {
+			t.Fatalf("legacy sales return guard returned_qty = %q, want 0", got)
+		}
+		if got := len(listItems(admin, "/sales/returns?shipment_id="+returnShipmentID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("legacy sales return guard returns = %d, want 0", got)
+		}
+		if got := stage4B2CDBInt(t, db, `
+			SELECT count(*)::int FROM erp.sales_returns WHERE shipment_id = $1::uuid`, returnShipmentID); got != 0 {
+			t.Fatalf("legacy sales return guard return rows = %d, want 0", got)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1"); got != beforeSalesReturnInvoices {
+			t.Fatalf("legacy sales return guard invoice total = %d, want %d", got, beforeSalesReturnInvoices)
+		}
+		invoiceAfterGuard := admin.mustGet("/finance/invoices/"+returnInvoiceID, http.StatusOK)
+		if text(invoiceAfterGuard, "credited_amount") != "0.0000" || text(invoiceAfterGuard, "status") != "open" {
+			t.Fatalf("legacy sales return guard invoice = %v, want credited 0/open", invoiceAfterGuard)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeSalesReturnBalance) {
+			t.Fatalf("legacy sales return guard on_hand = %v, want %v", got, beforeSalesReturnBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeSalesReturnVouchers {
+			t.Fatalf("legacy sales return guard voucher total = %d, want %d", got, beforeSalesReturnVouchers)
+		}
+		stage4B2CExpectIntentStatus(t, db, salesReturnIntent, "pending_approval")
+		salesReturnRejected := stage4B2AReject(t, admin, salesReturnRequestID, "cleanup legacy sales return guard")
+		stage4B2CExpectExecutedRequest(t, salesReturnRejected, "rejected", adminID)
+		stage4B2CExpectIntentStatus(t, db, salesReturnIntent, "rejected")
+
+		// purchase_return
+		purchaseReturnFlowID := createFlow(t, "s4b2c-legacy-purchase-return", "purchase_return", 5530, adminStep("Stage 4B2C legacy purchase return approver"))
+		prReceiptID, prReceiptLineID, prOrderID, prInvoiceID := createReceipt(t, "stage4b2c-legacy-purchase-return")
+		prReceiptCode := text(stage4B2CFindReceipt(t, admin, prOrderID, prReceiptID), "code")
+		beforePurchaseReturnBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforePurchaseReturnVouchers := stage4B2BVoucherTotal(t, admin)
+		beforePurchaseReturnInvoices := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1")
+		purchaseReturnPending := demoAdmin.mustPost(
+			"/purchase/receipts/"+prReceiptID+"/returns",
+			purchaseReturnPayload(prReceiptLineID, "stage4b2c-legacy-purchase-return"), http.StatusAccepted,
+		)
+		purchaseReturnIntent := stage4B2CExpectPending(
+			t, purchaseReturnPending, "purchase_return", prReceiptCode, prReceiptID,
+			"100.0000", "100.0000", "CNY",
+		)
+		purchaseReturnRequest := stage4B2CApprovalRequestForIntent(t, admin, "purchase_return", purchaseReturnIntent)
+		purchaseReturnRequestID := text(purchaseReturnRequest, "id")
+		deactivateFlow(t, purchaseReturnFlowID)
+		demoAdmin.expectError(
+			http.MethodPost, "/purchase/receipts/"+prReceiptID+"/returns",
+			purchaseReturnPayload(prReceiptLineID, "stage4b2c-legacy-purchase-return-direct"),
+			http.StatusConflict, "PURCHASE_RETURN_APPROVAL_PENDING",
+		)
+		if got := text(stage3IReceiptLineByID(t, admin, prOrderID, prReceiptID, prReceiptLineID), "returned_qty"); got != "0" {
+			t.Fatalf("legacy purchase return guard returned_qty = %q, want 0", got)
+		}
+		if got := len(listItems(admin, "/purchase/returns?receipt_id="+prReceiptID+"&page_size=200", http.StatusOK)); got != 0 {
+			t.Fatalf("legacy purchase return guard returns = %d, want 0", got)
+		}
+		if got := stage4B2CDBInt(t, db, `
+			SELECT count(*)::int FROM erp.purchase_returns WHERE receipt_id = $1::uuid`, prReceiptID); got != 0 {
+			t.Fatalf("legacy purchase return guard return rows = %d, want 0", got)
+		}
+		if got := stage4B2CListTotal(t, admin, "/finance/invoices?page_size=1"); got != beforePurchaseReturnInvoices {
+			t.Fatalf("legacy purchase return guard invoice total = %d, want %d", got, beforePurchaseReturnInvoices)
+		}
+		prInvoiceAfterGuard := admin.mustGet("/finance/invoices/"+prInvoiceID, http.StatusOK)
+		if text(prInvoiceAfterGuard, "credited_amount") != "0.0000" || text(prInvoiceAfterGuard, "status") != "open" {
+			t.Fatalf("legacy purchase return guard invoice = %v, want credited 0/open", prInvoiceAfterGuard)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforePurchaseReturnBalance) {
+			t.Fatalf("legacy purchase return guard on_hand = %v, want %v", got, beforePurchaseReturnBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforePurchaseReturnVouchers {
+			t.Fatalf("legacy purchase return guard voucher total = %d, want %d", got, beforePurchaseReturnVouchers)
+		}
+		stage4B2CExpectIntentStatus(t, db, purchaseReturnIntent, "pending_approval")
+		purchaseReturnRejected := stage4B2AReject(t, admin, purchaseReturnRequestID, "cleanup legacy purchase return guard")
+		stage4B2CExpectExecutedRequest(t, purchaseReturnRejected, "rejected", adminID)
+		stage4B2CExpectIntentStatus(t, db, purchaseReturnIntent, "rejected")
+
+		// gl_period_reopen
+		glLegacyFlowID := createFlow(t, "s4b2c-legacy-gl", "gl_period_reopen", 5540, adminStep("Stage 4B2C legacy GL approver"))
+		admin.mustPost("/finance/periods/"+glPeriodID+"/close", nil, http.StatusOK)
+		beforeLegacyGLBalance := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand")
+		beforeLegacyGLVouchers := stage4B2BVoucherTotal(t, admin)
+		glPending := demoAdmin.mustPost("/finance/periods/"+glPeriodID+"/reopen", nil, http.StatusAccepted)
+		glIntent := stage4B2CExpectPending(
+			t, glPending, "gl_period_reopen", monthCode, glPeriodID, "0.0000", "0.0000", "CNY",
+		)
+		glRequest := stage4B2CApprovalRequestForIntent(t, admin, "gl_period_reopen", glIntent)
+		glRequestID := text(glRequest, "id")
+		deactivateFlow(t, glLegacyFlowID)
+		demoAdmin.expectError(
+			http.MethodPost, "/finance/periods/"+glPeriodID+"/reopen", nil,
+			http.StatusConflict, "GL_PERIOD_REOPEN_APPROVAL_PENDING",
+		)
+		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "closed" {
+			t.Fatalf("legacy GL reopen guard period = %v, want closed", period)
+		}
+		if got := number(t, inventoryBalance(t, admin, warehouseID, materialID), "on_hand"); !nearlyEqual(got, beforeLegacyGLBalance) {
+			t.Fatalf("legacy GL reopen guard on_hand = %v, want %v", got, beforeLegacyGLBalance)
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeLegacyGLVouchers {
+			t.Fatalf("legacy GL reopen guard voucher total = %d, want %d", got, beforeLegacyGLVouchers)
+		}
+		stage4B2CExpectIntentStatus(t, db, glIntent, "pending_approval")
+		glRejected := stage4B2AReject(t, admin, glRequestID, "cleanup legacy GL reopen guard")
+		stage4B2CExpectExecutedRequest(t, glRejected, "rejected", adminID)
+		stage4B2CExpectIntentStatus(t, db, glIntent, "rejected")
+		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "closed" {
+			t.Fatalf("legacy GL reopen guard period after reject = %v, want closed", period)
+		}
+		admin.mustPost("/finance/periods/"+glPeriodID+"/reopen", nil, http.StatusOK)
+		if period := stage4B2APeriod(t, admin, year, month); period == nil || text(period, "status") != "open" {
+			t.Fatalf("legacy GL reopen guard cleanup period = %v, want open", period)
+		}
+
+		// cost_period_reopen
+		costLegacyFlowID := createFlow(t, "s4b2c-legacy-cost", "cost_period_reopen", 5550, adminStep("Stage 4B2C legacy cost approver"))
+		closedLegacyCost := closeCostPeriod(t)
+		legacyCostPeriodID := text(closedLegacyCost, "id")
+		beforeLegacyCostVouchers := stage4B2BVoucherTotal(t, admin)
+		costPending := demoAdmin.mustPost(
+			"/inventory/cost-periods/"+legacyCostPeriodID+"/reopen",
+			map[string]any{"reason": "stage4b2c legacy cost guard"}, http.StatusAccepted,
+		)
+		costIntent := stage4B2CExpectPending(
+			t, costPending, "cost_period_reopen", monthCode, legacyCostPeriodID, "0.0000", "0.0000", "CNY",
+		)
+		costRequest := stage4B2CApprovalRequestForIntent(t, admin, "cost_period_reopen", costIntent)
+		costRequestID := text(costRequest, "id")
+		deactivateFlow(t, costLegacyFlowID)
+		demoAdmin.expectError(
+			http.MethodPost, "/inventory/cost-periods/"+legacyCostPeriodID+"/reopen",
+			map[string]any{"reason": "stage4b2c legacy cost guard direct"},
+			http.StatusConflict, "COST_PERIOD_REOPEN_APPROVAL_PENDING",
+		)
+		if detail := stage4C2Period(t, admin, legacyCostPeriodID); text(detail, "status") != "closed" {
+			t.Fatalf("legacy cost reopen guard period status = %q, want closed", text(detail, "status"))
+		}
+		if got := stage4B2BVoucherTotal(t, admin); got != beforeLegacyCostVouchers {
+			t.Fatalf("legacy cost reopen guard voucher total = %d, want %d", got, beforeLegacyCostVouchers)
+		}
+		stage4B2CExpectIntentStatus(t, db, costIntent, "pending_approval")
+		costRejected := stage4B2AReject(t, admin, costRequestID, "cleanup legacy cost reopen guard")
+		stage4B2CExpectExecutedRequest(t, costRejected, "rejected", adminID)
+		stage4B2CExpectIntentStatus(t, db, costIntent, "rejected")
+		if detail := stage4C2Period(t, admin, legacyCostPeriodID); text(detail, "status") != "closed" {
+			t.Fatalf("legacy cost reopen guard period after reject = %q, want closed", text(detail, "status"))
+		}
+		reopenedLegacyCost := stage4C2Reopen(t, admin, legacyCostPeriodID, "stage4b2c legacy cost guard cleanup")
+		if got := text(reopenedLegacyCost, "status"); got != "open" {
+			t.Fatalf("legacy cost reopen guard cleanup status = %q, want open", got)
+		}
+
+		if got := stage4B2CDBInt(t, db, `
+			SELECT count(*)::int FROM erp.approval_operation_requests
+			WHERE status = 'pending_approval' AND document_type IN (
+				'sales_shipment', 'purchase_receipt', 'sales_return',
+				'purchase_return', 'gl_period_reopen', 'cost_period_reopen'
+			)`); got != 0 {
+			t.Fatalf("pending operation intents after legacy guard subtest = %d, want 0", got)
+		}
+	})
+
+	// 16. Audit actions, request list/detail contract, and cleanup.
 	t.Run("audit list detail and cleanup", func(t *testing.T) {
 		records := []stage4B2COperationRecord{
 			salesShipmentRecord, purchaseReceiptRecord, salesReturnRecord,
@@ -2435,13 +3180,72 @@ func stage4B2CDBInt(t *testing.T, db *pgxpool.Pool, query string, args ...any) i
 	return value
 }
 
-func stage4B2CDBString(t *testing.T, db *pgxpool.Pool, query string, args ...any) string {
+func stage4B2CQueryString(t *testing.T, db *pgxpool.Pool, query string, args ...any) string {
 	t.Helper()
 	var value string
 	if err := db.QueryRow(context.Background(), query, args...).Scan(&value); err != nil {
 		t.Fatalf("query string failed: %v\n%s", err, query)
 	}
 	return value
+}
+
+func stage4B2CIntentExecutedBy(t *testing.T, db *pgxpool.Pool, intentID, documentType string) string {
+	t.Helper()
+	return stage4B2CQueryString(t, db, `
+		SELECT COALESCE(executed_by::text, '')
+		FROM erp.approval_operation_requests
+		WHERE id = $1::uuid AND document_type = $2`, intentID, documentType)
+}
+
+func stage4B2CApprovalRequestExecutedBy(t *testing.T, db *pgxpool.Pool, documentType, intentID string) string {
+	t.Helper()
+	return stage4B2CQueryString(t, db, `
+		SELECT COALESCE(executed_by::text, '')
+		FROM erp.approval_requests
+		WHERE document_type = $1 AND document_id = $2::uuid
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, documentType, intentID)
+}
+
+func stage4B2CExpectExecutedBy(
+	t *testing.T, db *pgxpool.Pool, documentType, intentID, approverID, requesterID string,
+) {
+	t.Helper()
+	if got := stage4B2CQueryString(t, db, `
+		SELECT COALESCE(created_by::text, '')
+		FROM erp.approval_operation_requests
+		WHERE id = $1::uuid AND document_type = $2`, intentID, documentType); got != requesterID {
+		t.Fatalf("%s intent created_by = %q, want requester %q", documentType, got, requesterID)
+	}
+	if got := stage4B2CIntentExecutedBy(t, db, intentID, documentType); got != approverID {
+		t.Fatalf("%s intent executed_by = %q, want approver %q", documentType, got, approverID)
+	}
+	if got := stage4B2CApprovalRequestExecutedBy(t, db, documentType, intentID); got != approverID {
+		t.Fatalf("%s approval request executed_by = %q, want approver %q", documentType, got, approverID)
+	}
+}
+
+func stage4B2CExpectIntentStatus(t *testing.T, db *pgxpool.Pool, intentID, want string) {
+	t.Helper()
+	if got := stage4B2CQueryString(t, db, `
+		SELECT status FROM erp.approval_operation_requests WHERE id = $1::uuid`, intentID); got != want {
+		t.Fatalf("intent %s status = %q, want %q", intentID, got, want)
+	}
+}
+
+func stage4B2CListTotal(t *testing.T, admin *client, path string) int {
+	t.Helper()
+	data := admin.mustGet(path, http.StatusOK)
+	total, ok := data["total"].(float64)
+	if !ok {
+		t.Fatalf("list total for %s = %v, want number", path, data["total"])
+	}
+	return int(total)
+}
+
+func stage4B2CVoucherCount(t *testing.T, admin *client, voucherType string) int {
+	t.Helper()
+	return stage4B2CListTotal(t, admin, "/finance/vouchers?voucher_type="+voucherType+"&page_size=1")
 }
 
 func stage4B2CIsOperationDocumentType(documentType string) bool {

@@ -211,7 +211,7 @@
 ## 成本期间重开审批（Stage 4B-2C）
 
 - 审批流新增 `cost_period_reopen` 文档类型（金额条件按 0 匹配，`document_code` 为 `YYYY-MM`、`currency` 为 `CNY`、金额/本位币为 `0.0000`）。
-- 校验顺序：`POST /api/v1/inventory/cost-periods/:id/reopen` 先校验 UUID（非法 400 `BAD_REQUEST`）、期间存在（缺失 404 `NOT_FOUND`）、原因 trim 非空（空 400 `REASON_REQUIRED`）与期间状态 `closed`（非 closed 409 `CONFLICT`），再匹配审批流程；校验错误不创建操作意图。
+- 校验顺序：`POST /api/v1/inventory/cost-periods/:id/reopen` 先校验 UUID（非法 400 `BAD_REQUEST`）、请求体 JSON 绑定（非法 400 `BAD_REQUEST`）、原因 trim 必填/长度（空 400 `REASON_REQUIRED`、超长 400 `BAD_REQUEST`）、期间存在（缺失 404 `NOT_FOUND`）与期间状态 `closed`（非 closed 409 `CONFLICT`），再匹配审批流程；校验错误不创建操作意图。
 - 匹配流程且期间 `closed`：创建 `pending_approval` 操作意图（源为成本期间 ID、payload `{period_id, reason}`）与审批请求，返回 202 通用待审批响应（`document_type:"cost_period_reopen"`、`document_code:"YYYY-MM"`、`source_id` 为期间 ID、`request_id` 为操作意图 ID、`amount/base_amount:"0.0000"`、`currency:"CNY"`、`approval_pending:true`）；期间保持 `closed`，库存写入仍返回 409 `COST_PERIOD_CLOSED`（发货/收货/退货/成本调整等事务先检查期间锁）。
 - 待审批期间同一成本期间再次申请重开返回 409 `COST_PERIOD_REOPEN_APPROVAL_PENDING`；拒绝/取消后解除阻塞并可重新申请；接口路径受 `Idempotency-Key` 保护（同 key 同体重放 202 不新增意图/审批请求，同 key 异体 409 `IDEMPOTENCY_CONFLICT`）。
 - 通用审批最终通过或 `/execute` 重试：以申请人身份执行一次原重开事务（期间 `open`、`reopened_by` 为申请人、记录 `reopen_reason`；若存在未冲回的差异凭证则生成 `cost_period_variance_reversal` 反向凭证并写 `reversal_voucher_code`）并标记意图 `executed`；重复 `/execute` 幂等。拒绝/取消仅标记意图 `rejected`/`cancelled`，期间保持 `closed`、无凭证/库存变化。
