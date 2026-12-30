@@ -39,6 +39,22 @@ func Condition(threshold Threshold, available decimal.Decimal) (low, high bool) 
 	return low, high
 }
 
+// LockMaterial serializes alert evaluation and rule upserts for one
+// warehouse/material pair inside the caller's transaction. Inventory writers
+// call Evaluate after mutating balances; rule saves take the same lock before
+// upserting, so a rule change and a concurrent stock movement cannot both miss
+// each other's uncommitted state.
+func LockMaterial(ctx context.Context, tx pgx.Tx, tenantID, warehouseID, materialID string) error {
+	key := "stockalert:" + tenantID + ":" + warehouseID + ":" + materialID
+	var locked int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS lock`,
+		key).Scan(&locked); err != nil {
+		return fmt.Errorf("lock stock alert material: %w", err)
+	}
+	return nil
+}
+
 type ruleRow struct {
 	id     string
 	minQty decimal.Decimal
@@ -55,7 +71,13 @@ func Evaluate(ctx context.Context, tx pgx.Tx, tenantID, warehouseID string, mate
 	if tenantID == "" || warehouseID == "" || len(materialIDs) == 0 {
 		return nil
 	}
-	for _, materialID := range uniqueSorted(materialIDs) {
+	materials := uniqueSorted(materialIDs)
+	for _, materialID := range materials {
+		if err := LockMaterial(ctx, tx, tenantID, warehouseID, materialID); err != nil {
+			return err
+		}
+	}
+	for _, materialID := range materials {
 		if err := evaluateMaterial(ctx, tx, tenantID, warehouseID, materialID); err != nil {
 			return err
 		}
@@ -197,6 +219,11 @@ func evaluateRule(
 				tenantID, activeID, available.String()); err != nil {
 				return fmt.Errorf("resolve stock alert: %w", err)
 			}
+			var thresholdValue any = threshold.StringFixed(6)
+			if alertType == AlertTypeHigh && rule.maxQty == nil {
+				// The rule no longer has a high threshold (cleared by an update).
+				thresholdValue = nil
+			}
 			if err := appendOutbox(ctx, tx, tenantID, activeID, EventResolved, map[string]any{
 				"alert_id":      activeID,
 				"rule_id":       rule.id,
@@ -205,7 +232,7 @@ func evaluateRule(
 				"alert_type":    alertType,
 				"status":        StatusResolved,
 				"available_qty": available.StringFixed(6),
-				"threshold":     threshold.StringFixed(6),
+				"threshold":     thresholdValue,
 			}); err != nil {
 				return err
 			}

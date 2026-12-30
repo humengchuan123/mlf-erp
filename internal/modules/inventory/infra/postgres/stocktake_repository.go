@@ -14,6 +14,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -87,6 +88,12 @@ func (r *StocktakeRepository) CreateStocktake(
 	}
 	stocktake.OrgID = orgID
 	stocktake.WarehouseName = warehouseName
+
+	// Serialize with in-flight inventory writers before snapshotting so no
+	// write can commit between the snapshot and the counting header commit.
+	if err := stockfreeze.LockWarehouseForStocktake(ctx, tx, tenantID, stocktake.WarehouseID); err != nil {
+		return err
+	}
 
 	rows, err := tx.Query(ctx, `
 		SELECT b.material_id::text, b.on_hand::text, b.avg_cost::text,
@@ -313,7 +320,7 @@ func (r *StocktakeRepository) PostStocktake(
 		if err != nil {
 			return nil, err
 		}
-		if !found || !state.OnHand.Equal(line.SystemQty) {
+		if !found || !state.OnHand.Equal(line.SystemQty) || !state.AvgCost.Equal(line.UnitCost) {
 			return nil, domain.ErrStocktakeStale
 		}
 		balances[line.MaterialID] = state
@@ -508,7 +515,9 @@ func (r *StocktakeRepository) CancelStocktake(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit stocktake cancel: %w", err)
 	}
-	return r.GetStocktake(ctx, filter, tenantID, id)
+	reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return r.GetStocktake(reloadCtx, filter, tenantID, id)
 }
 
 func (r *StocktakeRepository) ListStocktakes(

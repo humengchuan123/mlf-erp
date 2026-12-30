@@ -4,6 +4,7 @@ package stockfreeze
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,20 +19,57 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+func warehouseLockKey(tenantID, warehouseID string) string {
+	return "stockfreeze:" + tenantID + ":" + warehouseID
+}
+
+func validIDs(tenantID, warehouseID string) bool {
+	if tenantID == "" || warehouseID == "" {
+		return false
+	}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return false
+	}
+	if _, err := uuid.Parse(warehouseID); err != nil {
+		return false
+	}
+	return true
+}
+
+// LockWarehouseForStocktake takes an exclusive transaction-scoped advisory lock
+// for the warehouse so stocktake snapshot creation serializes with in-flight
+// inventory writers, which acquire the matching shared lock in EnsureUnfrozen.
+func LockWarehouseForStocktake(ctx context.Context, q Querier, tenantID, warehouseID string) error {
+	if !validIDs(tenantID, warehouseID) {
+		return nil
+	}
+	var locked int
+	if err := q.QueryRow(ctx, `
+		SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS lock`,
+		warehouseLockKey(tenantID, warehouseID)).Scan(&locked); err != nil {
+		return fmt.Errorf("lock warehouse for stocktake: %w", err)
+	}
+	return nil
+}
+
 // EnsureUnfrozen reports ErrFrozen when the warehouse has a stocktake in the
-// counting status. Empty identifiers are treated as unfrozen so callers can
-// validate input separately.
+// counting status. While the caller's transaction is open it holds a shared
+// warehouse advisory lock so a concurrent stocktake creation waits for the
+// in-flight inventory write instead of racing its snapshot.
 func EnsureUnfrozen(ctx context.Context, q Querier, tenantID, warehouseID string) error {
 	if tenantID == "" || warehouseID == "" {
 		return nil
 	}
 	// Malformed identifiers are validated later by the business layer; skip the
 	// SQL cast here so they surface as domain validation errors, not 500s.
-	if _, err := uuid.Parse(tenantID); err != nil {
+	if !validIDs(tenantID, warehouseID) {
 		return nil
 	}
-	if _, err := uuid.Parse(warehouseID); err != nil {
-		return nil
+	var locked int
+	if err := q.QueryRow(ctx, `
+		SELECT 1 FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))) AS lock`,
+		warehouseLockKey(tenantID, warehouseID)).Scan(&locked); err != nil {
+		return fmt.Errorf("lock warehouse freeze check: %w", err)
 	}
 	var frozen bool
 	if err := q.QueryRow(ctx, `

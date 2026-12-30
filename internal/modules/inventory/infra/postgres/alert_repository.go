@@ -34,13 +34,20 @@ func (r *AlertRepository) SaveAlertRule(
 	}
 	defer tx.Rollback(ctx)
 
+	if err := stockalert.LockMaterial(ctx, tx, tenantID, rule.WarehouseID, rule.MaterialID); err != nil {
+		return err
+	}
+
 	orgID, warehouseName, err := loadScopedWarehouse(ctx, tx, filter, tenantID, rule.WarehouseID)
 	if err != nil {
 		return err
 	}
-	materialCode, materialName, err := loadActiveMaterial(ctx, tx, tenantID, rule.MaterialID)
+	materialOrg, materialCode, materialName, err := loadActiveMaterial(ctx, tx, tenantID, rule.MaterialID)
 	if err != nil {
 		return err
+	}
+	if materialOrg != orgID {
+		return domain.ErrNotFound
 	}
 	rule.OrgID = orgID
 	rule.WarehouseName = warehouseName

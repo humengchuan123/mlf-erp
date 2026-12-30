@@ -81,9 +81,12 @@ func (r *TransferRepository) CreateTransfer(
 
 	keySet := make(map[balanceKey]struct{}, len(lines)*2)
 	for _, line := range lines {
-		code, name, err := loadActiveMaterial(ctx, tx, tenantID, line.MaterialID)
+		materialOrg, code, name, err := loadActiveMaterial(ctx, tx, tenantID, line.MaterialID)
 		if err != nil {
 			return err
+		}
+		if materialOrg != fromOrg {
+			return domain.ErrNotFound
 		}
 		line.MaterialCode = code
 		line.MaterialName = name

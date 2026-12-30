@@ -244,7 +244,7 @@
 ### 盘点
 
 - `POST /api/v1/inventory/stocktakes`：校验仓库与成本期间，快照该仓 `on_hand > 0 OR reserved > 0` 余额为 `counting` 盘点单并冻结仓库；无余额返回 400 `STOCKTAKE_INVALID`；同仓已有 `counting` 返回 409 `STOCKTAKE_IN_PROGRESS`。
-- `POST /api/v1/inventory/stocktakes/:id/post`：仅 `counting` 可提交；未提供行按系统数量；未知物料/重复/负数量/超 6 位小数返回 400 `STOCKTAKE_INVALID`。事务内校验成本期间、锁定余额并校验当前 `on_hand` 与快照 `system_qty` 一致（不一致 409 `STOCKTAKE_STALE`）；盘盈 `in/stocktake_gain`、盘亏 `out/stocktake_loss`，盘亏超过 `available`/`on_hand` 返回 409 `INSUFFICIENT_STOCK` 整体回滚；差异金额按 `round(counted*unit_cost,4) - round(system*unit_cost,4)` 计算，保证库存估值变动与 GL 盘盈亏金额一致。
+- `POST /api/v1/inventory/stocktakes/:id/post`：仅 `counting` 可提交；未提供行按系统数量；未知物料/重复/负数量/超 6 位小数返回 400 `STOCKTAKE_INVALID`。事务内校验成本期间、锁定余额并校验当前 `on_hand` 与快照 `system_qty`、`avg_cost` 与快照 `unit_cost` 一致（不一致 409 `STOCKTAKE_STALE`）；盘盈 `in/stocktake_gain`、盘亏 `out/stocktake_loss`，盘亏超过 `available`/`on_hand` 返回 409 `INSUFFICIENT_STOCK` 整体回滚；差异金额按 `round(counted*unit_cost,4) - round(system*unit_cost,4)` 计算，保证库存估值变动与 GL 盘盈亏金额一致。
 - 盘盈/盘亏合计非零时生成 `stocktake` 类型/来源凭证：盘盈借 `inventory`(1405) 贷 `inventory_gain_loss`(6402)，盘亏借 `inventory_gain_loss` 贷 `inventory`；合计为零时仅校验 GL 期间，不生成凭证。提交后释放冻结并评估预警；`POST /stocktakes/:id/cancel` 仅取消 `counting` 并释放冻结（无库存/凭证副作用）；已提交/取消再操作返回 409 `INVALID_STATUS`。
 - 审计 `inventory.stocktake.create/post/cancel`。
 
@@ -258,7 +258,7 @@
 
 ### 预警规则与预警列表
 
-- `POST /api/v1/inventory/alert-rules`：按 `(warehouse_id, material_id)` upsert，`min_qty >= 0`、`max_qty` 为空或 `>= min_qty`、最多 6 位小数；保存即评估当前可用量；统一返回 200。`GET /alert-rules` 支持 `warehouse_id`、`material_id`、`active`。
+- `POST /api/v1/inventory/alert-rules`：按 `(warehouse_id, material_id)` upsert，校验仓库与物料均存在、启用且属于同一组织（仓库按调用者数据范围可见，物料按组织校验，缺失/跨组织返回 404 `NOT_FOUND`），`min_qty >= 0`、`max_qty` 为空或 `>= min_qty`、最多 6 位小数；保存即评估当前可用量；统一返回 200。`GET /alert-rules` 支持 `warehouse_id`、`material_id`、`active`。
 - `GET /api/v1/inventory/alerts` 支持 `status`（active/resolved）、`alert_type`（low/high）、`warehouse_id`、`material_id`；默认活动预警优先、触发时间倒序。审计 `inventory.alert_rule.save`。
 - 错误码：`CROSS_ORG_TRANSFER`、`TRANSFER_INVALID`、`STOCKTAKE_INVALID`、`RESERVATION_INVALID`、`ALERT_RULE_INVALID`（400）；`INSUFFICIENT_STOCK`、`WAREHOUSE_FROZEN`、`STOCKTAKE_IN_PROGRESS`、`STOCKTAKE_STALE`、`INVALID_STATUS`、`RESERVATION_EXISTS`、`COST_PERIOD_CLOSED`、`PERIOD_CLOSED`、`CONFLICT`（409）。
 
@@ -321,7 +321,9 @@
 - 调拨首期仅支持同组织，不生成 GL（跨组织调拨/内部交易待后续）；不支持反向/冲销调拨，需重新发起反向调拨。
 - 盘点为按仓库整体冻结期间所有库存写操作（发货/收货/退货/成本调整/调拨/预留创建与释放）；不支持部分行盘点、循环/动态盘点；盘点提交要求快照 `on_hand` 未变化（`STOCKTAKE_STALE`），冻结期间通过既有库存写路径的并发窗口仍由行锁与冻结检查收敛。
 - 预留由显式 API 创建（不在订单审批时自动预留），按订单整单剩余未发数量创建，同订单仅一个 active；不支持部分行预留或修改数量（释放后重建）；订单部分发货后剩余行可再次预留。发货消耗本方预留，订单取消/显式释放归还 available。
-- 预警只写 `erp.outbox_events` 并通过 `/inventory/alerts` 查询，未实现 Outbox 投递 worker/通知 UI；阈值基于 `available`；停用规则会解决活动预警；无活动预警时重复评估不会重复写事件。
+- 预警只写 `erp.outbox_events` 并通过 `/inventory/alerts` 查询，未实现 Outbox 投递 worker/通知 UI；阈值基于 `available`；停用规则会解决活动预警；无活动预警时重复评估不会重复写事件。规则更新清除 active 高库存预警的 `max_qty` 时，解决事件 `threshold` 为 `null`（原阈值未持久化）。
+- 库存作业并发控制：库存写事务在 `stockfreeze.EnsureUnfrozen` 中持有仓库共享事务 advisory lock 直到提交；盘点创建持有仓库排他事务 advisory lock 后再快照并提交 `counting` 头，关闭检查冻结与快照提交竞态；预警评估与规则保存对 `(tenant, warehouse, material)` 使用同一事务 advisory lock 串行化，避免规则保存与库存变动并发漏判。
+- 移动平均按 6 位均价与 4 位金额逐行舍入；调拨/收发等极小数量高精度成本场景下，单行估值与流水金额可能存在 ≤0.0001 的舍入差，沿用既有移动平均口径并在对账容差 0.01 内评估。
 - 批次/序列号/保质期/FEFO 在 Stage 4D-2，尚未实现。
 - 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户断言覆盖，不是双租户端到端测试。
 - 成本调整不提供编辑/删除/草稿；更正需要反向调整。

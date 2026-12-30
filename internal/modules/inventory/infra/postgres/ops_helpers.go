@@ -71,18 +71,18 @@ func loadScopedWarehouse(
 	return orgID, name, nil
 }
 
-func loadActiveMaterial(ctx context.Context, tx pgx.Tx, tenantID, materialID string) (code, name string, err error) {
+func loadActiveMaterial(ctx context.Context, tx pgx.Tx, tenantID, materialID string) (orgID, code, name string, err error) {
 	err = tx.QueryRow(ctx, `
-		SELECT code, name FROM erp.materials
+		SELECT org_id::text, code, name FROM erp.materials
 		WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
-		tenantID, materialID).Scan(&code, &name)
+		tenantID, materialID).Scan(&orgID, &code, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", domain.ErrNotFound
+		return "", "", "", domain.ErrNotFound
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("load material: %w", mapOpsDBError(err))
+		return "", "", "", fmt.Errorf("load material: %w", mapOpsDBError(err))
 	}
-	return code, name, nil
+	return orgID, code, name, nil
 }
 
 func lockBalanceRow(

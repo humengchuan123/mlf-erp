@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -436,7 +437,9 @@ func (r *ReservationRepository) ReleaseReservation(
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit release reservation: %w", err)
 	}
-	return r.GetReservation(ctx, filter, tenantID, id)
+	reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return r.GetReservation(reloadCtx, filter, tenantID, id)
 }
 
 func (r *ReservationRepository) ListReservations(
