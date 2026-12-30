@@ -96,12 +96,7 @@ func (r *ReturnRepository) Create(
 	}
 
 	lineRows, err := tx.Query(ctx, `
-		SELECT rl.id::text, rl.tenant_id::text, rl.receipt_id::text, rl.order_line_id::text,
-		       rl.material_id::text, COALESCE(m.name, ''), rl.quantity::text,
-		       rl.unit_price::text, COALESCE(rl.tax_rate_id::text, ''), rl.tax_rate::text,
-		       rl.amount::text, rl.tax_amount::text, rl.gross_amount::text,
-		       rl.base_amount::text, rl.base_tax_amount::text, rl.base_gross_amount::text,
-		       rl.returned_qty::text
+		SELECT `+receiptLineSelectColumns+`
 		FROM erp.purchase_receipt_lines rl
 		LEFT JOIN erp.materials m ON m.tenant_id = rl.tenant_id AND m.id = rl.material_id
 		WHERE rl.tenant_id = $1 AND rl.receipt_id = $2
@@ -563,12 +558,7 @@ func (r *ReturnRepository) Prepare(
 	}
 
 	lineRows, err := r.db.Query(ctx, `
-		SELECT rl.id::text, rl.tenant_id::text, rl.receipt_id::text, rl.order_line_id::text,
-		       rl.material_id::text, COALESCE(m.name, ''), rl.quantity::text,
-		       rl.unit_price::text, COALESCE(rl.tax_rate_id::text, ''), rl.tax_rate::text,
-		       rl.amount::text, rl.tax_amount::text, rl.gross_amount::text,
-		       rl.base_amount::text, rl.base_tax_amount::text, rl.base_gross_amount::text,
-		       rl.returned_qty::text
+		SELECT `+receiptLineSelectColumns+`
 		FROM erp.purchase_receipt_lines rl
 		LEFT JOIN erp.materials m ON m.tenant_id = rl.tenant_id AND m.id = rl.material_id
 		WHERE rl.tenant_id = $1 AND rl.receipt_id = $2

@@ -16,6 +16,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
@@ -291,6 +292,18 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 		return receipt.Lines[i].MaterialID < receipt.Lines[j].MaterialID
 	})
 
+	receiptMaterialIDs := make([]string, 0, len(receipt.Lines))
+	for _, line := range receipt.Lines {
+		receiptMaterialIDs = append(receiptMaterialIDs, line.MaterialID)
+	}
+	trackingByMaterial, err := loadMaterialTracking(ctx, tx, receipt.TenantID, receiptMaterialIDs)
+	if err != nil {
+		return err
+	}
+	if err := prepareReceiptLots(ctx, tx, receipt, trackingByMaterial); err != nil {
+		return err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.purchase_receipts (
 			id, tenant_id, org_id, code, order_id, warehouse_id, receipt_date, status,
@@ -319,12 +332,14 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 			INSERT INTO erp.purchase_receipt_lines (
 				id, tenant_id, receipt_id, order_line_id, material_id, quantity, unit_price,
 				tax_rate_id, tax_rate, amount, tax_amount, gross_amount,
-				base_amount, base_tax_amount, base_gross_amount
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+				base_amount, base_tax_amount, base_gross_amount,
+				batch_id, batch_no, production_date, expiry_date
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
 			line.ID, line.TenantID, receipt.ID, line.OrderLineID, line.MaterialID,
 			line.Quantity.String(), line.UnitPrice.String(), nullableUUID(line.TaxRateID),
 			line.TaxRate.String(), line.Amount.String(), line.TaxAmount.String(), line.GrossAmount.String(),
 			line.BaseAmount.String(), line.BaseTaxAmount.String(), line.BaseGrossAmount.String(),
+			nullableUUID(line.BatchID), line.BatchNo, nullableDate(line.ProductionDate), nullableDate(line.ExpiryDate),
 		); err != nil {
 			return fmt.Errorf("insert receipt line: %w", mapDBError(err))
 		}
@@ -374,12 +389,65 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 		); err != nil {
 			return fmt.Errorf("insert inventory transaction: %w", err)
 		}
+
+		if line.BatchID != "" {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO erp.inventory_batch_balances (
+					tenant_id, org_id, warehouse_id, material_id, batch_id, on_hand, updated_at
+				) VALUES ($1,$2,$3,$4,$5,$6,now())
+				ON CONFLICT (tenant_id, warehouse_id, material_id, batch_id) DO UPDATE
+				SET on_hand = erp.inventory_batch_balances.on_hand + EXCLUDED.on_hand,
+				    updated_at = now()`,
+				receipt.TenantID, receipt.OrgID, receipt.WarehouseID, line.MaterialID,
+				line.BatchID, line.Quantity.String(),
+			); err != nil {
+				return fmt.Errorf("upsert inventory batch balance: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO erp.inventory_batch_transactions (
+					id, tenant_id, org_id, warehouse_id, material_id, batch_id, batch_no, expiry_date,
+					direction, biz_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+					quantity, occurred_at, created_by
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'in','purchase_receipt',$9,$10,$11,$12,$12,$13,
+				          ($11::date + time '12:00'),$14)`,
+				uuid.NewString(), receipt.TenantID, receipt.OrgID, receipt.WarehouseID, line.MaterialID,
+				line.BatchID, line.BatchNo, nullableDate(line.ExpiryDate),
+				receipt.ID, receipt.Code, receipt.ReceiptDate, line.ID,
+				line.Quantity.String(), receipt.CreatedBy,
+			); err != nil {
+				return fmt.Errorf("insert inventory batch transaction: %w", err)
+			}
+		}
+		for _, serialNo := range line.Serials {
+			serialID := uuid.NewString()
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO erp.inventory_serials (
+					id, tenant_id, material_id, batch_id, serial_no, status, warehouse_id, created_by
+				) VALUES ($1,$2,$3,$4,$5,'in_stock',$6,$7)`,
+				serialID, receipt.TenantID, line.MaterialID, nullableUUID(line.BatchID),
+				serialNo, receipt.WarehouseID, receipt.CreatedBy,
+			); err != nil {
+				if isUniqueViolation(err) {
+					return lottrack.ErrSerialExists
+				}
+				return fmt.Errorf("insert inventory serial: %w", mapDBError(err))
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO erp.inventory_serial_events (
+					id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
+					event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+					occurred_at, created_by
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,'purchase_receipt',$8,$9,$10,$11,$11,
+				          ($10::date + time '12:00'),$12)`,
+				uuid.NewString(), receipt.TenantID, serialID, serialNo, line.MaterialID,
+				nullableUUID(line.BatchID), receipt.WarehouseID,
+				receipt.ID, receipt.Code, receipt.ReceiptDate, line.ID, receipt.CreatedBy,
+			); err != nil {
+				return fmt.Errorf("insert inventory serial event: %w", err)
+			}
+		}
 	}
 
-	receiptMaterialIDs := make([]string, 0, len(receipt.Lines))
-	for _, line := range receipt.Lines {
-		receiptMaterialIDs = append(receiptMaterialIDs, line.MaterialID)
-	}
 	if err := stockalert.Evaluate(ctx, tx, receipt.TenantID, receipt.WarehouseID, receiptMaterialIDs); err != nil {
 		return err
 	}
@@ -608,14 +676,18 @@ func loadOrderLinesForUpdate(ctx context.Context, tx pgx.Tx, tenantID, orderID s
 	return lines, rows.Err()
 }
 
+const receiptLineSelectColumns = `
+	rl.id::text, rl.tenant_id::text, rl.receipt_id::text, rl.order_line_id::text,
+	rl.material_id::text, COALESCE(m.name, ''), rl.quantity::text,
+	rl.unit_price::text, COALESCE(rl.tax_rate_id::text, ''), rl.tax_rate::text,
+	rl.amount::text, rl.tax_amount::text, rl.gross_amount::text,
+	rl.base_amount::text, rl.base_tax_amount::text, rl.base_gross_amount::text,
+	rl.returned_qty::text, COALESCE(rl.batch_id::text, ''), rl.batch_no,
+	rl.production_date, rl.expiry_date`
+
 func loadReceiptLines(ctx context.Context, q querier, tenantID, receiptID string) ([]*domain.ReceiptLine, error) {
 	rows, err := q.Query(ctx, `
-		SELECT rl.id::text, rl.tenant_id::text, rl.receipt_id::text, rl.order_line_id::text,
-		       rl.material_id::text, COALESCE(m.name, ''), rl.quantity::text,
-		       rl.unit_price::text, COALESCE(rl.tax_rate_id::text, ''), rl.tax_rate::text,
-		       rl.amount::text, rl.tax_amount::text, rl.gross_amount::text,
-		       rl.base_amount::text, rl.base_tax_amount::text, rl.base_gross_amount::text,
-		       rl.returned_qty::text
+		SELECT `+receiptLineSelectColumns+`
 		FROM erp.purchase_receipt_lines rl
 		LEFT JOIN erp.materials m ON m.tenant_id = rl.tenant_id AND m.id = rl.material_id
 		WHERE rl.tenant_id = $1 AND rl.receipt_id = $2
@@ -633,7 +705,52 @@ func loadReceiptLines(ctx context.Context, q querier, tenantID, receiptID string
 		}
 		lines = append(lines, line)
 	}
-	return lines, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := loadReceiptLineSerials(ctx, q, tenantID, receiptID, lines); err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+func loadReceiptLineSerials(
+	ctx context.Context,
+	q querier,
+	tenantID, receiptID string,
+	lines []*domain.ReceiptLine,
+) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		SELECT line_id::text, serial_no
+		FROM erp.inventory_serial_events
+		WHERE tenant_id = $1 AND biz_id = $2 AND event_type = 'purchase_receipt'
+		ORDER BY occurred_at, id`, tenantID, receiptID)
+	if err != nil {
+		return fmt.Errorf("list receipt line serials: %w", err)
+	}
+	defer rows.Close()
+
+	byLine := make(map[string][]string, len(lines))
+	for rows.Next() {
+		var lineID, serialNo string
+		if scanErr := rows.Scan(&lineID, &serialNo); scanErr != nil {
+			return fmt.Errorf("scan receipt line serial: %w", scanErr)
+		}
+		byLine[lineID] = append(byLine[lineID], serialNo)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if serials := byLine[line.ID]; len(serials) > 0 {
+			line.Serials = serials
+		}
+	}
+	return nil
 }
 
 type rowScanner interface {
@@ -737,11 +854,13 @@ func scanReceiptLine(row rowScanner) (*domain.ReceiptLine, error) {
 	var line domain.ReceiptLine
 	var quantity, unitPrice, taxRate, amount, taxAmount, grossAmount string
 	var baseAmount, baseTax, baseGross, returnedQty string
+	var productionDate, expiryDate sql.NullTime
 	err := row.Scan(
 		&line.ID, &line.TenantID, &line.ReceiptID, &line.OrderLineID,
 		&line.MaterialID, &line.MaterialName, &quantity, &unitPrice,
 		&line.TaxRateID, &taxRate, &amount, &taxAmount, &grossAmount,
 		&baseAmount, &baseTax, &baseGross, &returnedQty,
+		&line.BatchID, &line.BatchNo, &productionDate, &expiryDate,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -759,6 +878,8 @@ func scanReceiptLine(row rowScanner) (*domain.ReceiptLine, error) {
 	line.BaseTaxAmount = decimal.RequireFromString(baseTax)
 	line.BaseGrossAmount = decimal.RequireFromString(baseGross)
 	line.ReturnedQty = decimal.RequireFromString(returnedQty)
+	line.ProductionDate = nullableTime(productionDate)
+	line.ExpiryDate = nullableTime(expiryDate)
 	return &line, nil
 }
 

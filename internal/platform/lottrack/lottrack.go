@@ -4,6 +4,7 @@ package lottrack
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -82,4 +83,29 @@ func QuantityMatchesSerialCount(quantity decimal.Decimal, serialCount int) bool 
 // number (used when serial-managed items require unit-level tracking).
 func IsIntegerQuantity(quantity decimal.Decimal) bool {
 	return !quantity.IsNegative() && quantity.Equal(quantity.Round(0))
+}
+
+// MapError classifies lot tracking errors into HTTP status, error code and
+// message. ok is false when err is not a lot tracking error.
+func MapError(err error) (status int, code, message string, ok bool) {
+	switch {
+	case errors.Is(err, ErrBatchInvalid):
+		return http.StatusBadRequest, "BATCH_INVALID", "invalid batch information", true
+	case errors.Is(err, ErrSerialInvalid):
+		return http.StatusBadRequest, "SERIAL_INVALID", "invalid serial number information", true
+	case errors.Is(err, ErrBatchConflict):
+		return http.StatusConflict, "BATCH_CONFLICT", "batch information conflicts with existing batch", true
+	case errors.Is(err, ErrBatchExpired):
+		return http.StatusConflict, "BATCH_EXPIRED", "cannot ship expired batch stock", true
+	case errors.Is(err, ErrSerialExists):
+		return http.StatusConflict, "SERIAL_EXISTS", "serial number already exists", true
+	case errors.Is(err, ErrSerialUnavailable):
+		return http.StatusConflict, "SERIAL_UNAVAILABLE", "serial number is not available", true
+	case errors.Is(err, ErrInsufficientBatchStock):
+		return http.StatusConflict, "INSUFFICIENT_BATCH_STOCK", "insufficient batch stock", true
+	case errors.Is(err, ErrTrackedMaterialUnsupported):
+		return http.StatusConflict, "TRACKED_MATERIAL_UNSUPPORTED", "operation is not supported for batch or serial tracked material", true
+	default:
+		return 0, "", "", false
+	}
 }

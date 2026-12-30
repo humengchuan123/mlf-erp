@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/taxcalc"
 	"github.com/shopspring/decimal"
@@ -26,8 +27,12 @@ func NewReceiptService(orders domain.OrderRepository, codes CodeGenerator, rates
 }
 
 type ReceiveLineInput struct {
-	OrderLineID string
-	Quantity    decimal.Decimal
+	OrderLineID    string
+	Quantity       decimal.Decimal
+	BatchNo        string
+	ProductionDate *time.Time
+	ExpiryDate     *time.Time
+	Serials        []string
 }
 
 type ReceiveInput struct {
@@ -57,8 +62,20 @@ type receiptApprovalPayload struct {
 }
 
 type receiptApprovalLine struct {
-	OrderLineID string `json:"order_line_id"`
-	Quantity    string `json:"quantity"`
+	OrderLineID    string   `json:"order_line_id"`
+	Quantity       string   `json:"quantity"`
+	BatchNo        string   `json:"batch_no,omitempty"`
+	ProductionDate string   `json:"production_date,omitempty"`
+	ExpiryDate     string   `json:"expiry_date,omitempty"`
+	Serials        []string `json:"serials,omitempty"`
+}
+
+type requestedReceiptLine struct {
+	quantity       decimal.Decimal
+	batchNo        string
+	productionDate *time.Time
+	expiryDate     *time.Time
+	serials        []string
 }
 
 type computedReceiptLine struct {
@@ -70,6 +87,10 @@ type computedReceiptLine struct {
 	baseAmount      decimal.Decimal
 	baseTaxAmount   decimal.Decimal
 	baseGrossAmount decimal.Decimal
+	batchNo         string
+	productionDate  *time.Time
+	expiryDate      *time.Time
+	serials         []string
 }
 
 type receiptComputation struct {
@@ -105,7 +126,7 @@ func (s *ReceiptService) computeReceipt(ctx context.Context, orderID string, inp
 		lineByID[line.ID] = line
 	}
 
-	requested := make(map[string]decimal.Decimal, len(input.Lines))
+	requested := make(map[string]*requestedReceiptLine, len(input.Lines))
 	for _, inputLine := range input.Lines {
 		if !inputLine.Quantity.IsPositive() {
 			return nil, domain.ErrInvalidInput
@@ -113,7 +134,32 @@ func (s *ReceiptService) computeReceipt(ctx context.Context, orderID string, inp
 		if _, ok := lineByID[inputLine.OrderLineID]; !ok {
 			return nil, domain.ErrInvalidInput
 		}
-		requested[inputLine.OrderLineID] = requested[inputLine.OrderLineID].Add(inputLine.Quantity)
+		entry, ok := requested[inputLine.OrderLineID]
+		if !ok {
+			entry = &requestedReceiptLine{}
+			requested[inputLine.OrderLineID] = entry
+		}
+		batchNo := strings.TrimSpace(inputLine.BatchNo)
+		if entry.batchNo != "" && batchNo != "" && entry.batchNo != batchNo {
+			return nil, lottrack.ErrBatchInvalid
+		}
+		if entry.batchNo == "" {
+			entry.batchNo = batchNo
+		}
+		merged, ok := mergeOptionalDate(entry.productionDate, inputLine.ProductionDate)
+		if !ok {
+			return nil, lottrack.ErrBatchInvalid
+		}
+		entry.productionDate = merged
+		merged, ok = mergeOptionalDate(entry.expiryDate, inputLine.ExpiryDate)
+		if !ok {
+			return nil, lottrack.ErrBatchInvalid
+		}
+		entry.expiryDate = merged
+		if len(inputLine.Serials) > 0 {
+			entry.serials = append(entry.serials, inputLine.Serials...)
+		}
+		entry.quantity = entry.quantity.Add(inputLine.Quantity)
 	}
 
 	lineIDs := make([]string, 0, len(requested))
@@ -139,8 +185,9 @@ func (s *ReceiptService) computeReceipt(ctx context.Context, orderID string, inp
 		lines:        make([]computedReceiptLine, 0, len(lineIDs)),
 	}
 	for _, lineID := range lineIDs {
+		requestedLine := requested[lineID]
 		orderLine := lineByID[lineID]
-		quantity := requested[lineID]
+		quantity := requestedLine.quantity
 		if quantity.GreaterThan(orderLine.Remaining()) {
 			return nil, domain.ErrOverReceive
 		}
@@ -166,9 +213,28 @@ func (s *ReceiptService) computeReceipt(ctx context.Context, orderID string, inp
 			baseAmount:      baseNet,
 			baseTaxAmount:   baseTax,
 			baseGrossAmount: baseGross,
+			batchNo:         requestedLine.batchNo,
+			productionDate:  requestedLine.productionDate,
+			expiryDate:      requestedLine.expiryDate,
+			serials:         append([]string(nil), requestedLine.serials...),
 		})
 	}
 	return comp, nil
+}
+
+// mergeOptionalDate merges duplicate order-line inputs: both nil/empty is fine,
+// one nil takes the other, and two non-nil dates must be the same calendar day.
+func mergeOptionalDate(current, incoming *time.Time) (*time.Time, bool) {
+	if incoming == nil || incoming.IsZero() {
+		return current, true
+	}
+	if current == nil || current.IsZero() {
+		return incoming, true
+	}
+	if current.Format("2006-01-02") != incoming.Format("2006-01-02") {
+		return current, false
+	}
+	return current, true
 }
 
 func (s *ReceiptService) PrepareReceiptApproval(ctx context.Context, orderID string, input ReceiveInput) (*ReceiptApprovalDraft, error) {
@@ -178,10 +244,21 @@ func (s *ReceiptService) PrepareReceiptApproval(ctx context.Context, orderID str
 	}
 	payloadLines := make([]receiptApprovalLine, 0, len(comp.lines))
 	for _, line := range comp.lines {
-		payloadLines = append(payloadLines, receiptApprovalLine{
+		payloadLine := receiptApprovalLine{
 			OrderLineID: line.orderLine.ID,
 			Quantity:    line.quantity.String(),
-		})
+			BatchNo:     line.batchNo,
+		}
+		if len(line.serials) > 0 {
+			payloadLine.Serials = append([]string(nil), line.serials...)
+		}
+		if line.productionDate != nil && !line.productionDate.IsZero() {
+			payloadLine.ProductionDate = line.productionDate.Format("2006-01-02")
+		}
+		if line.expiryDate != nil && !line.expiryDate.IsZero() {
+			payloadLine.ExpiryDate = line.expiryDate.Format("2006-01-02")
+		}
+		payloadLines = append(payloadLines, payloadLine)
 	}
 	payload, err := json.Marshal(receiptApprovalPayload{
 		OrderID:      comp.order.ID,
@@ -246,6 +323,10 @@ func (s *ReceiptService) receive(
 			BaseAmount:      line.baseAmount,
 			BaseTaxAmount:   line.baseTaxAmount,
 			BaseGrossAmount: line.baseGrossAmount,
+			BatchNo:         line.batchNo,
+			ProductionDate:  line.productionDate,
+			ExpiryDate:      line.expiryDate,
+			Serials:         append([]string(nil), line.serials...),
 		})
 	}
 

@@ -90,3 +90,29 @@ func TestQuantityMatchesSerialCount(t *testing.T) {
 		t.Fatal("IsIntegerQuantity() unexpected result")
 	}
 }
+
+func TestMapError(t *testing.T) {
+	tests := []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{ErrBatchInvalid, 400, "BATCH_INVALID"},
+		{ErrSerialInvalid, 400, "SERIAL_INVALID"},
+		{ErrBatchConflict, 409, "BATCH_CONFLICT"},
+		{ErrBatchExpired, 409, "BATCH_EXPIRED"},
+		{ErrSerialExists, 409, "SERIAL_EXISTS"},
+		{ErrSerialUnavailable, 409, "SERIAL_UNAVAILABLE"},
+		{ErrInsufficientBatchStock, 409, "INSUFFICIENT_BATCH_STOCK"},
+		{ErrTrackedMaterialUnsupported, 409, "TRACKED_MATERIAL_UNSUPPORTED"},
+	}
+	for _, tt := range tests {
+		status, code, _, ok := MapError(tt.err)
+		if !ok || status != tt.status || code != tt.code {
+			t.Fatalf("MapError(%v) = %d/%q/%v, want %d/%q/true", tt.err, status, code, ok, tt.status, tt.code)
+		}
+	}
+	if _, _, _, ok := MapError(errors.New("other")); ok {
+		t.Fatal("MapError(other) ok = true, want false")
+	}
+}

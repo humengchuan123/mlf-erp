@@ -24,6 +24,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
@@ -90,8 +91,12 @@ type orderRequest struct {
 }
 
 type receiveLineRequest struct {
-	OrderLineID string `json:"order_line_id"`
-	Quantity    string `json:"quantity"`
+	OrderLineID    string   `json:"order_line_id"`
+	Quantity       string   `json:"quantity"`
+	BatchNo        string   `json:"batch_no"`
+	ProductionDate string   `json:"production_date"`
+	ExpiryDate     string   `json:"expiry_date"`
+	Serials        []string `json:"serials"`
 }
 
 type receiveRequest struct {
@@ -157,22 +162,27 @@ type orderResponse struct {
 }
 
 type receiptLineResponse struct {
-	ID              string `json:"id"`
-	OrderLineID     string `json:"order_line_id"`
-	MaterialID      string `json:"material_id"`
-	MaterialName    string `json:"material_name"`
-	Quantity        string `json:"quantity"`
-	UnitPrice       string `json:"unit_price"`
-	TaxRateID       string `json:"tax_rate_id"`
-	TaxRate         string `json:"tax_rate"`
-	Amount          string `json:"amount"`
-	TaxAmount       string `json:"tax_amount"`
-	GrossAmount     string `json:"gross_amount"`
-	BaseAmount      string `json:"base_amount"`
-	BaseTaxAmount   string `json:"base_tax_amount"`
-	BaseGrossAmount string `json:"base_gross_amount"`
-	ReturnedQty     string `json:"returned_qty"`
-	ReturnableQty   string `json:"returnable_qty"`
+	ID              string   `json:"id"`
+	OrderLineID     string   `json:"order_line_id"`
+	MaterialID      string   `json:"material_id"`
+	MaterialName    string   `json:"material_name"`
+	Quantity        string   `json:"quantity"`
+	UnitPrice       string   `json:"unit_price"`
+	TaxRateID       string   `json:"tax_rate_id"`
+	TaxRate         string   `json:"tax_rate"`
+	Amount          string   `json:"amount"`
+	TaxAmount       string   `json:"tax_amount"`
+	GrossAmount     string   `json:"gross_amount"`
+	BaseAmount      string   `json:"base_amount"`
+	BaseTaxAmount   string   `json:"base_tax_amount"`
+	BaseGrossAmount string   `json:"base_gross_amount"`
+	ReturnedQty     string   `json:"returned_qty"`
+	ReturnableQty   string   `json:"returnable_qty"`
+	BatchID         string   `json:"batch_id"`
+	BatchNo         string   `json:"batch_no"`
+	ProductionDate  *string  `json:"production_date"`
+	ExpiryDate      *string  `json:"expiry_date"`
+	Serials         []string `json:"serials,omitempty"`
 }
 
 type receiptResponse struct {
@@ -808,7 +818,22 @@ func parseReceiveInput(request receiveRequest) (app.ReceiveInput, error) {
 		if quantityErr != nil {
 			return app.ReceiveInput{}, quantityErr
 		}
-		lines = append(lines, app.ReceiveLineInput{OrderLineID: line.OrderLineID, Quantity: quantity})
+		productionDate, dateErr := parseOptionalDate(line.ProductionDate)
+		if dateErr != nil {
+			return app.ReceiveInput{}, dateErr
+		}
+		expiryDate, dateErr := parseOptionalDate(line.ExpiryDate)
+		if dateErr != nil {
+			return app.ReceiveInput{}, dateErr
+		}
+		lines = append(lines, app.ReceiveLineInput{
+			OrderLineID:    line.OrderLineID,
+			Quantity:       quantity,
+			BatchNo:        line.BatchNo,
+			ProductionDate: productionDate,
+			ExpiryDate:     expiryDate,
+			Serials:        line.Serials,
+		})
 	}
 	return app.ReceiveInput{ReceiptDate: receiptDate, ExchangeRate: exchangeRate, Remark: request.Remark, Lines: lines}, nil
 }
@@ -857,6 +882,26 @@ func parseDate(value string) (time.Time, error) {
 	return time.Parse("2006-01-02", value)
 }
 
+func parseOptionalDate(value string) (*time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
+}
+
+func formatOptionalDate(value *time.Time) *string {
+	if value == nil || value.IsZero() {
+		return nil
+	}
+	formatted := value.Format("2006-01-02")
+	return &formatted
+}
+
 func parsePage(c *gin.Context) (int, int) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
@@ -873,6 +918,10 @@ func parsePage(c *gin.Context) (int, int) {
 }
 
 func (h *Handler) handleError(c *gin.Context, err error) {
+	if status, code, message, ok := lottrack.MapError(err); ok {
+		httpx.Error(c, status, code, message)
+		return
+	}
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "resource not found")
@@ -994,6 +1043,11 @@ func toReceiptResponse(receipt *domain.Receipt) receiptResponse {
 			BaseGrossAmount: line.BaseGrossAmount.StringFixed(4),
 			ReturnedQty:     line.ReturnedQty.String(),
 			ReturnableQty:   line.Quantity.Sub(line.ReturnedQty).String(),
+			BatchID:         line.BatchID,
+			BatchNo:         line.BatchNo,
+			ProductionDate:  formatOptionalDate(line.ProductionDate),
+			ExpiryDate:      formatOptionalDate(line.ExpiryDate),
+			Serials:         line.Serials,
 		})
 	}
 	payableDueDate := ""

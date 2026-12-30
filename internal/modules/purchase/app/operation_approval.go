@@ -111,9 +111,21 @@ func decodeReceiptApprovalPayload(raw []byte) (string, ReceiveInput, error) {
 		if parseErr != nil {
 			return "", ReceiveInput{}, invalidApprovalPayload("purchase receipt", parseErr)
 		}
+		productionDate, parseErr := parseOptionalApprovalPayloadDate(line.ProductionDate)
+		if parseErr != nil {
+			return "", ReceiveInput{}, invalidApprovalPayload("purchase receipt", parseErr)
+		}
+		expiryDate, parseErr := parseOptionalApprovalPayloadDate(line.ExpiryDate)
+		if parseErr != nil {
+			return "", ReceiveInput{}, invalidApprovalPayload("purchase receipt", parseErr)
+		}
 		lines = append(lines, ReceiveLineInput{
-			OrderLineID: strings.TrimSpace(line.OrderLineID),
-			Quantity:    quantity,
+			OrderLineID:    strings.TrimSpace(line.OrderLineID),
+			Quantity:       quantity,
+			BatchNo:        line.BatchNo,
+			ProductionDate: productionDate,
+			ExpiryDate:     expiryDate,
+			Serials:        line.Serials,
 		})
 	}
 	return orderID, ReceiveInput{
@@ -162,6 +174,18 @@ func parseApprovalPayloadDate(value string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("date is required")
 	}
 	return time.Parse("2006-01-02", value)
+}
+
+func parseOptionalApprovalPayloadDate(value string) (*time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
 }
 
 func invalidApprovalPayload(kind string, err error) error {

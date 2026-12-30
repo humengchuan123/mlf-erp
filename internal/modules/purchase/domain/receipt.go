@@ -56,6 +56,11 @@ type ReceiptLine struct {
 	BaseTaxAmount   decimal.Decimal
 	BaseGrossAmount decimal.Decimal
 	ReturnedQty     decimal.Decimal
+	BatchID         string
+	BatchNo         string
+	ProductionDate  *time.Time
+	ExpiryDate      *time.Time
+	Serials         []string
 }
 
 func (r *Receipt) TotalAmount() decimal.Decimal {

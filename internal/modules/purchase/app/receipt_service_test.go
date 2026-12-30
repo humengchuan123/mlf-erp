@@ -136,6 +136,91 @@ func TestPrepareReceiptApprovalResolvedExchangeRateAndBaseCurrency(t *testing.T)
 	})
 }
 
+func TestPrepareReceiptApprovalPreservesLotTracking(t *testing.T) {
+	repo := &stubOrderRepo{order: testOrder()}
+	rates := &stubRates{rate: purchaseDec("7.2")}
+	service := NewReceiptService(repo, &stubCodes{}, rates)
+	production := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	expiry := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	input := testReceiveInput()
+	input.Lines = []ReceiveLineInput{
+		{
+			OrderLineID: "line-1", Quantity: purchaseDec("2"), BatchNo: " B-001 ",
+			ProductionDate: &production, ExpiryDate: &expiry,
+			Serials: []string{"SN-1", "SN-2"},
+		},
+		{OrderLineID: "line-2", Quantity: purchaseDec("1")},
+	}
+
+	draft, err := service.PrepareReceiptApproval(purchaseTestContext("user-1", "self"), "order-1", input)
+	if err != nil {
+		t.Fatalf("PrepareReceiptApproval() error = %v", err)
+	}
+	var payload receiptApprovalPayload
+	if err := json.Unmarshal(draft.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if len(payload.Lines) != 2 {
+		t.Fatalf("payload lines = %d, want 2", len(payload.Lines))
+	}
+	line := payload.Lines[0]
+	if line.BatchNo != "B-001" || line.ProductionDate != "2026-12-01" || line.ExpiryDate != "2027-03-01" {
+		t.Fatalf("payload lot fields = %+v", line)
+	}
+	if len(line.Serials) != 2 || line.Serials[0] != "SN-1" || line.Serials[1] != "SN-2" {
+		t.Fatalf("payload serials = %v", line.Serials)
+	}
+	legacyLine := payload.Lines[1]
+	if legacyLine.BatchNo != "" || legacyLine.ProductionDate != "" || legacyLine.ExpiryDate != "" || len(legacyLine.Serials) != 0 {
+		t.Fatalf("legacy payload line unexpectedly carries lot fields: %+v", legacyLine)
+	}
+	var raw struct {
+		Lines []map[string]any `json:"lines"`
+	}
+	if err := json.Unmarshal(draft.Payload, &raw); err != nil {
+		t.Fatalf("unmarshal raw payload: %v", err)
+	}
+	for _, key := range []string{"batch_no", "production_date", "expiry_date", "serials"} {
+		if _, exists := raw.Lines[1][key]; exists {
+			t.Fatalf("legacy payload line unexpectedly contains key %q", key)
+		}
+	}
+
+	orderID, decoded, err := decodeReceiptApprovalPayload(draft.Payload)
+	if err != nil {
+		t.Fatalf("decodeReceiptApprovalPayload() error = %v", err)
+	}
+	if orderID != "order-1" || len(decoded.Lines) != 2 {
+		t.Fatalf("decoded payload = order %q lines %d", orderID, len(decoded.Lines))
+	}
+	decodedLine := decoded.Lines[0]
+	if decodedLine.BatchNo != "B-001" || decodedLine.ProductionDate == nil ||
+		decodedLine.ProductionDate.Format("2006-01-02") != "2026-12-01" ||
+		decodedLine.ExpiryDate == nil || decodedLine.ExpiryDate.Format("2006-01-02") != "2027-03-01" {
+		t.Fatalf("decoded lot fields = %+v", decodedLine)
+	}
+	if len(decodedLine.Serials) != 2 || decodedLine.Serials[1] != "SN-2" {
+		t.Fatalf("decoded serials = %v", decodedLine.Serials)
+	}
+
+	legacyPayload, err := json.Marshal(receiptApprovalPayload{
+		OrderID:     "order-1",
+		ReceiptDate: testReceiptDateStr,
+		Lines:       []receiptApprovalLine{{OrderLineID: "line-1", Quantity: "1"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal legacy payload: %v", err)
+	}
+	_, legacyDecoded, err := decodeReceiptApprovalPayload(legacyPayload)
+	if err != nil {
+		t.Fatalf("decode legacy payload: %v", err)
+	}
+	legacy := legacyDecoded.Lines[0]
+	if legacy.BatchNo != "" || legacy.ProductionDate != nil || legacy.ExpiryDate != nil || len(legacy.Serials) != 0 {
+		t.Fatalf("legacy decoded line = %+v", legacy)
+	}
+}
+
 func TestPrepareReceiptApprovalErrors(t *testing.T) {
 	lookupErr := errors.New("order lookup failed")
 	tests := []struct {
