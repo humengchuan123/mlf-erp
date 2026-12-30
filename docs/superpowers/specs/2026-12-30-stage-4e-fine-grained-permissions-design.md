@@ -81,6 +81,11 @@
 
 读取过滤路由映射（路径前缀，去除 `/api/v1`）：`/masterdata/partners → masterdata.partner`、`/masterdata/materials → masterdata.material`、`/finance/invoices` 与 `/finance/credit-notes → finance.invoice`（含 `/finance/credit-notes/:id/allocation-candidates` 返回的发票候选字段）、`/finance/payments → finance.payment`、`/inventory/balances` 与 `/inventory/valuation → inventory.balance`、`/inventory/transactions` 与 `/inventory/cogs`/`/inventory/transfers`/`/inventory/stocktakes → inventory.transaction`、`/inventory/cost-adjustments`/`/inventory/reconciliation`/`/inventory/cost-periods → inventory.cost_adjustment`、`/system/users → system.user`。`/system/audit-logs` 按 `resource_type`（含 `finance_credit_note`）映射资源过滤 `before_data`/`after_data` 快照。贷项单退款中的银行参考号 `reference` 复用 `finance.payment.reference` 的读取策略过滤（含审计快照）。未映射路径不应用字段过滤。
 
+销售/采购单据与审批请求采用限定 key 过滤（仅过滤受保护字段，不把销售/采购单据金额整包套用财务资源）：
+- `/sales/shipments`、`/sales/orders/:id/ship`、`/sales/returns`、`/purchase/returns`、`/purchase/receipts/:id/returns`：`unit_cost → inventory.transaction.unit_cost`，`cost_amount`/`total_cost → inventory.transaction.amount`，`credit_note_amount`/`credit_note_applied_amount`/`credit_note_remaining_amount → finance.invoice.total_amount`；单据自身 `total_amount`/`net_amount`/`tax_amount` 等不在此列。
+- `/approvals/*`：按每个响应对象的 `document_type` 动态映射 `amount`/`base_amount`：`credit_note_refund → finance.invoice.total_amount`，`payment_unallocate → finance.payment.amount`，其他审批单据金额不套用财务字段策略。
+- 审计快照：`sales_shipment`/`sales_return`/`purchase_return` 使用上述限定 key 映射；`approval_request` 按 `before_data`/`after_data` 内的 `document_type` 动态过滤金额。
+
 列表 `keyword` 搜索：仅当受保护列对应字段读取策略为 `allow` 时才将该列纳入 SQL 匹配；`mask/deny` 排除，避免 match/no-match 探测隐藏值（无可搜索列时返回空集）。
 
 ### 3.2 生效规则（默认拒绝 + 显式授权）
@@ -125,7 +130,7 @@
 - 主组织成员关系 `org_memberships.data_scope` 回退（仅匹配用户主组织 `org_id = primary_org_id`，`source='membership'`）>
 - 默认 `self`（`source='default'`）。
 - 认证中间件每请求通过 `DataScopeRepository.Resolve` 计算并写入 `Actor.DataScope`；`company/dept` 仍沿用组织 path 解析与既有各模块过滤逻辑，因此规则变更下一请求立即生效。
-- 当用户无主组织时，`dept/company` 仍回退 `self`；显式 `all` 规则保持 `all`。
+- 当用户无主组织或主组织/公司祖先无法解析时，`dept/company` 回退 `self`；显式 `all` 规则保持 `all`。`POST /system/data-scope/preview` 与 `GET /system/data-scope/users/:id` 报告的范围与中间件执行结果一致（应用相同回退，回退时保留触发规则来源）。
 
 ### 4.2 API
 
@@ -171,9 +176,9 @@
   - `system/PermissionMatrixView.vue`：角色-权限矩阵（权限为行、角色为列，切换复选框即时保存，系统角色仅超管可编辑）。
   - `system/FieldPolicyView.vue`：字段策略管理（目录展示 + 策略列表 + 新建/编辑/删除，支持角色/用户/组织主体与 allow/mask/deny/写开关）。
   - `system/DataScopeView.vue`：数据范围规则列表/编辑/删除、预览影响（受影响用户当前/预览范围）、按用户查看生效范围与可访问组织。
-- 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/派生金额/税号/发票号列与详情项，写入控件禁用）、`PaymentListView`（金额/派生金额/汇率/参考号列与详情，创建/核销入口按写/读权限控制）、`CreditNoteListView`（金额列/详情及抵用/退款入口）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额与依赖平均成本的新建入口）、`CostReportView`（估值/COGS/对账/成本期间/期间明细列与汇总）、`TransferListView`/`StocktakeListView`（单位成本与金额/差异列）、`UserListView`（邮箱）。脱敏值 `"***"` 原样展示；读取非 `allow` 时新建/编辑/核销/抵用/退款等依赖精确金额的操作被禁用并给出原因提示，贷项单在权限刷新离开 `allow` 时关闭已打开的抵用/退款对话框；贷项单退款记录状态在金额不可读时使用中性“已核销”标签。
+- 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/派生金额/税号/发票号列与详情项，写入控件禁用，开票入口与对话框要求金额字段 `allow`）、`PaymentListView`（金额/派生金额/汇率/参考号列与详情，创建/核销入口按写/读权限控制）、`CreditNoteListView`（金额列/详情及抵用/退款入口）、`ShipmentListView`（出库成本/单位成本/成本金额列、详情及退货预估成本）、`SalesReturnListView`/`PurchaseReturnListView`（退货成本、单位成本/成本金额与贷项金额列及详情）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额与依赖平均成本的新建入口）、`CostReportView`（估值/COGS/对账/成本期间/期间明细列与汇总）、`TransferListView`/`StocktakeListView`（单位成本与金额/差异列）、`UserListView`（邮箱）。脱敏值 `"***"` 原样展示；读取非 `allow` 时新建/编辑/核销/抵用/退款等依赖精确金额的操作被禁用并给出原因提示，贷项单/收付款在权限刷新离开 `allow` 时关闭已打开的抵用/退款/核销对话框；贷项单退款记录状态在金额不可读时使用中性“已核销”标签。
 - 路由/菜单新增 `system/permissions`、`system/permission-matrix`、`system/field-policies`、`system/data-scope`；权限矩阵路由/菜单允许 `system.role.read` 或 `system.permission.read`；`scripts/test/check-frontend.mjs` 增加检查项。
-- 异步竞态：字段策略/权限刷新导致金额读取权限丧失时，收付款核销/反核销与发票开票对话框关闭并禁用提交；数据范围预览与用户生效范围查询带请求序号并在输入/选择变化时丢弃过期响应、清空预览。
+- 异步竞态：字段策略/权限刷新导致金额读取权限丧失时，收付款核销/反核销与发票开票对话框关闭并禁用提交（发票开票还要求 `finance.invoice.total_amount` 为 `allow`）；数据范围预览与用户生效范围查询带请求序号并在输入/选择变化时丢弃过期响应、清空预览。
 
 ## 8. 错误与兼容性
 
@@ -186,14 +191,14 @@
 ## 9. 测试计划
 
 - Go 单元测试：
-  - `internal/platform/fieldperm`：目录/路由映射（含贷项单/估值/COGS/对账/成本期间/库存作业）、优先级（超管、用户覆盖、角色合并、组织、默认拒绝）、响应过滤（嵌套/数组、派生别名、删除/脱敏/允许、审计快照映射）、搜索列侧信道保护、写路由匹配与严格写校验。
+  - `internal/platform/fieldperm`：目录/路由映射（含贷项单/估值/COGS/对账/成本期间/库存作业/销售发货与采购退货限定 key/审批按 document_type 映射）、优先级（超管、用户覆盖、角色合并、组织、默认拒绝）、响应过滤（嵌套/数组、派生别名、删除/脱敏/允许、审计快照映射）、搜索列侧信道保护、写路由匹配与严格写校验。
   - `internal/platform/fieldmw`：响应过滤、写拒绝、无 body 状态保留、幂等直写重放过滤。
-  - `internal/modules/system/app`：字段策略/数据范围/权限服务校验、租户隔离、类型保留、UUID 规范化/自角色保护与版本递增、数据范围解析纯函数；更新既有 fake 与授权测试。
+  - `internal/modules/system/app`：字段策略/数据范围/权限服务校验、租户隔离、类型保留、UUID 规范化/自角色保护与版本递增、数据范围解析纯函数与预览/生效范围的组织回退一致性；更新既有 fake 与授权测试。
   - `internal/modules/masterdata/app`：受保护字段空值/`"***"` 写回保护。
-  - `scripts/test/check-sdk-permission-version.mjs`：SDK 版本刷新重入、失败重试、并发与登出/新会话切换。
+  - `scripts/test/check-sdk-permission-version.mjs`：SDK 版本刷新重入、失败重试、并发、重置/新会话切换（高/低/相同版本）、失败清空会话触发登出回调、快照版本单调保护。
 - 接口测试 `tests/api/stage4e_test.go`（专用库 `mlf_erp_stage4e_test`、端口 18105、脚本 `scripts/test/stage4e-api.ps1`）：
   - 字段目录与策略 CRUD、非法输入/主体/权限校验、审计日志与版本递增。
-  - 无字段授权自定义角色的主数据/财务/库存/成本调整/估值/COGS/对账/收付款/用户列表与详情字段缺失或脱敏；派生字段、审计快照过滤与关键字侧信道；allow/mask/deny 与用户/组织覆盖优先级；写请求 403 `FIELD_WRITE_FORBIDDEN`（含收付款金额专项与用户更新）、授权后可写、脱敏/空值写回保持、幂等重放过滤；无权限角色调用管理 API 403；权限版本头与 `/auth/me`/登录/刷新响应同步。
+  - 无字段授权自定义角色的主数据/财务/库存/成本调整/估值/COGS/对账/收付款/贷项单/销售发货与退货/采购退货/用户列表与详情字段缺失或脱敏；派生字段、限定 key 与审批按 document_type 过滤、审计快照过滤与关键字侧信道；allow/mask/deny 与用户/组织覆盖优先级；写请求 403 `FIELD_WRITE_FORBIDDEN`（含收付款金额专项与用户更新）、授权后可写、脱敏/空值写回保持、幂等重放过滤；无权限角色调用管理 API 403；权限版本头与 `/auth/me`/登录/刷新响应同步；审批只读/操作与仅审计角色在默认拒绝与 mask 下的审批响应/动作响应/审计快照字段断言。
   - 数据范围规则 CRUD/预览/生效（无需重新登录、下一请求生效）、用户>角色>组织>主组织成员回退优先级、UUID 规范化/非法 400、角色/主组织元数据、审计与版本递增、受影响用户/可访问组织。
   - 权限目录 CRUD、租户隔离、系统权限保护、引用保护、类型保留、角色权限矩阵、角色非法权限码回滚、权限变更同 token 立即生效（200↔403）；仅字段策略/数据范围读权限角色可使用 `/system/permission-subjects` 而不具备无关用户/角色/字段策略权限；贷项单退款参考号过滤按 `finance.payment.reference` 策略验证。
   - 迁移 37 在预置 36 版角色/权限数据的临时库上仅通过迁移验证 17 字段回填（含 `seller_tax_no`）与模块角色只读策略；重复执行不覆盖自定义权限归属（单测/手工 SQL 核对）。

@@ -374,7 +374,13 @@ assertFile('apps/web/src/views/purchase/PurchaseReturnListView.vue', [
   'purchaseApi.returns.list',
   'purchaseApi.returns.get',
   'credit_note_remaining_amount',
-  'voucher_code'
+  'voucher_code',
+  'useAuthStore',
+  'canReadUnitCost',
+  'canReadCostAmount',
+  'canReadCreditNoteAmounts',
+  "canReadField('inventory.transaction', 'amount')",
+  "canReadField('finance.invoice', 'total_amount')"
 ])
 
 assertFile('apps/web/src/views/sales/ShipmentListView.vue', [
@@ -387,6 +393,9 @@ assertFile('apps/web/src/views/sales/ShipmentListView.vue', [
   'net_amount',
   'tax_amount',
   'total_cost',
+  'canReadUnitCost',
+  'canReadCostAmount',
+  "fieldMode('inventory.transaction', 'amount')",
   'returnIdempotencyKey',
   'newIdempotencyKey',
   'ApprovalPendingResponse',
@@ -407,7 +416,11 @@ assertFile('apps/web/src/views/sales/SalesReturnListView.vue', [
   'el-drawer',
   'salesApi.returns.list',
   'salesApi.returns.get',
-  'credit_note'
+  'credit_note',
+  'useAuthStore',
+  'canReadUnitCost',
+  'canReadCostAmount',
+  'canReadCreditNoteAmounts'
 ])
 
 assertFile('apps/web/src/views/finance/CreditNoteListView.vue', [
@@ -1305,7 +1318,7 @@ assertFile('apps/web/src/stores/auth.ts', [
   'resetSessionState',
   'sessionEpoch !== epoch',
   'loadMeSequence',
-  'incomingVersion < permissionVersion.value',
+  'shouldApplyPermissionSnapshot',
   'refreshPromise = null',
   'commitPermissionVersion',
   'setAuthSession',
@@ -1361,6 +1374,7 @@ assertFile('apps/web/src/views/finance/PaymentListView.vue', [
 ])
 
 assertFile('apps/web/src/views/finance/InvoiceListView.vue', [
+  "fieldMode('finance.invoice', 'total_amount') === 'allow'",
   'watch(canIssueInvoice',
   'if (!canIssueInvoice.value)'
 ])
@@ -1476,6 +1490,7 @@ assertFile('packages/sdk/src/client.ts', [
   'setPermissionVersionHandler',
   'setPermissionVersion',
   'commitPermissionVersion',
+  'shouldApplyPermissionSnapshot',
   'setAuthSession',
   'authSessionGeneration',
   'accessToken !== requestAccessToken',
@@ -1521,7 +1536,9 @@ assertFile('scripts/test/check-sdk-permission-version.mjs', [
   'stale 401 probe',
   'staleUnauthorizedCalls',
   'same-session race',
-  'commit pending probe'
+  'commit pending probe',
+  'cleared session 401 probe',
+  'snapshot guard should reject lower version'
 ])
 
 assertFile('api/openapi.yaml', [

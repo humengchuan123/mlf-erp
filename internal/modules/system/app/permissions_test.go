@@ -476,6 +476,96 @@ func TestDataScopeServicePreviewAndEffective(t *testing.T) {
 	}
 }
 
+func TestDataScopeServiceOrgFallbackMatchesEnforcement(t *testing.T) {
+	const (
+		roleID     = "11111111-1111-1111-1111-111111111111"
+		userNoOrg  = "22222222-2222-2222-2222-222222222221"
+		userOrphan = "22222222-2222-2222-2222-222222222222"
+	)
+	users := newFakeUserRepo()
+	users.users[testKey("t1", userNoOrg)] = &domain.User{
+		ID: userNoOrg, TenantID: "t1", OrgID: "", Username: "noorg", DisplayName: "No Org", Status: domain.UserStatusActive,
+	}
+	users.users[testKey("t1", userOrphan)] = &domain.User{
+		ID: userOrphan, TenantID: "t1", OrgID: "orphan-dept", Username: "orphan", DisplayName: "Orphan", Status: domain.UserStatusActive,
+	}
+	users.userRoles[testKey("t1", userNoOrg)] = []string{roleID}
+	users.userRoles[testKey("t1", userOrphan)] = []string{roleID}
+	roles := newFakeRoleRepo()
+	roles.roles[roleID] = &domain.Role{ID: roleID, TenantID: "t1", Code: "viewer", Name: "Viewer"}
+	roles.userRoles[testKey("t1", userNoOrg)] = []string{roleID}
+	roles.userRoles[testKey("t1", userOrphan)] = []string{roleID}
+	orgs := newFakeOrgRepo()
+	orgs.orgs["orphan-dept"] = &domain.Org{
+		ID: "orphan-dept", TenantID: "t1", Type: domain.OrgTypeDept, Code: "ORPHAN", Name: "Orphan", Path: "/orphan",
+	}
+	repo := newFakeDataScopeRepo()
+	repo.inputs[userNoOrg] = domain.DataScopeInputs{RoleRules: map[string]string{roleID: domain.DataScopeCompany}}
+	repo.inputs[userOrphan] = domain.DataScopeInputs{RoleRules: map[string]string{roleID: domain.DataScopeCompany}}
+	repo.users[ruleKey("t1", domain.SubjectTypeRole, roleID)] = []*domain.User{
+		users.users[testKey("t1", userNoOrg)],
+		users.users[testKey("t1", userOrphan)],
+	}
+	service := NewDataScopeService(repo, users, roles, orgs, newFakePermissionRepo())
+
+	preview, err := service.Preview(context.Background(), "t1", domain.SubjectTypeRole, roleID, domain.DataScopeDept)
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if len(preview.AffectedUsers) != 2 {
+		t.Fatalf("preview affected users = %d, want 2", len(preview.AffectedUsers))
+	}
+	for _, row := range preview.AffectedUsers {
+		switch row.Username {
+		case "noorg":
+			if row.CurrentScope != domain.DataScopeSelf || row.PreviewScope != domain.DataScopeSelf {
+				t.Fatalf("preview row for noorg = %+v, want self -> self fallback", row)
+			}
+		case "orphan":
+			if row.CurrentScope != domain.DataScopeSelf || row.PreviewScope != domain.DataScopeDept ||
+				row.PreviewSource != domain.DataScopeSourceRole {
+				t.Fatalf("preview row for orphan = %+v, want self -> dept (org exists)", row)
+			}
+		default:
+			t.Fatalf("unexpected preview row %+v", row)
+		}
+	}
+
+	effectiveNoOrg, err := service.EffectiveForUser(context.Background(), "t1", userNoOrg)
+	if err != nil {
+		t.Fatalf("EffectiveForUser(no org) error = %v", err)
+	}
+	if effectiveNoOrg.EffectiveScope != domain.DataScopeSelf || len(effectiveNoOrg.AccessibleOrganizations) != 0 {
+		t.Fatalf("no-org effective = %+v, want self with no accessible orgs", effectiveNoOrg)
+	}
+	effectiveOrphan, err := service.EffectiveForUser(context.Background(), "t1", userOrphan)
+	if err != nil {
+		t.Fatalf("EffectiveForUser(orphan) error = %v", err)
+	}
+	if effectiveOrphan.EffectiveScope != domain.DataScopeSelf || len(effectiveOrphan.AccessibleOrganizations) != 1 ||
+		effectiveOrphan.AccessibleOrganizations[0].ID != "orphan-dept" {
+		t.Fatalf("orphan company effective = %+v, want self limited to primary org", effectiveOrphan)
+	}
+	// Explicit all still wins when there is no primary organization.
+	repo.inputs[userNoOrg] = domain.DataScopeInputs{RoleRules: map[string]string{roleID: domain.DataScopeAll}}
+	effectiveAll, err := service.EffectiveForUser(context.Background(), "t1", userNoOrg)
+	if err != nil {
+		t.Fatalf("EffectiveForUser(all) error = %v", err)
+	}
+	if effectiveAll.EffectiveScope != domain.DataScopeAll {
+		t.Fatalf("no-org all effective = %+v, want all", effectiveAll)
+	}
+	// Dept only needs the primary org to exist.
+	repo.inputs[userOrphan] = domain.DataScopeInputs{RoleRules: map[string]string{roleID: domain.DataScopeDept}}
+	effectiveDept, err := service.EffectiveForUser(context.Background(), "t1", userOrphan)
+	if err != nil {
+		t.Fatalf("EffectiveForUser(dept) error = %v", err)
+	}
+	if effectiveDept.EffectiveScope != domain.DataScopeDept {
+		t.Fatalf("orphan dept effective = %+v, want dept", effectiveDept)
+	}
+}
+
 func TestAccessibleOrganizationsByScope(t *testing.T) {
 	orgs := []*domain.Org{
 		{ID: "hq", Type: domain.OrgTypeCompany, Code: "HQ", Path: "/hq"},

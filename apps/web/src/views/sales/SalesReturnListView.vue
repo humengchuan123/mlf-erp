@@ -29,7 +29,13 @@
         <el-table-column prop="customer_name" label="客户" min-width="150" />
         <el-table-column prop="return_date" label="退货日期" width="120" />
         <el-table-column prop="total_amount" label="退货金额" width="130" align="right" />
-        <el-table-column prop="cost_amount" label="退货成本" width="130" align="right" />
+        <el-table-column
+          v-if="canReadCostAmount"
+          prop="cost_amount"
+          label="退货成本"
+          width="130"
+          align="right"
+        />
         <el-table-column prop="credit_note_status" label="贷项单状态" width="120">
           <template #default="{ row }">
             <el-tag v-if="row.credit_note_status" :type="creditNoteStatusType(row.credit_note_status)" size="small">
@@ -80,7 +86,7 @@
           <el-descriptions-item label="税额">{{ detail.tax_amount }}</el-descriptions-item>
           <el-descriptions-item label="含税金额">{{ detail.total_amount }}</el-descriptions-item>
           <el-descriptions-item label="本位币含税金额">{{ detail.base_total_amount }}</el-descriptions-item>
-          <el-descriptions-item label="退货成本">{{ detail.cost_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCostAmount" label="退货成本">{{ detail.cost_amount }}</el-descriptions-item>
           <el-descriptions-item label="应收发票">{{ detail.invoice_code || '-' }}</el-descriptions-item>
           <el-descriptions-item label="凭证号">{{ detail.voucher_code || '-' }}</el-descriptions-item>
           <el-descriptions-item label="退货原因" :span="2">{{ detail.reason || '-' }}</el-descriptions-item>
@@ -100,9 +106,9 @@
             </el-tag>
             <span v-else>-</span>
           </el-descriptions-item>
-          <el-descriptions-item label="贷项金额">{{ detail.credit_note_amount }}</el-descriptions-item>
-          <el-descriptions-item label="已核销金额">{{ detail.credit_note_applied_amount }}</el-descriptions-item>
-          <el-descriptions-item label="未核销金额">{{ detail.credit_note_remaining_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCreditNoteAmounts" label="贷项金额">{{ detail.credit_note_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCreditNoteAmounts" label="已核销金额">{{ detail.credit_note_applied_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCreditNoteAmounts" label="未核销金额">{{ detail.credit_note_remaining_amount }}</el-descriptions-item>
           <el-descriptions-item label="原发票">{{ detail.invoice_code || '-' }}</el-descriptions-item>
         </el-descriptions>
 
@@ -116,8 +122,20 @@
           <el-table-column prop="amount" label="不含税" width="110" align="right" />
           <el-table-column prop="tax_amount" label="税额" width="100" align="right" />
           <el-table-column prop="gross_amount" label="含税" width="110" align="right" />
-          <el-table-column prop="unit_cost" label="单位成本" width="100" align="right" />
-          <el-table-column prop="cost_amount" label="成本金额" width="110" align="right" />
+          <el-table-column
+            v-if="canReadUnitCost"
+            prop="unit_cost"
+            label="单位成本"
+            width="100"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadCostAmount"
+            prop="cost_amount"
+            label="成本金额"
+            width="110"
+            align="right"
+          />
         </el-table>
       </template>
     </el-drawer>
@@ -125,10 +143,16 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import { salesApi, type SalesReturn } from '@mlf-erp/sdk'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canReadUnitCost = computed(() => authStore.canReadField('inventory.transaction', 'unit_cost'))
+const canReadCostAmount = computed(() => authStore.canReadField('inventory.transaction', 'amount'))
+const canReadCreditNoteAmounts = computed(() => authStore.canReadField('finance.invoice', 'total_amount'))
 
 const returns = ref<SalesReturn[]>([])
 const loading = ref(false)

@@ -34,12 +34,30 @@
         <el-table-column prop="net_amount" label="净额" width="120" align="right" />
         <el-table-column prop="tax_amount" label="税额" width="110" align="right" />
         <el-table-column prop="total_amount" label="含税金额" width="120" align="right" />
-        <el-table-column prop="cost_amount" label="退货成本" width="120" align="right" />
+        <el-table-column
+          v-if="canReadCostAmount"
+          prop="cost_amount"
+          label="退货成本"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="credit_note_code" label="贷项单" min-width="150">
           <template #default="{ row }">{{ row.credit_note_code || '-' }}</template>
         </el-table-column>
-        <el-table-column prop="credit_note_applied_amount" label="已冲应付" width="120" align="right" />
-        <el-table-column prop="credit_note_remaining_amount" label="剩余贷项" width="120" align="right" />
+        <el-table-column
+          v-if="canReadCreditNoteAmounts"
+          prop="credit_note_applied_amount"
+          label="已冲应付"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="canReadCreditNoteAmounts"
+          prop="credit_note_remaining_amount"
+          label="剩余贷项"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="credit_note_status" label="贷项状态" width="110">
           <template #default="{ row }">
             <el-tag v-if="row.credit_note_status" :type="creditNoteStatusType(row.credit_note_status)" size="small">
@@ -94,7 +112,7 @@
           <el-descriptions-item label="本位币含税金额">{{ detail.base_total_amount }}</el-descriptions-item>
           <el-descriptions-item label="本位币净额">{{ detail.base_net_amount }}</el-descriptions-item>
           <el-descriptions-item label="本位币税额">{{ detail.base_tax_amount }}</el-descriptions-item>
-          <el-descriptions-item label="退货成本">{{ detail.cost_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCostAmount" label="退货成本">{{ detail.cost_amount }}</el-descriptions-item>
           <el-descriptions-item label="原应付发票">{{ detail.invoice_code || '-' }}</el-descriptions-item>
           <el-descriptions-item label="凭证号">{{ detail.voucher_code || '-' }}</el-descriptions-item>
           <el-descriptions-item label="创建时间">{{ detail.created_at }}</el-descriptions-item>
@@ -115,9 +133,9 @@
             </el-tag>
             <span v-else>-</span>
           </el-descriptions-item>
-          <el-descriptions-item label="贷项金额">{{ detail.credit_note_amount }}</el-descriptions-item>
-          <el-descriptions-item label="已冲应付">{{ detail.credit_note_applied_amount }}</el-descriptions-item>
-          <el-descriptions-item label="剩余贷项">{{ detail.credit_note_remaining_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCreditNoteAmounts" label="贷项金额">{{ detail.credit_note_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCreditNoteAmounts" label="已冲应付">{{ detail.credit_note_applied_amount }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCreditNoteAmounts" label="剩余贷项">{{ detail.credit_note_remaining_amount }}</el-descriptions-item>
           <el-descriptions-item label="原应付发票">{{ detail.invoice_code || '-' }}</el-descriptions-item>
         </el-descriptions>
 
@@ -132,8 +150,20 @@
           <el-table-column prop="tax_amount" label="税额" width="100" align="right" />
           <el-table-column prop="gross_amount" label="含税" width="110" align="right" />
           <el-table-column prop="base_gross_amount" label="本位币含税" width="120" align="right" />
-          <el-table-column prop="unit_cost" label="单位成本" width="100" align="right" />
-          <el-table-column prop="cost_amount" label="成本金额" width="110" align="right" />
+          <el-table-column
+            v-if="canReadUnitCost"
+            prop="unit_cost"
+            label="单位成本"
+            width="100"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadCostAmount"
+            prop="cost_amount"
+            label="成本金额"
+            width="110"
+            align="right"
+          />
         </el-table>
       </template>
     </el-drawer>
@@ -141,10 +171,16 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import { purchaseApi, type PurchaseReturn } from '@mlf-erp/sdk'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canReadUnitCost = computed(() => authStore.canReadField('inventory.transaction', 'unit_cost'))
+const canReadCostAmount = computed(() => authStore.canReadField('inventory.transaction', 'amount'))
+const canReadCreditNoteAmounts = computed(() => authStore.canReadField('finance.invoice', 'total_amount'))
 
 const returns = ref<PurchaseReturn[]>([])
 const loading = ref(false)

@@ -6,6 +6,7 @@ import {
   setAuthSession,
   setAuthTokens,
   setPermissionVersion,
+  shouldApplyPermissionSnapshot,
   type CurrentUser,
   type FieldAccess,
   type LoginResponse
@@ -94,7 +95,7 @@ export const useAuthStore = defineStore('auth', () => {
         return false
       }
       const incomingVersion = result.permission_version ?? 0
-      if (permissionVersion.value > 0 && incomingVersion < permissionVersion.value) {
+      if (!shouldApplyPermissionSnapshot(permissionVersion.value, incomingVersion)) {
         return false
       }
       user.value = result.user
@@ -239,11 +240,16 @@ export const useAuthStore = defineStore('auth', () => {
   function applySession(result: LoginResponse, newSession = false): void {
     accessToken.value = result.access_token
     refreshToken.value = result.refresh_token
-    user.value = result.user
-    roles.value = result.roles
-    permissions.value = result.permissions
-    permissionVersion.value = result.permission_version ?? 0
-    fieldAccess.value = result.field_access ?? []
+    const incomingVersion = result.permission_version ?? 0
+    // A refresh computed at an older permission_version must not overwrite a
+    // newer /auth/me snapshot; tokens are still rotated.
+    if (newSession || shouldApplyPermissionSnapshot(permissionVersion.value, incomingVersion)) {
+      user.value = result.user
+      roles.value = result.roles
+      permissions.value = result.permissions
+      permissionVersion.value = incomingVersion
+      fieldAccess.value = result.field_access ?? []
+    }
     if (newSession) {
       setAuthSession(result.access_token, result.refresh_token)
       setPermissionVersion(result.permission_version ?? null)

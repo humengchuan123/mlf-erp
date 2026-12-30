@@ -423,6 +423,212 @@ func TestCreditNoteReferenceUsesPaymentReferencePolicy(t *testing.T) {
 	}
 }
 
+func TestFilterSalesPurchaseScopedKeys(t *testing.T) {
+	access := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.transaction", Field: "unit_cost", ReadMode: ReadMask},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.transaction", Field: "amount", ReadMode: ReadDeny},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadMask},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+
+	shipmentBody := []byte(`{"code":"OK","message":"ok","data":{"items":[{"code":"SH-1","total_amount":"113.0000","total_cost":"50.0000","lines":[{"unit_cost":"50.0000","cost_amount":"50.0000","unit_price":"113.0000"}]}],"total":1}}`)
+	filtered, changed := FilterEnvelope(access, "/api/v1/sales/shipments", shipmentBody)
+	if !changed {
+		t.Fatal("shipment filter did not change response")
+	}
+	text := string(filtered)
+	if !strings.Contains(text, `"total_amount":"113.0000"`) || !strings.Contains(text, `"unit_price":"113.0000"`) {
+		t.Fatalf("sales document amounts were over-filtered: %s", text)
+	}
+	if strings.Contains(text, `"total_cost"`) || strings.Contains(text, `"cost_amount"`) || strings.Contains(text, `"unit_cost":"50.0000"`) {
+		t.Fatalf("shipment cost fields not filtered: %s", text)
+	}
+	if !strings.Contains(text, `"unit_cost":"***"`) {
+		t.Fatalf("shipment unit_cost not masked: %s", text)
+	}
+	orderShipFiltered, changed := FilterEnvelope(access, "/api/v1/sales/orders/order-1/ship", shipmentBody)
+	if !changed || string(orderShipFiltered) != text {
+		t.Fatalf("order ship response filter = %s, want %s", orderShipFiltered, text)
+	}
+
+	salesReturnBody := []byte(`{"code":"OK","message":"ok","data":{"id":"SR-1","total_amount":"113.0000","cost_amount":"50.0000","credit_note_amount":"113.0000","credit_note_applied_amount":"0.0000","credit_note_remaining_amount":"113.0000","credit_note_status":"open","lines":[{"unit_cost":"50.0000","cost_amount":"50.0000"}]}}`)
+	filtered, changed = FilterEnvelope(access, "/api/v1/sales/returns/SR-1", salesReturnBody)
+	if !changed {
+		t.Fatal("sales return filter did not change response")
+	}
+	text = string(filtered)
+	if !strings.Contains(text, `"total_amount":"113.0000"`) || !strings.Contains(text, `"credit_note_status":"open"`) {
+		t.Fatalf("sales return non-protected fields missing: %s", text)
+	}
+	if strings.Contains(text, `"cost_amount"`) ||
+		strings.Contains(text, `"credit_note_amount":"113.0000"`) ||
+		strings.Contains(text, `"credit_note_applied_amount":"0.0000"`) ||
+		strings.Contains(text, `"credit_note_remaining_amount":"113.0000"`) ||
+		strings.Contains(text, `"unit_cost":"50.0000"`) {
+		t.Fatalf("sales return protected fields not filtered: %s", text)
+	}
+	if !strings.Contains(text, `"unit_cost":"***"`) ||
+		!strings.Contains(text, `"credit_note_amount":"***"`) ||
+		!strings.Contains(text, `"credit_note_applied_amount":"***"`) ||
+		!strings.Contains(text, `"credit_note_remaining_amount":"***"`) {
+		t.Fatalf("sales return masked fields missing: %s", text)
+	}
+
+	purchaseReturnBody := []byte(`{"code":"OK","message":"ok","data":{"id":"PR-1","total_amount":"113.0000","cost_amount":"50.0000","credit_note_amount":"113.0000","lines":[{"unit_cost":"50.0000","cost_amount":"50.0000"}]}}`)
+	filtered, changed = FilterEnvelope(access, "/api/v1/purchase/receipts/rc-1/returns", purchaseReturnBody)
+	if !changed {
+		t.Fatal("purchase return filter did not change response")
+	}
+	text = string(filtered)
+	if !strings.Contains(text, `"total_amount":"113.0000"`) {
+		t.Fatalf("purchase return sales amount over-filtered: %s", text)
+	}
+	if strings.Contains(text, `"cost_amount"`) || strings.Contains(text, `"credit_note_amount":"113.0000"`) || strings.Contains(text, `"unit_cost":"50.0000"`) {
+		t.Fatalf("purchase return protected fields not filtered: %s", text)
+	}
+	purchaseReturnListFiltered, changed := FilterEnvelope(access, "/api/v1/purchase/returns/PR-1", purchaseReturnBody)
+	if !changed || string(purchaseReturnListFiltered) != text {
+		t.Fatalf("purchase return detail filter = %s, want %s", purchaseReturnListFiltered, text)
+	}
+
+	// When all scoped fields are readable, other resources remain untouched.
+	allowAccess := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.transaction", Field: "unit_cost", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.transaction", Field: "amount", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadAllow},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	if out, changed := FilterEnvelope(allowAccess, "/api/v1/sales/shipments", shipmentBody); changed || string(out) != string(shipmentBody) {
+		t.Fatalf("fully allowed shipment response was filtered: %s", out)
+	}
+}
+
+func TestFilterApprovalAmountsByDocumentType(t *testing.T) {
+	access := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadMask},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "amount", ReadMode: ReadDeny},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+
+	body := []byte(`{"code":"OK","message":"ok","data":{"items":[` +
+		`{"id":"req-refund","document_type":"credit_note_refund","amount":"10.0000","base_amount":"10.0000","status":"pending"},` +
+		`{"id":"req-unalloc","document_type":"payment_unallocate","amount":"100.0000","base_amount":"100.0000","status":"pending"},` +
+		`{"id":"req-ship","document_type":"sales_shipment","amount":"88.0000","base_amount":"88.0000","status":"pending"}` +
+		`],"total":3}}`)
+	filtered, changed := FilterEnvelope(access, "/api/v1/approvals/requests", body)
+	if !changed {
+		t.Fatal("approval filter did not change response")
+	}
+	var approvalDoc struct {
+		Data struct {
+			Items []map[string]any `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(filtered, &approvalDoc); err != nil {
+		t.Fatalf("decode filtered approvals: %v; body=%s", err, filtered)
+	}
+	byRequestID := make(map[string]map[string]any, len(approvalDoc.Data.Items))
+	for _, item := range approvalDoc.Data.Items {
+		id, _ := item["id"].(string)
+		byRequestID[id] = item
+	}
+	refundRequest := byRequestID["req-refund"]
+	if refundRequest == nil || refundRequest["amount"] != MaskedValue || refundRequest["base_amount"] != MaskedValue {
+		t.Fatalf("credit_note_refund request = %v, want masked amount/base_amount", refundRequest)
+	}
+	unallocRequest := byRequestID["req-unalloc"]
+	if unallocRequest == nil {
+		t.Fatalf("payment_unallocate request missing: %v", byRequestID)
+	}
+	if _, ok := unallocRequest["amount"]; ok {
+		t.Fatalf("payment_unallocate amount not removed: %v", unallocRequest)
+	}
+	if _, ok := unallocRequest["base_amount"]; ok {
+		t.Fatalf("payment_unallocate base_amount not removed: %v", unallocRequest)
+	}
+	if unallocRequest["status"] != "pending" {
+		t.Fatalf("payment_unallocate non-protected fields missing: %v", unallocRequest)
+	}
+	shipRequest := byRequestID["req-ship"]
+	if shipRequest == nil || shipRequest["amount"] != "88.0000" || shipRequest["base_amount"] != "88.0000" {
+		t.Fatalf("other approval document amounts were over-filtered: %v", shipRequest)
+	}
+
+	// Make payment amount allowed while invoice total remains masked: the
+	// mapping must be independent per document type.
+	mixed := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadMask},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "amount", ReadMode: ReadAllow},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	filtered, changed = FilterEnvelope(mixed, "/api/v1/approvals/requests/req-unalloc", []byte(`{"code":"OK","message":"ok","data":{"id":"req-unalloc","document_type":"payment_unallocate","amount":"100.0000","base_amount":"100.0000"}}`))
+	if changed {
+		t.Fatalf("allowed payment_unallocate request was filtered: %s", filtered)
+	}
+
+	auditBody := []byte(`{"code":"OK","message":"ok","data":{"items":[` +
+		`{"resource_type":"approval_request","resource_id":"req-refund","before_data":{"document_type":"credit_note_refund","amount":"10.0000","base_amount":"10.0000"},"after_data":{"document_type":"credit_note_refund","amount":"10.0000","base_amount":"10.0000"}},` +
+		`{"resource_type":"approval_request","resource_id":"req-unalloc","before_data":{"document_type":"payment_unallocate","amount":"100.0000","base_amount":"100.0000"},"after_data":null}` +
+		`],"total":2}}`)
+	auditFiltered, changed := FilterEnvelope(access, "/api/v1/system/audit-logs", auditBody)
+	if !changed {
+		t.Fatal("approval audit filter did not change response")
+	}
+	if strings.Contains(string(auditFiltered), `"amount":"10.0000"`) || strings.Contains(string(auditFiltered), `"amount":"100.0000"`) {
+		t.Fatalf("approval audit amount leaked: %s", auditFiltered)
+	}
+	var auditDoc struct {
+		Data struct {
+			Items []struct {
+				ResourceID string         `json:"resource_id"`
+				BeforeData map[string]any `json:"before_data"`
+				AfterData  map[string]any `json:"after_data"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(auditFiltered, &auditDoc); err != nil {
+		t.Fatalf("decode filtered approval audit: %v; body=%s", err, auditFiltered)
+	}
+	for _, item := range auditDoc.Data.Items {
+		switch item.ResourceID {
+		case "req-refund":
+			for _, payload := range []map[string]any{item.BeforeData, item.AfterData} {
+				if payload["amount"] != MaskedValue || payload["base_amount"] != MaskedValue {
+					t.Fatalf("approval audit refund payload = %v, want masked amounts", payload)
+				}
+			}
+		case "req-unalloc":
+			if _, ok := item.BeforeData["amount"]; ok {
+				t.Fatalf("approval audit unallocate amount leaked: %v", item.BeforeData)
+			}
+			if _, ok := item.BeforeData["base_amount"]; ok {
+				t.Fatalf("approval audit unallocate base_amount leaked: %v", item.BeforeData)
+			}
+		}
+	}
+
+	scopedAuditBody := []byte(`{"code":"OK","message":"ok","data":{"items":[` +
+		`{"resource_type":"sales_return","before_data":null,"after_data":{"id":"SR-1","total_amount":"113.0000","cost_amount":"50.0000","credit_note_amount":"113.0000","credit_note_remaining_amount":"113.0000","lines":[{"unit_cost":"50.0000"}]}},` +
+		`{"resource_type":"purchase_return","before_data":null,"after_data":{"id":"PR-1","total_amount":"113.0000","cost_amount":"50.0000","lines":[{"unit_cost":"50.0000"}]}}` +
+		`],"total":2}}`)
+	scopedAccess := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.transaction", Field: "unit_cost", ReadMode: ReadMask},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.transaction", Field: "amount", ReadMode: ReadDeny},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadMask},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	scopedFiltered, changed := FilterEnvelope(scopedAccess, "/api/v1/system/audit-logs", scopedAuditBody)
+	if !changed {
+		t.Fatal("sales/purchase audit filter did not change response")
+	}
+	scopedText := string(scopedFiltered)
+	if strings.Contains(scopedText, `"cost_amount"`) ||
+		strings.Contains(scopedText, `"credit_note_amount":"113.0000"`) ||
+		strings.Contains(scopedText, `"credit_note_remaining_amount":"113.0000"`) ||
+		strings.Contains(scopedText, `"unit_cost":"50.0000"`) {
+		t.Fatalf("sales/purchase return audit protected fields leaked: %s", scopedText)
+	}
+	if !strings.Contains(scopedText, `"total_amount":"113.0000"`) || !strings.Contains(scopedText, `"unit_cost":"***"`) ||
+		!strings.Contains(scopedText, `"credit_note_amount":"***"`) {
+		t.Fatalf("sales/purchase return audit filter result = %s", scopedText)
+	}
+}
+
 func TestCheckWriteRequest(t *testing.T) {
 	access := BuildAccess([]Policy{
 		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "phone", ReadMode: ReadAllow, WriteAllowed: true},

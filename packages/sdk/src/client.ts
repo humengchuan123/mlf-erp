@@ -94,6 +94,24 @@ export function commitPermissionVersion(version: number | null): void {
   }
 }
 
+// Guards session snapshots (permissions/field access) against a stale response
+// carrying an older permission_version than the one already applied.
+export function shouldApplyPermissionSnapshot(
+  currentVersion: number,
+  incomingVersion: number | null | undefined
+): boolean {
+  const current =
+    Number.isFinite(currentVersion) && currentVersion > 0 ? Math.floor(currentVersion) : 0
+  const incoming =
+    incomingVersion !== null &&
+    incomingVersion !== undefined &&
+    Number.isFinite(incomingVersion) &&
+    incomingVersion > 0
+      ? Math.floor(incomingVersion)
+      : 0
+  return !(current > 0 && incoming < current)
+}
+
 export function setPermissionVersionHandler(
   handler: ((version: number) => void | Promise<void>) | null
 ): void {
@@ -214,6 +232,11 @@ export class ApiClient {
           if (newAccessToken) {
             return this.request<T>(path, init, true)
           }
+          unauthorizedHandler?.()
+        } else if (!accessToken) {
+          // The refresh failed or the session was cleared while the refresh
+          // was awaited; still notify the app so it leaves protected pages.
+          // Switching to another live session stays silent.
           unauthorizedHandler?.()
         }
       } else if (!refreshHandler) {

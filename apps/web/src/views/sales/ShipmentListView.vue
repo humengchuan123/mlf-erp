@@ -20,7 +20,13 @@
           </template>
         </el-table-column>
         <el-table-column prop="total_amount" label="发货金额" width="130" align="right" />
-        <el-table-column prop="total_cost" label="出库成本" width="130" align="right" />
+        <el-table-column
+          v-if="canReadCostAmount"
+          prop="total_cost"
+          label="出库成本"
+          width="130"
+          align="right"
+        />
         <el-table-column prop="invoice_code" label="应收发票" min-width="150" />
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
@@ -64,7 +70,7 @@
           <el-descriptions-item label="含税金额">{{ detail.total_amount }}</el-descriptions-item>
           <el-descriptions-item label="汇率">{{ detail.exchange_rate }}</el-descriptions-item>
           <el-descriptions-item label="本位币含税金额">{{ detail.base_total_amount }}</el-descriptions-item>
-          <el-descriptions-item label="出库成本">{{ detail.total_cost }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadCostAmount" label="出库成本">{{ detail.total_cost }}</el-descriptions-item>
         </el-descriptions>
 
         <el-table :data="detail.lines" border class="detail-table">
@@ -77,8 +83,20 @@
           <el-table-column prop="amount" label="不含税" width="110" align="right" />
           <el-table-column prop="tax_amount" label="税额" width="100" align="right" />
           <el-table-column prop="gross_amount" label="含税" width="110" align="right" />
-          <el-table-column prop="unit_cost" label="单位成本" width="100" align="right" />
-          <el-table-column prop="cost_amount" label="成本金额" width="110" align="right" />
+          <el-table-column
+            v-if="canReadUnitCost"
+            prop="unit_cost"
+            label="单位成本"
+            width="100"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadCostAmount"
+            prop="cost_amount"
+            label="成本金额"
+            width="110"
+            align="right"
+          />
         </el-table>
       </template>
     </el-drawer>
@@ -119,7 +137,13 @@
         <el-table-column prop="returnable_qty" label="可退数量" width="100" align="right" />
         <el-table-column prop="unit_price" label="单价" width="100" align="right" />
         <el-table-column prop="tax_rate" label="税率" width="80" align="right" />
-        <el-table-column prop="unit_cost" label="单位成本" width="100" align="right" />
+        <el-table-column
+          v-if="canReadUnitCost"
+          prop="unit_cost"
+          label="单位成本"
+          width="100"
+          align="right"
+        />
         <el-table-column label="序列号（跟踪物料必填）" min-width="190">
           <template #default="{ row }">
             <el-input v-model="row.serials" placeholder="逗号分隔" />
@@ -137,7 +161,7 @@
         <span>预估不含税：{{ returnPreview.net }}</span>
         <span>预估税额：{{ returnPreview.tax }}</span>
         <span>预估含税：{{ returnPreview.gross }}</span>
-        <span>预估成本：{{ returnPreview.cost }}</span>
+        <span v-if="canReadCostAmount">预估成本：{{ returnPreview.cost }}</span>
         <span class="return-preview__hint">按原发货金额与数量比例估算，实际以过账结果为准。</span>
       </div>
 
@@ -183,6 +207,10 @@ interface ReturnFormLine {
 
 const authStore = useAuthStore()
 const canReturn = computed(() => authStore.hasPermission('sales.return.write'))
+const unitCostMode = computed(() => authStore.fieldMode('inventory.transaction', 'unit_cost'))
+const costAmountMode = computed(() => authStore.fieldMode('inventory.transaction', 'amount'))
+const canReadUnitCost = computed(() => unitCostMode.value !== 'deny')
+const canReadCostAmount = computed(() => costAmountMode.value !== 'deny')
 
 const shipments = ref<Shipment[]>([])
 const loading = ref(false)
@@ -303,6 +331,7 @@ const returnPreview = computed(() => {
   let tax = 0
   let gross = 0
   let cost = 0
+  const costMode = costAmountMode.value
   for (const line of returnForm.lines) {
     const quantity = Number(line.return_qty)
     const shipped = Number(line.quantity)
@@ -313,13 +342,18 @@ const returnPreview = computed(() => {
     net += Number(line.amount) * ratio
     tax += Number(line.tax_amount) * ratio
     gross += Number(line.gross_amount) * ratio
-    cost += Number(line.cost_amount) * ratio
+    if (costMode === 'allow') {
+      const lineCost = Number(line.cost_amount)
+      if (Number.isFinite(lineCost)) {
+        cost += lineCost * ratio
+      }
+    }
   }
   return {
     net: net.toFixed(4),
     tax: tax.toFixed(4),
     gross: gross.toFixed(4),
-    cost: cost.toFixed(4)
+    cost: costMode === 'allow' ? cost.toFixed(4) : costMode === 'mask' ? '***' : '-'
   }
 })
 

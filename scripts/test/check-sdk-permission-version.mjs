@@ -463,6 +463,67 @@ check(
 )
 sdk.setAuthSession(null, null)
 
+// 13. A failed refresh that clears the session must still notify unauthorized
+// so the app leaves protected pages.
+sdk.setAuthSession('TOKEN-FAIL', 'REFRESH-FAIL')
+sdk.setPermissionVersion(210)
+let clearedRefreshUnauthorizedCalls = 0
+sdk.setUnauthorizedHandler(() => {
+  clearedRefreshUnauthorizedCalls += 1
+})
+sdk.setRefreshHandler(async () => {
+  sdk.setAuthSession(null, null)
+  return null
+})
+pendingResponses.push(expiredResponse)
+let clearedRefreshErrorStatus = 0
+try {
+  await withTimeout(sdk.api.get('/cleared-401'), 'cleared session 401 probe')
+} catch (error) {
+  clearedRefreshErrorStatus = error?.status ?? -1
+}
+check(
+  clearedRefreshUnauthorizedCalls === 1,
+  `cleared refresh unauthorized calls = ${clearedRefreshUnauthorizedCalls}, want 1`
+)
+check(sdk.getAccessToken() === null, `access token after cleared refresh = ${sdk.getAccessToken()}, want null`)
+check(sdk.getPermissionVersion() === 210, `version after cleared refresh = ${sdk.getPermissionVersion()}, want 210`)
+check(clearedRefreshErrorStatus === 401, `cleared refresh error status = ${clearedRefreshErrorStatus}, want 401`)
+sdk.setUnauthorizedHandler(null)
+sdk.setRefreshHandler(null)
+sdk.setAuthSession(null, null)
+sdk.setPermissionVersion(null)
+
+// 14. Stale refresh snapshots with a lower permission version must not
+// overwrite newer permissions/field access.
+check(
+  sdk.shouldApplyPermissionSnapshot(101, 100) === false,
+  'snapshot guard should reject lower version 100 after 101'
+)
+check(
+  sdk.shouldApplyPermissionSnapshot(101, 101) === true,
+  'snapshot guard should accept equal version 101'
+)
+check(
+  sdk.shouldApplyPermissionSnapshot(101, 102) === true,
+  'snapshot guard should accept newer version 102'
+)
+check(
+  sdk.shouldApplyPermissionSnapshot(0, 100) === true,
+  'snapshot guard should accept first version 100'
+)
+check(
+  sdk.shouldApplyPermissionSnapshot(101, null) === false,
+  'snapshot guard should reject missing version after 101'
+)
+sdk.setPermissionVersion(101)
+sdk.commitPermissionVersion(100)
+check(
+  sdk.getPermissionVersion() === 101,
+  `version after lower commit = ${sdk.getPermissionVersion()}, want 101`
+)
+sdk.setPermissionVersion(null)
+
 sdk.setPermissionVersionHandler(null)
 rmSync(outDir, { recursive: true, force: true })
 

@@ -163,6 +163,11 @@ func (s *DataScopeService) Preview(
 	if err != nil {
 		return nil, err
 	}
+	orgs, err := s.orgs.List(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	orgIndex := indexOrganizations(orgs)
 
 	preview := &DataScopePreview{
 		SubjectType:   subjectType,
@@ -179,7 +184,9 @@ func (s *DataScopeService) Preview(
 		if err != nil {
 			return nil, err
 		}
-		current := domain.ResolveDataScope(inputs, user.IsSuperAdmin)
+		current := applyDataScopeOrgFallback(
+			domain.ResolveDataScope(inputs, user.IsSuperAdmin), user.OrgID, orgIndex,
+		)
 
 		previewInputs := cloneDataScopeInputs(inputs)
 		switch subjectType {
@@ -192,7 +199,9 @@ func (s *DataScopeService) Preview(
 				previewInputs.OrgRule = &dataScope
 			}
 		}
-		proposed := domain.ResolveDataScope(previewInputs, user.IsSuperAdmin)
+		proposed := applyDataScopeOrgFallback(
+			domain.ResolveDataScope(previewInputs, user.IsSuperAdmin), user.OrgID, orgIndex,
+		)
 
 		preview.AffectedUsers = append(preview.AffectedUsers, DataScopePreviewUser{
 			UserID:        user.ID,
@@ -233,11 +242,13 @@ func (s *DataScopeService) EffectiveForUser(ctx context.Context, tenantID, userI
 	if err != nil {
 		return nil, err
 	}
-	resolved := domain.ResolveDataScope(inputs, user.IsSuperAdmin)
 	orgs, err := s.orgs.List(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	resolved := applyDataScopeOrgFallback(
+		domain.ResolveDataScope(inputs, user.IsSuperAdmin), user.OrgID, indexOrganizations(orgs),
+	)
 	var primaryOrg *domain.Org
 	for _, org := range orgs {
 		if org.ID == user.OrgID {
@@ -278,6 +289,44 @@ func cloneDataScopeInputs(inputs domain.DataScopeInputs) domain.DataScopeInputs 
 		cloned.RoleRules[roleID] = scope
 	}
 	return cloned
+}
+
+func indexOrganizations(orgs []*domain.Org) map[string]*domain.Org {
+	index := make(map[string]*domain.Org, len(orgs))
+	for _, org := range orgs {
+		index[org.ID] = org
+	}
+	return index
+}
+
+// applyDataScopeOrgFallback mirrors authmw enforcement: when the user has no
+// primary organization (or the primary org / company ancestor cannot be
+// resolved), dept/company fall back to self; an explicit all remains all.
+func applyDataScopeOrgFallback(
+	resolved domain.DataScopeResolution, primaryOrgID string, orgsByID map[string]*domain.Org,
+) domain.DataScopeResolution {
+	if resolved.DataScope == domain.DataScopeAll {
+		return resolved
+	}
+	if primaryOrgID == "" {
+		resolved.DataScope = domain.DataScopeSelf
+		return resolved
+	}
+	primary := orgsByID[primaryOrgID]
+	if primary == nil {
+		resolved.DataScope = domain.DataScopeSelf
+		return resolved
+	}
+	if resolved.DataScope == domain.DataScopeCompany {
+		company := primary
+		for company != nil && company.Type != domain.OrgTypeCompany {
+			company = orgsByID[company.ParentID]
+		}
+		if company == nil {
+			resolved.DataScope = domain.DataScopeSelf
+		}
+	}
+	return resolved
 }
 
 func accessibleOrganizations(orgs []*domain.Org, primaryOrgID, dataScope string) []*domain.Org {

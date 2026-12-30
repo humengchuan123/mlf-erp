@@ -367,6 +367,7 @@ const canWrite = computed(() => authStore.hasPermission('finance.invoice.write')
 const canIssueInvoice = computed(
   () =>
     canWrite.value &&
+    authStore.fieldMode('finance.invoice', 'total_amount') === 'allow' &&
     authStore.canWriteField('finance.invoice', 'vat_invoice_no') &&
     authStore.canWriteField('finance.invoice', 'buyer_tax_no') &&
     authStore.canWriteField('finance.invoice', 'seller_tax_no')
@@ -497,7 +498,7 @@ watch(canIssueInvoice, (allowed) => {
 
 function openIssue(invoice: Invoice) {
   if (!canIssueInvoice.value) {
-    ElMessage.warning('缺少开票所需的字段写权限，无法开票')
+    ElMessage.warning('缺少开票所需的字段写权限或发票金额读取权限，无法开票')
     return
   }
   issueInvoiceID.value = invoice.id
@@ -513,7 +514,7 @@ function openIssue(invoice: Invoice) {
 
 async function saveIssue() {
   if (!canIssueInvoice.value) {
-    ElMessage.warning('缺少开票所需的字段写权限，无法开票')
+    ElMessage.warning('缺少开票所需的字段写权限或发票金额读取权限，无法开票')
     issueVisible.value = false
     return
   }
