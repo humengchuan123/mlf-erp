@@ -17,6 +17,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
@@ -853,6 +854,10 @@ func toStockAlertResponse(item *domain.StockAlert) stockAlertResponse {
 // ---------- Shared helpers ----------
 
 func (h *OperationsHandler) handleError(c *gin.Context, err error) {
+	if status, code, message, ok := lottrack.MapError(err); ok {
+		httpx.Error(c, status, code, message)
+		return
+	}
 	switch {
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, gldomain.ErrNotFound):
 		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "resource not found")

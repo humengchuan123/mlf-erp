@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
@@ -87,6 +88,13 @@ func (r *TransferRepository) CreateTransfer(
 		}
 		if materialOrg != fromOrg {
 			return domain.ErrNotFound
+		}
+		flags, err := loadMaterialTrackingFlags(ctx, tx, tenantID, line.MaterialID)
+		if err != nil {
+			return err
+		}
+		if flags.BatchManaged || flags.SerialManaged {
+			return lottrack.ErrTrackedMaterialUnsupported
 		}
 		line.MaterialCode = code
 		line.MaterialName = name

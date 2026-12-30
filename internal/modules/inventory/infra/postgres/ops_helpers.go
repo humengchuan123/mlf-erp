@@ -85,6 +85,34 @@ func loadActiveMaterial(ctx context.Context, tx pgx.Tx, tenantID, materialID str
 	return orgID, code, name, nil
 }
 
+type materialTrackingFlags struct {
+	BatchManaged  bool
+	SerialManaged bool
+}
+
+func loadMaterialTrackingFlags(
+	ctx context.Context,
+	q interface {
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	},
+	tenantID, materialID string,
+) (materialTrackingFlags, error) {
+	var flags materialTrackingFlags
+	err := q.QueryRow(ctx, `
+		SELECT batch_managed, serial_managed
+		FROM erp.materials
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, materialID,
+	).Scan(&flags.BatchManaged, &flags.SerialManaged)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return flags, domain.ErrNotFound
+	}
+	if err != nil {
+		return flags, fmt.Errorf("load material tracking: %w", mapOpsDBError(err))
+	}
+	return flags, nil
+}
+
 func lockBalanceRow(
 	ctx context.Context,
 	tx pgx.Tx,

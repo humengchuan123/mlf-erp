@@ -12,6 +12,7 @@ import (
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
@@ -327,6 +328,26 @@ func (r *StocktakeRepository) PostStocktake(
 			return nil, domain.ErrStocktakeStale
 		}
 		balances[line.MaterialID] = state
+	}
+
+	// Batch/serial-tracked materials cannot be adjusted through stocktake
+	// because aggregate-only adjustments would break batch-balance invariants.
+	// Zero-difference lines are allowed.
+	for _, line := range lines {
+		counted := line.CountedQty
+		if override, ok := countedByMaterial[line.MaterialID]; ok {
+			counted = override
+		}
+		if counted.Equal(line.SystemQty) {
+			continue
+		}
+		flags, flagErr := loadMaterialTrackingFlags(ctx, tx, tenantID, line.MaterialID)
+		if flagErr != nil {
+			return nil, flagErr
+		}
+		if flags.BatchManaged || flags.SerialManaged {
+			return nil, lottrack.ErrTrackedMaterialUnsupported
+		}
 	}
 
 	gainTotal := decimal.Zero
