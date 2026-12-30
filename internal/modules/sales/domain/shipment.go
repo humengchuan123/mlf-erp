@@ -42,25 +42,36 @@ type Shipment struct {
 }
 
 type ShipmentLine struct {
-	ID              string
-	TenantID        string
-	ShipmentID      string
-	OrderLineID     string
-	MaterialID      string
-	MaterialName    string
-	Quantity        decimal.Decimal
-	UnitPrice       decimal.Decimal
-	TaxRateID       string
-	TaxRate         decimal.Decimal
-	Amount          decimal.Decimal
-	TaxAmount       decimal.Decimal
-	GrossAmount     decimal.Decimal
-	BaseAmount      decimal.Decimal
-	BaseTaxAmount   decimal.Decimal
-	BaseGrossAmount decimal.Decimal
-	UnitCost        decimal.Decimal
-	CostAmount      decimal.Decimal
-	ReturnedQty     decimal.Decimal
+	ID               string
+	TenantID         string
+	ShipmentID       string
+	OrderLineID      string
+	MaterialID       string
+	MaterialName     string
+	Quantity         decimal.Decimal
+	UnitPrice        decimal.Decimal
+	TaxRateID        string
+	TaxRate          decimal.Decimal
+	Amount           decimal.Decimal
+	TaxAmount        decimal.Decimal
+	GrossAmount      decimal.Decimal
+	BaseAmount       decimal.Decimal
+	BaseTaxAmount    decimal.Decimal
+	BaseGrossAmount  decimal.Decimal
+	UnitCost         decimal.Decimal
+	CostAmount       decimal.Decimal
+	ReturnedQty      decimal.Decimal
+	BatchAllocations []BatchAllocation
+	Serials          []string
+}
+
+// BatchAllocation records how much of a shipment line was taken from a
+// specific inventory batch (Stage 4D-2).
+type BatchAllocation struct {
+	BatchID    string
+	BatchNo    string
+	ExpiryDate *time.Time
+	Quantity   decimal.Decimal
 }
 
 func (s *Shipment) TotalAmount() decimal.Decimal {

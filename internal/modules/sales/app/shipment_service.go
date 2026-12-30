@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/sales/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/taxcalc"
 	"github.com/shopspring/decimal"
@@ -28,6 +29,7 @@ func NewShipmentService(orders domain.OrderRepository, codes CodeGenerator, rate
 type ShipLineInput struct {
 	OrderLineID string
 	Quantity    decimal.Decimal
+	Serials     []string
 }
 
 type ShipInput struct {
@@ -73,10 +75,14 @@ func (s *ShipmentService) PrepareShipmentApproval(ctx context.Context, orderID s
 	}
 	lines := make([]shipmentApprovalLinePayload, 0, len(plan.lines))
 	for _, line := range plan.lines {
-		lines = append(lines, shipmentApprovalLinePayload{
+		payloadLine := shipmentApprovalLinePayload{
 			OrderLineID: line.OrderLineID,
 			Quantity:    line.Quantity.String(),
-		})
+		}
+		if len(line.Serials) > 0 {
+			payloadLine.Serials = append([]string(nil), line.Serials...)
+		}
+		lines = append(lines, payloadLine)
 	}
 	payload, err := json.Marshal(shipmentApprovalPayload{
 		OrderID:      plan.order.ID,
@@ -195,6 +201,7 @@ func (s *ShipmentService) prepare(ctx context.Context, orderID string, input Shi
 	}
 
 	requested := make(map[string]decimal.Decimal, len(input.Lines))
+	requestedSerials := make(map[string][]string, len(input.Lines))
 	for _, inputLine := range input.Lines {
 		if !inputLine.Quantity.IsPositive() {
 			return nil, domain.ErrInvalidInput
@@ -203,6 +210,9 @@ func (s *ShipmentService) prepare(ctx context.Context, orderID string, input Shi
 			return nil, domain.ErrInvalidInput
 		}
 		requested[inputLine.OrderLineID] = requested[inputLine.OrderLineID].Add(inputLine.Quantity)
+		if len(inputLine.Serials) > 0 {
+			requestedSerials[inputLine.OrderLineID] = append(requestedSerials[inputLine.OrderLineID], inputLine.Serials...)
+		}
 	}
 
 	lineIDs := make([]string, 0, len(requested))
@@ -240,6 +250,13 @@ func (s *ShipmentService) prepare(ctx context.Context, orderID string, input Shi
 		baseNet := result.Net.Mul(exchangeRate).Round(4)
 		baseGross := result.Gross.Mul(exchangeRate).Round(4)
 		baseTax := baseGross.Sub(baseNet).Round(4)
+		var serials []string
+		if rawSerials := requestedSerials[lineID]; len(rawSerials) > 0 {
+			serials, err = lottrack.NormalizeSerials(rawSerials)
+			if err != nil {
+				return nil, err
+			}
+		}
 		plan.netTotal = plan.netTotal.Add(result.Net)
 		plan.taxTotal = plan.taxTotal.Add(result.Tax)
 		plan.grossTotal = plan.grossTotal.Add(result.Gross)
@@ -261,6 +278,7 @@ func (s *ShipmentService) prepare(ctx context.Context, orderID string, input Shi
 			BaseAmount:      baseNet,
 			BaseTaxAmount:   baseTax,
 			BaseGrossAmount: baseGross,
+			Serials:         serials,
 		})
 	}
 	return plan, nil

@@ -136,6 +136,59 @@ func TestPrepareShipmentApprovalResolvedExchangeRateAndBaseCurrency(t *testing.T
 	})
 }
 
+func TestPrepareShipmentApprovalPreservesSerials(t *testing.T) {
+	repo := &stubOrderRepo{order: testOrder()}
+	rates := &stubRates{rate: salesDec("7.2")}
+	service := NewShipmentService(repo, &stubCodes{}, rates)
+	input := testShipInput()
+	input.Lines = []ShipLineInput{
+		{OrderLineID: "line-1", Quantity: salesDec("2"), Serials: []string{" SN-1 ", "SN-2"}},
+		{OrderLineID: "line-2", Quantity: salesDec("1")},
+	}
+
+	draft, err := service.PrepareShipmentApproval(salesTestContext("user-1", "self"), "order-1", input)
+	if err != nil {
+		t.Fatalf("PrepareShipmentApproval() error = %v", err)
+	}
+	var payload shipmentApprovalPayload
+	if err := json.Unmarshal(draft.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if len(payload.Lines) != 2 {
+		t.Fatalf("payload lines = %d, want 2", len(payload.Lines))
+	}
+	if got := payload.Lines[0].Serials; len(got) != 2 || got[0] != "SN-1" || got[1] != "SN-2" {
+		t.Fatalf("payload serials = %v", got)
+	}
+	if len(payload.Lines[1].Serials) != 0 {
+		t.Fatalf("legacy line serials = %v, want empty", payload.Lines[1].Serials)
+	}
+	var raw struct {
+		Lines []map[string]any `json:"lines"`
+	}
+	if err := json.Unmarshal(draft.Payload, &raw); err != nil {
+		t.Fatalf("unmarshal raw payload: %v", err)
+	}
+	if _, exists := raw.Lines[1]["serials"]; exists {
+		t.Fatalf("legacy payload line unexpectedly contains serials key")
+	}
+
+	orderID, decoded, err := decodeShipmentApprovalPayload(draft.Payload)
+	if err != nil || orderID != "order-1" {
+		t.Fatalf("decodeShipmentApprovalPayload() = %q, %v", orderID, err)
+	}
+	if got := decoded.Lines[0].Serials; len(got) != 2 || got[0] != "SN-1" || got[1] != "SN-2" {
+		t.Fatalf("decoded serials = %v", got)
+	}
+	_, legacy, err := decodeShipmentApprovalPayload([]byte(`{"order_id":"order-1","shipment_date":"2026-12-20","lines":[{"order_line_id":"line-1","quantity":"1"}]}`))
+	if err != nil {
+		t.Fatalf("decode legacy payload: %v", err)
+	}
+	if len(legacy.Lines[0].Serials) != 0 {
+		t.Fatalf("legacy decoded serials = %v", legacy.Lines[0].Serials)
+	}
+}
+
 func TestPrepareShipmentApprovalErrors(t *testing.T) {
 	lookupErr := errors.New("order lookup failed")
 	tests := []struct {

@@ -16,6 +16,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/sales/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
@@ -487,6 +488,19 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		balances[key] = decimal.RequireFromString(avgCostRaw)
 	}
 
+	shippedMaterialIDs := make([]string, 0, len(shipment.Lines))
+	for _, line := range shipment.Lines {
+		shippedMaterialIDs = append(shippedMaterialIDs, line.MaterialID)
+	}
+	trackingByMaterial, err := loadMaterialTracking(ctx, tx, shipment.TenantID, shippedMaterialIDs)
+	if err != nil {
+		return err
+	}
+	lotPlans, err := prepareShipmentLots(ctx, tx, shipment, trackingByMaterial)
+	if err != nil {
+		return err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.sales_shipments (
 			id, tenant_id, org_id, code, order_id, warehouse_id, shipment_date, status,
@@ -606,6 +620,66 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		); err != nil {
 			return fmt.Errorf("insert inventory transaction: %w", err)
 		}
+
+		for _, allocation := range line.BatchAllocations {
+			tag, batchErr := tx.Exec(ctx, `
+				UPDATE erp.inventory_batch_balances
+				SET on_hand = on_hand - $5, updated_at = now()
+				WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
+				  AND batch_id = $4 AND on_hand >= $5`,
+				shipment.TenantID, shipment.WarehouseID, line.MaterialID,
+				allocation.BatchID, allocation.Quantity.String(),
+			)
+			if batchErr != nil {
+				return fmt.Errorf("deduct inventory batch balance: %w", batchErr)
+			}
+			if tag.RowsAffected() != 1 {
+				return lottrack.ErrInsufficientBatchStock
+			}
+			if _, batchErr := tx.Exec(ctx, `
+				INSERT INTO erp.inventory_batch_transactions (
+					id, tenant_id, org_id, warehouse_id, material_id, batch_id, batch_no, expiry_date,
+					direction, biz_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+					quantity, occurred_at, created_by
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'out','sales_shipment',$9,$10,$11,$12,$12,$13,
+				          ($11::date + time '12:00'),$14)`,
+				uuid.NewString(), shipment.TenantID, shipment.OrgID, shipment.WarehouseID,
+				line.MaterialID, allocation.BatchID, allocation.BatchNo,
+				nullableLotDate(allocation.ExpiryDate), shipment.ID, shipment.Code,
+				shipment.ShipmentDate, line.ID, allocation.Quantity.String(), shipment.CreatedBy,
+			); batchErr != nil {
+				return fmt.Errorf("insert inventory batch transaction: %w", batchErr)
+			}
+		}
+		if plan := lotPlans[line.ID]; plan != nil {
+			for _, serial := range plan.serials {
+				tag, serialErr := tx.Exec(ctx, `
+					UPDATE erp.inventory_serials
+					SET status = 'shipped', warehouse_id = NULL, updated_at = now()
+					WHERE tenant_id = $1 AND id = $2 AND status = 'in_stock' AND warehouse_id = $3`,
+					shipment.TenantID, serial.ID, shipment.WarehouseID,
+				)
+				if serialErr != nil {
+					return fmt.Errorf("update inventory serial: %w", serialErr)
+				}
+				if tag.RowsAffected() != 1 {
+					return lottrack.ErrSerialUnavailable
+				}
+				if _, serialErr := tx.Exec(ctx, `
+					INSERT INTO erp.inventory_serial_events (
+						id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
+						event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+						occurred_at, created_by
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,'sales_shipment',$8,$9,$10,$11,$11,
+					          ($10::date + time '12:00'),$12)`,
+					uuid.NewString(), shipment.TenantID, serial.ID, serial.SerialNo,
+					line.MaterialID, nullableUUID(serial.BatchID), shipment.WarehouseID,
+					shipment.ID, shipment.Code, shipment.ShipmentDate, line.ID, shipment.CreatedBy,
+				); serialErr != nil {
+					return fmt.Errorf("insert inventory serial event: %w", serialErr)
+				}
+			}
+		}
 	}
 
 	if reservationID != "" {
@@ -627,10 +701,6 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		}
 	}
 
-	shippedMaterialIDs := make([]string, 0, len(shipment.Lines))
-	for _, line := range shipment.Lines {
-		shippedMaterialIDs = append(shippedMaterialIDs, line.MaterialID)
-	}
 	if err := stockalert.Evaluate(ctx, tx, shipment.TenantID, shipment.WarehouseID, shippedMaterialIDs); err != nil {
 		return err
 	}
@@ -876,7 +946,86 @@ func loadShipmentLines(ctx context.Context, q querier, tenantID, shipmentID stri
 		}
 		lines = append(lines, line)
 	}
-	return lines, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := loadShipmentLineLots(ctx, q, tenantID, shipmentID, lines); err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+func loadShipmentLineLots(
+	ctx context.Context,
+	q querier,
+	tenantID, shipmentID string,
+	lines []*domain.ShipmentLine,
+) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	byLine := make(map[string]*domain.ShipmentLine, len(lines))
+	for _, line := range lines {
+		byLine[line.ID] = line
+	}
+
+	batchRows, err := q.Query(ctx, `
+		SELECT t.line_id::text, t.batch_id::text, t.batch_no, t.expiry_date, t.quantity::text
+		FROM erp.inventory_batch_transactions t
+		JOIN erp.inventory_batches b ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
+		WHERE t.tenant_id = $1 AND t.biz_id = $2
+		  AND t.biz_type = 'sales_shipment' AND t.direction = 'out'
+		ORDER BY b.expiry_date ASC NULLS LAST, b.created_at ASC, b.id ASC`,
+		tenantID, shipmentID)
+	if err != nil {
+		return fmt.Errorf("list shipment batch allocations: %w", err)
+	}
+	for batchRows.Next() {
+		var lineID, batchID, batchNo, quantityRaw string
+		var expiry sql.NullTime
+		if scanErr := batchRows.Scan(&lineID, &batchID, &batchNo, &expiry, &quantityRaw); scanErr != nil {
+			batchRows.Close()
+			return fmt.Errorf("scan shipment batch allocation: %w", scanErr)
+		}
+		line := byLine[lineID]
+		if line == nil {
+			continue
+		}
+		line.BatchAllocations = append(line.BatchAllocations, domain.BatchAllocation{
+			BatchID:    batchID,
+			BatchNo:    batchNo,
+			ExpiryDate: nullableTime(expiry),
+			Quantity:   decimal.RequireFromString(quantityRaw),
+		})
+	}
+	if err := batchRows.Err(); err != nil {
+		batchRows.Close()
+		return err
+	}
+	batchRows.Close()
+
+	serialRows, err := q.Query(ctx, `
+		SELECT e.line_id::text, e.serial_no
+		FROM erp.inventory_serial_events e
+		LEFT JOIN erp.inventory_batches b ON b.tenant_id = e.tenant_id AND b.id = e.batch_id
+		WHERE e.tenant_id = $1 AND e.biz_id = $2 AND e.event_type = 'sales_shipment'
+		ORDER BY b.expiry_date ASC NULLS LAST, b.created_at ASC NULLS FIRST, e.serial_no ASC`,
+		tenantID, shipmentID)
+	if err != nil {
+		return fmt.Errorf("list shipment line serials: %w", err)
+	}
+	defer serialRows.Close()
+	for serialRows.Next() {
+		var lineID, serialNo string
+		if scanErr := serialRows.Scan(&lineID, &serialNo); scanErr != nil {
+			return fmt.Errorf("scan shipment line serial: %w", scanErr)
+		}
+		if line := byLine[lineID]; line != nil {
+			line.Serials = append(line.Serials, serialNo)
+		}
+	}
+	return serialRows.Err()
 }
 
 const shipmentLineSelectSQL = `

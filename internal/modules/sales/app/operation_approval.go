@@ -35,8 +35,9 @@ type shipmentApprovalPayload struct {
 }
 
 type shipmentApprovalLinePayload struct {
-	OrderLineID string `json:"order_line_id"`
-	Quantity    string `json:"quantity"`
+	OrderLineID string   `json:"order_line_id"`
+	Quantity    string   `json:"quantity"`
+	Serials     []string `json:"serials,omitempty"`
 }
 
 type returnApprovalPayload struct {
@@ -135,6 +136,7 @@ func decodeShipmentApprovalPayload(raw []byte) (string, ShipInput, error) {
 		lines = append(lines, ShipLineInput{
 			OrderLineID: line.OrderLineID,
 			Quantity:    quantity,
+			Serials:     line.Serials,
 		})
 	}
 	return orderID, ShipInput{

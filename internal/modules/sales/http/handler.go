@@ -22,6 +22,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
@@ -88,8 +89,9 @@ type orderRequest struct {
 }
 
 type shipLineRequest struct {
-	OrderLineID string `json:"order_line_id"`
-	Quantity    string `json:"quantity"`
+	OrderLineID string   `json:"order_line_id"`
+	Quantity    string   `json:"quantity"`
+	Serials     []string `json:"serials"`
 }
 
 type shipRequest struct {
@@ -154,25 +156,34 @@ type orderResponse struct {
 	Lines            []orderLineResponse `json:"lines"`
 }
 
+type batchAllocationResponse struct {
+	BatchID    string  `json:"batch_id"`
+	BatchNo    string  `json:"batch_no"`
+	ExpiryDate *string `json:"expiry_date"`
+	Quantity   string  `json:"quantity"`
+}
+
 type shipmentLineResponse struct {
-	ID              string `json:"id"`
-	OrderLineID     string `json:"order_line_id"`
-	MaterialID      string `json:"material_id"`
-	MaterialName    string `json:"material_name"`
-	Quantity        string `json:"quantity"`
-	UnitPrice       string `json:"unit_price"`
-	TaxRateID       string `json:"tax_rate_id"`
-	TaxRate         string `json:"tax_rate"`
-	Amount          string `json:"amount"`
-	TaxAmount       string `json:"tax_amount"`
-	GrossAmount     string `json:"gross_amount"`
-	BaseAmount      string `json:"base_amount"`
-	BaseTaxAmount   string `json:"base_tax_amount"`
-	BaseGrossAmount string `json:"base_gross_amount"`
-	UnitCost        string `json:"unit_cost"`
-	CostAmount      string `json:"cost_amount"`
-	ReturnedQty     string `json:"returned_qty"`
-	ReturnableQty   string `json:"returnable_qty"`
+	ID              string                    `json:"id"`
+	OrderLineID     string                    `json:"order_line_id"`
+	MaterialID      string                    `json:"material_id"`
+	MaterialName    string                    `json:"material_name"`
+	Quantity        string                    `json:"quantity"`
+	UnitPrice       string                    `json:"unit_price"`
+	TaxRateID       string                    `json:"tax_rate_id"`
+	TaxRate         string                    `json:"tax_rate"`
+	Amount          string                    `json:"amount"`
+	TaxAmount       string                    `json:"tax_amount"`
+	GrossAmount     string                    `json:"gross_amount"`
+	BaseAmount      string                    `json:"base_amount"`
+	BaseTaxAmount   string                    `json:"base_tax_amount"`
+	BaseGrossAmount string                    `json:"base_gross_amount"`
+	UnitCost        string                    `json:"unit_cost"`
+	CostAmount      string                    `json:"cost_amount"`
+	ReturnedQty     string                    `json:"returned_qty"`
+	ReturnableQty   string                    `json:"returnable_qty"`
+	Batches         []batchAllocationResponse `json:"batches,omitempty"`
+	Serials         []string                  `json:"serials,omitempty"`
 }
 
 type shipmentResponse struct {
@@ -788,7 +799,7 @@ func parseShipInput(request shipRequest) (app.ShipInput, error) {
 		if quantityErr != nil {
 			return app.ShipInput{}, quantityErr
 		}
-		lines = append(lines, app.ShipLineInput{OrderLineID: line.OrderLineID, Quantity: quantity})
+		lines = append(lines, app.ShipLineInput{OrderLineID: line.OrderLineID, Quantity: quantity, Serials: line.Serials})
 	}
 	return app.ShipInput{ShipmentDate: shipmentDate, ExchangeRate: exchangeRate, Remark: request.Remark, Lines: lines}, nil
 }
@@ -833,6 +844,14 @@ func parseDate(value string) (time.Time, error) {
 	return time.Parse("2006-01-02", value)
 }
 
+func formatOptionalDate(value *time.Time) *string {
+	if value == nil || value.IsZero() {
+		return nil
+	}
+	formatted := value.Format("2006-01-02")
+	return &formatted
+}
+
 func parsePage(c *gin.Context) (int, int) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
@@ -849,6 +868,10 @@ func parsePage(c *gin.Context) (int, int) {
 }
 
 func (h *Handler) handleError(c *gin.Context, err error) {
+	if status, code, message, ok := lottrack.MapError(err); ok {
+		httpx.Error(c, status, code, message)
+		return
+	}
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "resource not found")
@@ -969,6 +992,15 @@ func toOrderResponse(order *domain.Order) orderResponse {
 func toShipmentResponse(shipment *domain.Shipment) shipmentResponse {
 	lines := make([]shipmentLineResponse, 0, len(shipment.Lines))
 	for _, line := range shipment.Lines {
+		var batches []batchAllocationResponse
+		for _, allocation := range line.BatchAllocations {
+			batches = append(batches, batchAllocationResponse{
+				BatchID:    allocation.BatchID,
+				BatchNo:    allocation.BatchNo,
+				ExpiryDate: formatOptionalDate(allocation.ExpiryDate),
+				Quantity:   allocation.Quantity.String(),
+			})
+		}
 		lines = append(lines, shipmentLineResponse{
 			ID:          line.ID,
 			OrderLineID: line.OrderLineID, MaterialID: line.MaterialID, MaterialName: line.MaterialName,
@@ -981,6 +1013,8 @@ func toShipmentResponse(shipment *domain.Shipment) shipmentResponse {
 			CostAmount:    line.CostAmount.StringFixed(4),
 			ReturnedQty:   line.ReturnedQty.String(),
 			ReturnableQty: line.Quantity.Sub(line.ReturnedQty).String(),
+			Batches:       batches,
+			Serials:       line.Serials,
 		})
 	}
 	invoiceDueDate := ""
