@@ -290,7 +290,7 @@ Wave 3（P2）
 
 **Size:** XL；建议拆成 4D-1（调拨/盘点/预留/预警）和 4D-2（批次/序列号/保质期）。
 
-**进展（2026-12-30）：** Stage 4D-1（同组织调拨、盘点冻结/盘盈亏凭证、销售订单预留、库存预警/Outbox、SDK/OpenAPI 1.10.0/前端及 Stage 3B–4D-1 回归）已完成并通过规格/质量复审；批次/序列号/保质期（4D-2）尚未开始。实现详见 `docs/superpowers/specs/2026-12-30-stage-4d1-inventory-operations-design.md`、`docs/superpowers/plans/2026-12-30-stage-4d1-inventory-operations.md` 与 `docs/reports/2026-12-30-stage-4d1-inventory-operations.md`；尚未完成验收项仅剩“批次/序列号可从收货追溯到发货/退货”（4D-2）。
+**进展（2026-12-30）：** Stage 4D-1（同组织调拨、盘点冻结/盘盈亏凭证、销售订单预留、库存预警/Outbox、SDK/OpenAPI 1.10.0/前端及 Stage 3B–4D-1 回归）与 Stage 4D-2（物料批次/序列号/保质期标记、批次余额/流水、序列号档案/事件、FEFO/FIFO 发货分配、销售/采购退货恢复与扣减、批次/序列号/追溯 API、跟踪物料调拨与非零盘点拦截、SDK/OpenAPI 1.11.0/前端批次追溯页及 Stage 3B–4D-2 回归）均已完成并通过规格/质量复审；本阶段验收项已全部满足。实现详见 `docs/superpowers/specs/2026-12-30-stage-4d1-inventory-operations-design.md`、`docs/superpowers/plans/2026-12-30-stage-4d1-inventory-operations.md`、`docs/reports/2026-12-30-stage-4d1-inventory-operations.md`、`docs/superpowers/specs/2026-12-30-stage-4d2-batch-serial-shelf-life-design.md`、`docs/superpowers/plans/2026-12-30-stage-4d2-batch-serial-shelf-life.md` 与 `docs/reports/2026-12-30-stage-4d2-batch-serial-shelf-life.md`。后续阶段为 4E/4F/4G/4H。
 
 **Risks:**
 - 库存锁顺序与死锁；与销售发货/采购收货并发。

@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开 + Stage 4D-1 库存作业（调拨/盘点冻结与盘盈亏/订单预留/库存预警）+ Stage 4D-2 批次/序列号/保质期（FEFO/FIFO 分配、销售/采购退货恢复、批次/序列号/追溯查询、跟踪物料调拨与盘点拦截）。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -322,6 +322,14 @@ pnpm test:api:stage4c
 # Stage 4C-2A/4C-2B API integration test (monthly cost close, period lock, variance carry-forward)
 # Resets its dedicated mlf_erp_stage4c2_test database and runs Stage 4C + 4C2 + 4C2B in one pass.
 pnpm test:api:stage4c2
+
+# Stage 4D-1 API integration test (transfers, stocktakes, reservations, stock alerts)
+# Resets its dedicated mlf_erp_stage4d1_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4d1
+
+# Stage 4D-2 API integration test (batches, serials, shelf life, FEFO/FIFO, traceability)
+# Resets its dedicated mlf_erp_stage4d2_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4d2
 
 # Docker
 docker build -f deploy/docker/api.Dockerfile -t mlf-erp/api:dev .

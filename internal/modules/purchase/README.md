@@ -145,6 +145,16 @@ tax      = gross - net
 - 收货/退货成功写入库存后，在同一事务内调用 `stockalert.Evaluate` 评估该仓库物料的库存预警并写 Outbox 事件（阈值触发/解决、活动预警去重抑制）。
 - 无匹配审批流程或审批执行时同样适用冻结检查与预警评估；审批失败/回滚不产生预警事件。
 
+## 批次 / 序列号 / 保质期（Stage 4D-2）
+
+- 收货行新增 `batch_no`、`production_date`、`expiry_date`、`serials`。批次管理物料必须提供 `batch_no`，非批次管理物料提交批次或日期返回 400 `BATCH_INVALID`；序列号管理物料必须提供 `serials` 且数量为整数并等于收货数量，否则 400 `SERIAL_INVALID`；非序列号管理物料提交 `serials` 同样 400。
+- 批次日期由 `internal/platform/lottrack.ResolveBatchDates` 归一化为 UTC 日期：提供生产日期、物料 `shelf_life_days > 0` 且未填到期日时自动计算到期日；到期日早于生产日期或保质期物料无法计算到期日返回 400 `BATCH_INVALID`。相同物料+批次号再次收货时缺失日期自动补全；已有日期/状态（`blocked`）冲突返回 409 `BATCH_CONFLICT`。重复序列号返回 409 `SERIAL_EXISTS`。
+- 收货事务在同一事务中写入 `inventory_batch_balances`/`inventory_batch_transactions`（`in/purchase_receipt`，`line_id=original_line_id=收货行`）以及 `inventory_serials`/`inventory_serial_events`（`purchase_receipt`）；失败整体回滚，无批次/序列号/库存/应付/凭证副作用。响应行返回 `batch_id/batch_no/production_date/expiry_date/serials`，收货列表同样加载批次字段与序列号。
+- 采购退货行可选 `serials`：序列号管理必填且数量等于整数退货数量；序列号须在库、当前仓、物料匹配且最近事件为原收货行 `purchase_receipt`，否则 409 `SERIAL_UNAVAILABLE`；批次管理按原收货行 `batch_id` 锁定批次余额并扣减（`on_hand >= qty` 否则 409 `INSUFFICIENT_BATCH_STOCK`，过期批次允许退回），写 `out/purchase_return` 批次流水（`line_id=退货行`、`original_line_id=原收货行`）；序列号置 `returned_to_supplier` 并写 `purchase_return` 事件。退货响应行返回 `serials`。
+- 退货事务先按物料排序锁定聚合库存余额，再锁定序列号/批次余额，与发货事务锁顺序一致；跟踪物料仍受盘点冻结与成本期间关闭约束，失败整体回滚。
+- 审批载荷 `receiptApprovalLine`/`purchaseReturnApprovalLine` 增加 `batch_no/production_date/expiry_date/serials`（`omitempty` 兼容旧载荷），审批执行复用同一仓储逻辑。
+- 采购退货仍先校验 `OVER_RETURN`（原收货行可退数量）与聚合库存/成本，再校验批次可扣减量；成本计算、凭证和贷项规则不变。接口测试见 `pnpm test:api:stage4d2`。
+
 ## 状态机
 
 ```text

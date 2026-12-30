@@ -262,6 +262,45 @@
 - `GET /api/v1/inventory/alerts` 支持 `status`（active/resolved）、`alert_type`（low/high）、`warehouse_id`、`material_id`；默认活动预警优先、触发时间倒序。审计 `inventory.alert_rule.save`。
 - 错误码：`CROSS_ORG_TRANSFER`、`TRANSFER_INVALID`、`STOCKTAKE_INVALID`、`RESERVATION_INVALID`、`ALERT_RULE_INVALID`（400）；`INSUFFICIENT_STOCK`、`WAREHOUSE_FROZEN`、`STOCKTAKE_IN_PROGRESS`、`STOCKTAKE_STALE`、`INVALID_STATUS`、`RESERVATION_EXISTS`、`COST_PERIOD_CLOSED`、`PERIOD_CLOSED`、`CONFLICT`（409）。
 
+## 批次 / 序列号 / 保质期与追溯（Stage 4D-2）
+
+### 数据模型（迁移 36）
+
+- `erp.materials` 增加 `batch_managed`、`serial_managed`、`shelf_life_days`（默认 `false/false/0`；标记创建后不可变，`shelf_life_days > 0` 必须批次管理）。
+- `erp.inventory_batches`：物料级批次主数据（批次号按物料唯一、生产日期、到期日、状态 `active/blocked`、日期范围检查）；`erp.inventory_batch_balances`：仓库×物料×批次在手余额（`on_hand >= 0`）。
+- `erp.inventory_batch_transactions`：批次流水（`direction=in/out`；`biz_type=purchase_receipt/sales_shipment/sales_return/purchase_return`；记录 `line_id` 当前业务行、`original_line_id` 原收货/发货行、批次号与到期日快照；`occurred_at` 为单据日期 12:00）。
+- `erp.inventory_serials`：序列号档案（状态 `in_stock/shipped/returned_to_supplier`，在库时记录仓库与所属批次）；`erp.inventory_serial_events`：序列号事件（同四类业务，`line_id/original_line_id` 关联）。
+- `erp.purchase_receipt_lines` 增加 `batch_id/batch_no/production_date/expiry_date`；新增权限 `inventory.batch.read`（迁移 36 授予 admin，`cmd/seed` 同步）。Down 在存在任一新的批次/序列号数据时拒绝。
+- 不变量：跟踪物料同仓 `SUM(inventory_batch_balances.on_hand) = inventory_balances.on_hand`；序列号在库数量与跟踪库存一致。
+
+### 物料跟踪属性
+
+- `POST/PUT /api/v1/masterdata/materials` 支持 `batch_managed`、`serial_managed`、`shelf_life_days`，列表/详情返回这些字段；非跟踪物料默认 `false/false/0`，旧收货/发货/退货流程不变。
+- `batch_managed`、`serial_managed` 创建后修改返回 400 `BAD_REQUEST`；`shelf_life_days < 0` 或 `> 0` 且非批次管理返回 400 `BAD_REQUEST`。
+
+### 收货、发货、退货与守卫
+
+- 采购收货行可选 `batch_no/production_date/expiry_date/serials`：批次日期按生产日期+保质期计算到期日，已有批次缺失日期自动补全，日期/状态冲突返回 409 `BATCH_CONFLICT`；重复序列号 409 `SERIAL_EXISTS`；数量与序列号个数不符/非整数/空值/重复 400 `SERIAL_INVALID`。写批次余额/入库流水、序列号档案（`in_stock`）与收货事件；失败整体回滚；响应行返回批次字段与 `serials`。
+- 销售发货行可选 `serials`：批次管理按 **FEFO**（`expiry_date ASC NULLS LAST, batch.created_at ASC, batch.id ASC`）消耗 `expiry_date >= shipment_date` 的批次，同到期日按批次建立 FIFO；过期批次不自动发货，仅剩过期批次覆盖数量返回 409 `BATCH_EXPIRED`，其余批次不足 409 `INSUFFICIENT_BATCH_STOCK`。序列号管理支持显式 `serials`（在库、当前仓、批次未过期、数量等于整数发货数量）或按批次 FEFO 自动选择在库序列号；不可用 409 `SERIAL_UNAVAILABLE`，库存/序列号不足 409 `INSUFFICIENT_STOCK`。响应行返回 `batches` 分配与 `serials`；发货单列表/详情加载相同分配。
+- 销售退货：序列号物料必须提供 `serials`（数量等于整数退货数量）；序列号须 `shipped` 且最近事件为原发货行 `sales_shipment`。批次按原发货行 `sales_shipment out` 流水扣除既有 `sales_return in` 已退数量后按原分配顺序恢复（序列号按所属批次恢复），超可退余量返回 409 `SERIAL_UNAVAILABLE`/`INSUFFICIENT_BATCH_STOCK`。写 `in/sales_return` 批次流水与 `sales_return` 序列号事件（`original_line_id=原发货行`），序列号恢复 `in_stock` 并回到退货仓。
+- 采购退货：序列号物料必须提供 `serials`；序列号须 `in_stock`、当前仓、最近事件为原收货行 `purchase_receipt`；批次管理从原收货行批次扣减（守卫 `on_hand >= qty`，否则 409 `INSUFFICIENT_BATCH_STOCK`），过期批次允许退回供应商；写 `out/purchase_return` 流水与 `purchase_return` 事件，序列号置 `returned_to_supplier`。
+- 发货/收货/退货审批载荷携带 `batch_no/production_date/expiry_date/serials` 且 `omitempty` 兼容旧载荷，执行复用同一仓储逻辑。
+- 调拨任一跟踪物料行返回 409 `TRACKED_MATERIAL_UNSUPPORTED`（整单回滚）；盘点提交跟踪物料差异非零返回 409 `TRACKED_MATERIAL_UNSUPPORTED` 并保持 `counting`，零差异允许且不写批次流水；成本调整允许，仅更新 `avg_cost`。
+- 跟踪物料聚合余额与批次余额在同一事务更新，发货/退货按物料排序先锁聚合余额、再锁序列号/批次余额；冻结/成本期间/幂等约束保持有效。
+
+### 批次/序列号/追溯 API
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/inventory/batches` | `inventory.batch.read` | 批次库存余额；筛选 `material_id`、`warehouse_id`、`keyword`、`expired`（true/false）、`expiry_before`（YYYY-MM-DD，`expiry_date <=`）；按 `expiry_date ASC NULLS LAST, batch_no, warehouse code` 排序；返回 `batch_id/tenant_id/material_id/material_code/material_name/batch_no/production_date/expiry_date/status/warehouse_id/warehouse_name/on_hand(6位)/expired/created_at/updated_at`；按仓库组织数据范围过滤 |
+| GET | `/api/v1/inventory/serials` | `inventory.batch.read` | 序列号列表；筛选 `material_id`、`warehouse_id`、`batch_id`、`status`（`in_stock/shipped/returned_to_supplier`）、`keyword`；按 `serial_no` 排序；`batch_id/batch_no/warehouse_id` 可为 `null`，`warehouse_name` 空串；按物料组织数据范围过滤 |
+| GET | `/api/v1/inventory/traceability` | `inventory.batch.read` | `batch_id` 与 `serial_no` 必须且只能提供一个（否则 400 `BAD_REQUEST`，不存在 404 `NOT_FOUND`）；返回 `batch`/`serial` 信息与按 `occurred_at ASC, id ASC` 排序的 `movements`（`source`、`event_type`、`direction`、仓库、数量 6 位、批次/到期日、序列号、`biz_id/biz_code/biz_date`、`line_id/original_line_id`、`occurred_at`） |
+
+- `expired` 以当前 UTC 日期计算：`expiry_date < 今天`；`expired=false` 包含空到期日。
+- 错误码：`BATCH_INVALID`/`SERIAL_INVALID` 400；`BATCH_CONFLICT`、`BATCH_EXPIRED`、`SERIAL_EXISTS`、`SERIAL_UNAVAILABLE`、`INSUFFICIENT_BATCH_STOCK`、`TRACKED_MATERIAL_UNSUPPORTED` 409。
+- 幂等：采购收货/销售发货/退货仍受 `Idempotency-Key` 保护，重放不重复创建批次/流水/序列号事件。
+- 前端新增 `/inventory/batches`“批次与追溯”页（批次库存/序列号/追溯查询三个页签），路由/菜单受 `inventory.batch.read` 控制；物料页增加批次/序列号/保质期字段，采购收货、销售发货、采购退货、销售退货弹窗增加可选批次/序列号输入；SDK/OpenAPI 1.11.0 同步。
+
 ## 负库存策略
 
 - **禁止负库存**：`on_hand`、`reserved`、`available` 均不得为负；数据库约束保留。
@@ -275,6 +314,9 @@
 |---|---|---|
 | GET | `/api/v1/inventory/balances` | `inventory.balance.read` |
 | GET | `/api/v1/inventory/transactions` | `inventory.transaction.read` |
+| GET | `/api/v1/inventory/batches` | `inventory.batch.read` |
+| GET | `/api/v1/inventory/serials` | `inventory.batch.read` |
+| GET | `/api/v1/inventory/traceability` | `inventory.batch.read` |
 | GET | `/api/v1/inventory/cost-adjustments` | `inventory.cost.read` |
 | POST | `/api/v1/inventory/cost-adjustments` | `inventory.cost.write` |
 | GET | `/api/v1/inventory/cost-adjustments/:id` | `inventory.cost.read` |
@@ -297,7 +339,7 @@
 | GET/POST | `/api/v1/inventory/alert-rules` | `inventory.alert.read` / `inventory.alert.write` |
 | GET | `/api/v1/inventory/alerts` | `inventory.alert.read` |
 
-- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。迁移 30 新增 `inventory.cost.close`，用于关闭/重开成本期间。迁移 35 新增 `inventory.transfer/stocktake/reservation/alert.read/write` 并为 admin 授权；本阶段新写接口全部加入 `Idempotency.DefaultProtectedPaths`。
+- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。迁移 30 新增 `inventory.cost.close`，用于关闭/重开成本期间。迁移 35 新增 `inventory.transfer/stocktake/reservation/alert.read/write` 并为 admin 授权；本阶段新写接口全部加入 `Idempotency.DefaultProtectedPaths`。迁移 36 新增 `inventory.batch.read` 并为 admin 授权（`cmd/seed` 同步），用于批次/序列号/追溯只读查询。
 - 读取按租户和数据范围过滤；成本调整写入要求当前租户、可访问组织，并写审计。
 - 编码规则：`cost_adjustment` -> `CA`，日期 `yyyyMMdd`，4 位日重置；GL 凭证继续使用 `gl_voucher`。
 
@@ -308,6 +350,7 @@
 - 子测试覆盖估值基线、成本上调/下调、多行净额 0、校验、期间关闭回滚、权限、幂等、估值/COGS 筛选、负库存、销售/采购退货、租户/数据范围、列表/详情契约。
 - `pnpm test:api:stage4c2` 使用专用库 `mlf_erp_stage4c2_test`，API 端口 18099，一次重置后运行 Stage 4C + 4C2 + 4C2B：`TestStage4C2` 10 个子测试覆盖关闭快照数学、试算平衡独立 GL 核对、幂等、期间锁账、重开原因、列表/详情、权限、未来月份/GL 关闭、COGS 来源、重开重算和空期间 `lines: []`；`TestStage4C2B` 7 个子测试覆盖差异自动结转（负/正方向）、重开冲回、再次关闭新差异凭证、关闭幂等、零差异无凭证、权限/错误和清理后 GL 平衡。
 - `pnpm test:api:stage4d1` 使用专用库 `mlf_erp_stage4d1_test`、API 端口 18103，运行 `TestStage4D1` 10 个顶层子测试：调拨成功/加权平均/双向流水/无 GL/幂等；调拨校验/原子性/预留保护/跨组织；盘点冻结/盘盈亏/凭证/对账/零差异/取消；盘点校验回滚/预留保护/关闭成本期间与 GL 期间；盘点冻结下销售/采购退货拒绝；预留生命周期/拒绝超卖/部分发货消耗/legacy 订单/同物料多行；预留释放/订单取消释放/冻结/校验/释放幂等；预警规则/阈值触发/去重/恢复/重新触发/停用/调拨、预留与盘点提交评估；规则校验/过滤；并发调拨/并发盘点/并发预留/并发规则保存与发货/幂等回放/15 端点权限/审计。
+- `pnpm test:api:stage4d2` 使用专用库 `mlf_erp_stage4d2_test`、API 端口 18104，运行 `TestStage4D2` 8 个顶层子测试：物料跟踪字段校验/旧流程兼容；批次收货日期计算/补全冲突/查询过滤；FEFO/FIFO（含同到期日 FIFO、空到期日）与过期批次拦截；序列号全生命周期（自动/显式发货、销售/采购退货、序列号+批次、仅序列号、追溯时间线）；批次销售退货恢复与采购退货扣减/库存不足；追溯校验/403/401；跟踪物料调拨/非零盘点拦截、零差异盘点与成本调整；冻结/期间关闭/幂等回放/并发批次与序列号防超卖。
 
 ## 已知限制
 
@@ -325,6 +368,8 @@
 - 库存作业并发控制：库存写事务在 `stockfreeze.EnsureUnfrozen` 中持有仓库共享事务 advisory lock 直到提交；盘点创建持有仓库排他事务 advisory lock 后先插入 `counting` 头（若同仓盘点正在提交，`counting` 唯一索引会等待其提交），再读取余额快照并写行，关闭检查冻结/快照提交竞态；预警评估与规则保存对 `(tenant, warehouse, material)` 使用同一事务 advisory lock 串行化（锁 key 中的 UUID 规范化为小写），避免规则保存与库存变动并发漏判。
 - 移动平均按 6 位均价与 4 位金额逐行舍入；目标仓 `avg_cost` 保留 6 位后，其估值增量与按 `quantity * 源仓均价` 计算的流水金额之间可能出现与目标仓在库数量成比例的舍入差（上界约 `0.5 × new_on_hand × 1e-6 + 0.0001`，大批量高精度成本下可能超过 0.01 对账容差），沿用既有采购收货/退货移动平均口径；本阶段不改变存货计价模型，调拨不生成 GL。
 - 物料同组织校验与既有采购/销售订单校验（仅按数据范围校验，不比较物料与仓库组织）不完全一致；若历史数据存在跨组织物料/仓库库存，调拨与预警规则会返回 404，需先完成主数据/历史数据整理，本阶段不做自动回填或放宽。
-- 批次/序列号/保质期/FEFO 在 Stage 4D-2，尚未实现。
+- 批次/序列号仅支持物料级批次与仓库级批次余额；不支持跨批次成本层/批次级 GL（存货成本仍按物料移动平均），也不支持调拨/盘点分配批次（跟踪物料调拨和非零盘点直接返回 `TRACKED_MATERIAL_UNSUPPORTED`，零差异盘点允许）。
+- 批次状态 `blocked` 仅为数据库预留，本阶段无手工批次 CRUD/封禁 API；批次仅由采购收货自动建档，过期批次不自动预警/报废/写 Outbox，仅查询返回 `expired` 且发货自动排除；不实现序列号拆并/换货/维修/质保、GS1 解析、多级包装。
+- 序列号事件和批次流水使用单据日期 12:00 作为 `occurred_at`；同日多事件在追溯时间线中按 `occurred_at, id` 排序，时间相同则次序由事件 ID 决定（业务单据号/行 ID 保留在事件字段中）。
 - 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户断言覆盖，不是双租户端到端测试。
 - 成本调整不提供编辑/删除/草稿；更正需要反向调整。

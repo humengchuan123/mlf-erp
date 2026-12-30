@@ -173,9 +173,18 @@ draft → submitted → approved → partially_shipped → shipped
 - 销售发货与销售退货在库存写入前调用 `stockfreeze.EnsureUnfrozen`，冻结时返回 409 `WAREHOUSE_FROZEN` 且无单据/库存/发票/凭证副作用；成功写入后在同一事务内调用 `stockalert.Evaluate` 评估库存预警/Outbox 事件。
 - 前端发货弹窗先按订单查询 active 预留头，再调用预留详情接口读取明细行，将本方剩余预留计入可发数量校验（`available + 本方预留`），避免误拦截本方预留库存；缺少 `inventory.reservation.read` 权限时容忍读取失败并按未含本方预留的可用量展示，不阻断发货弹窗；后端仍为权威校验。
 
+## 批次 / 序列号 / 保质期（Stage 4D-2）
+
+- 发货行可选 `serials`；非序列号管理物料提交 `serials` 返回 400 `SERIAL_INVALID`。序列号管理物料数量须为整数；显式提供时数量须等于序列号个数，序列号须为当前仓在库且所属批次未过期，否则 400 `SERIAL_INVALID` / 409 `SERIAL_UNAVAILABLE` / `BATCH_EXPIRED`；未显式提供时按批次 FEFO 顺序自动选取在库序列号，不足返回 409 `INSUFFICIENT_STOCK`（仅剩过期批次返回 `BATCH_EXPIRED`）。
+- 批次管理物料（非序列号）发货自动 FEFO/FIFO 分配：锁定未过期且 `on_hand > 0` 的批次，按 `expiry_date ASC NULLS LAST, batch.created_at ASC, batch.id ASC` 消耗；过期批次不参与自动发货，仅剩过期批次覆盖发货数量时返回 409 `BATCH_EXPIRED`，其余不足返回 409 `INSUFFICIENT_BATCH_STOCK`。序列号+批次双管理按所选序列号所属批次汇总扣减。
+- 发货事务保持既有订单/预留/成本/金额/发票/GL 流程，同时扣减批次余额、写 `out/sales_shipment` 批次流水（`line_id=original_line_id=发货行`）、更新序列号为 `shipped` 且清空仓库、写 `sales_shipment` 序列号事件；响应行返回 `batches:[{batch_id,batch_no,expiry_date,quantity}]` 与 `serials`，发货单列表/详情加载相同分配。
+- 销售退货行可选 `serials`：序列号管理必填且数量等于整数退货数量；序列号须为 `shipped` 且最近事件为原发货行的 `sales_shipment`（`line_id=原发货行`），否则 409 `SERIAL_UNAVAILABLE`。批次恢复按原发货行 `sales_shipment out` 流水扣除既有 `sales_return in` 已退数量后按原分配顺序恢复（序列号按所属批次恢复并校验不超可退余量），写 `in/sales_return` 批次流水与 `sales_return` 序列号事件（`line_id=退货行`、`original_line_id=原发货行`），序列号恢复 `in_stock` 并回到退货仓。响应行返回 `serials`。
+- 退货事务先按物料排序锁定聚合库存余额，再锁定序列号/批次余额；冻结/期间锁/成本/贷项/GL 规则保持 4D-1 及既有行为，失败整体回滚。
+- 审批载荷行增加 `serials`（`omitempty`）并保持旧载荷兼容；执行路径复用同一仓储逻辑。
+- 前端销售订单发货弹窗增加可选序列号输入，发货单退货弹窗增加序列号输入；新增批次追溯页 `/inventory/batches` 查看发货/退货时间线。接口测试见 `pnpm test:api:stage4d2`。
+
 ## 后续
 
 - 报价、价格协议、折扣、客户信用。
-- 批次/序列号、保质期、FEFO/FIFO（Stage 4D-2）。
-- 批次/序列号追溯、预留审批与自动预留策略。
+- 批次/序列号追溯增强（客户/批次报告）、预留审批与自动预留策略。
 - 事件 Outbox 投递 worker。
