@@ -199,6 +199,10 @@ func main() {
 	inventoryHandler := inventoryhttp.NewHandler(inventoryService, log)
 	inventoryHandler.Register(protected)
 
+	inventoryBatchRepository := inventorypostgres.NewBatchRepository(db)
+	inventoryBatchService := inventoryapp.NewBatchService(inventoryBatchRepository)
+	inventoryhttp.RegisterBatches(protected, inventoryBatchService, log)
+
 	inventoryCostRepository := inventorypostgres.NewCostRepository(db)
 	inventoryCostService := inventoryapp.NewCostService(inventoryCostRepository, codeRuleService)
 	inventoryhttp.RegisterCost(protected, inventoryCostService, auditService, log)
