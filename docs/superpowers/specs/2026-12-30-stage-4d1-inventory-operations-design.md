@@ -127,7 +127,7 @@
 - `POST /api/v1/inventory/stocktakes/:id/post`：body `{lines:[{material_id, counted_qty}]}`（行可省略；只允许盘点单内物料、数量 ≥0、6 位小数、无重复；未提交行按 `system_qty`）；受 `Idempotency-Key` 保护；成功 200。
 - `POST /api/v1/inventory/stocktakes/:id/cancel`：仅 `counting` 可取消，成功 200；释放冻结且不产生库存/GL 变动。
 
-创建事务：`costperiod.EnsureOpen(stocktake_date)`（盘点日期用于后续过账/成本期间锁；也校验日期不晚于当前）→ 校验仓库存在/数据范围 → `stockfreeze.LockWarehouseForStocktake` 获取仓库排他事务 advisory lock（所有库存写事务在 `stockfreeze.EnsureUnfrozen` 中持有同仓库共享锁直到提交，二者串行化，保证快照不被并发写入穿插）→ 读取该仓库 `on_hand > 0 OR reserved > 0` 余额行（无可用余额行返回 400 `STOCKTAKE_INVALID`）→ 插入头（唯一 counting 冲突/已有 counting 仓库 → 409 `STOCKTAKE_IN_PROGRESS`）→ 复制余额到行（`system_qty=on_hand`, `counted_qty=system_qty`, `unit_cost=avg_cost`, `diff=0`, `diff_amount=0`）→ 提交；审计 `inventory.stocktake.create`。
+创建事务：`costperiod.EnsureOpen(stocktake_date)`（盘点日期用于后续过账/成本期间锁；也校验日期不晚于当前）→ 校验仓库存在/数据范围 → `stockfreeze.LockWarehouseForStocktake` 获取仓库排他事务 advisory lock（所有库存写事务在 `stockfreeze.EnsureUnfrozen` 中持有同仓库共享锁直到提交，二者串行化，保证快照不被并发写入穿插）→ 插入头（唯一 counting 冲突/已有 counting 仓库 → 409 `STOCKTAKE_IN_PROGRESS`；若同仓另有盘点正在提交，插入会等待其提交后再继续）→ 读取该仓库 `on_hand > 0 OR reserved > 0` 余额行（无可用余额行返回 400 `STOCKTAKE_INVALID`，事务回滚头）→ 复制余额到行（`system_qty=on_hand`, `counted_qty=system_qty`, `unit_cost=avg_cost`, `diff=0`, `diff_amount=0`）→ 提交；审计 `inventory.stocktake.create`。
 
 提交事务：
 1. 锁定盘点单 `FOR UPDATE`（租户/数据范围）；仅 `counting` 可提交，否则 409 `INVALID_STATUS`；校验已提交行（未知物料/重复/负数量 → 400 `STOCKTAKE_INVALID`）。
