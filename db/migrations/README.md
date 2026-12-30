@@ -35,7 +35,7 @@
 - `000033_payment_unallocate_approval`：审批流程/请求文档类型增加 `payment_unallocate`；新增收付款反核销审批意图表 `finance_payment_unallocation_requests`（待审批/已执行/已拒绝/已取消、同收付款最多一个待审批部分唯一索引、收付款外键）。Down 在存在待审批意图或 `payment_unallocate` 审批流程/审批请求数据时拒绝执行。
 - `000034_operation_approval`：审批流程/请求文档类型增加 `sales_shipment`、`purchase_receipt`、`sales_return`、`purchase_return`、`gl_period_reopen`、`cost_period_reopen`；新增通用审批操作意图表 `approval_operation_requests`（payload/金额/原因、状态 `pending_approval/executed/rejected/cancelled`、同一 `(tenant_id, document_type, source_id)` 最多一个待审批意图的部分唯一索引）。Down 在存在操作意图行或新 6 类型审批流程/审批请求数据时拒绝执行，否则删除表并恢复迁移 33 的文档类型 CHECK。
 - `000035_inventory_operations`：库存余额增加 `available = on_hand - reserved` 检查约束；新增调拨头/行、盘点头/行（同仓最多一个 `counting` 部分唯一索引）、销售订单预留头/行（同订单最多一个 `active` 部分唯一索引）、预警规则和库存预警（同规则/方向最多一个 `active` 部分唯一索引）表；新增 `inventory.transfer/stocktake/reservation/alert.read/write` 权限、`inventory_transfer/inventory_stocktake/inventory_reservation` 编码规则及 `inventory_gain_loss -> 6402` 科目映射。Down 在存在任一库存作业或预警数据时拒绝执行。
-- `000036_batch_serial_shelf_life`：物料增加 `batch_managed/serial_managed/shelf_life_days`；新增批次主数据、库存批次余额、批次流水（收货/发货/销售退货/采购退货，记录业务行与原始行 ID）、序列号主档与序列号事件表；`purchase_receipt_lines` 增加批次与生产/到期日列；新增 `inventory.batch.read` 权限并授权 admin。Down 在存在任一新的批次/序列号数据时拒绝执行。
+- `000036_batch_serial_shelf_life`：物料增加 `batch_managed/serial_managed/shelf_life_days`；新增批次主数据、库存批次余额、批次流水（收货/发货/销售退货/采购退货，记录业务行/原始行 ID 与 `allocation_seq` 批次分配顺序）、序列号主档与序列号事件表（`serial_seq` 序列号顺序）；`purchase_receipt_lines` 增加批次与生产/到期日列；新增 `inventory.batch.read` 权限并授权 admin。Down 在存在任一新的批次/序列号数据时拒绝执行。
 - 迁移由 `cmd/migrate` 执行，使用 `golang-migrate`，SQL 文件通过 `embed` 打进二进制。
 - 所有业务表遵循 `tenant_id` 非空、唯一键带租户、外键尽量带租户的原则。
 
