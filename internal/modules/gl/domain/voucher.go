@@ -32,6 +32,7 @@ const (
 	VoucherTypeCostAdjustment              = "cost_adjustment"
 	VoucherTypeCostPeriodVariance          = "cost_period_variance"
 	VoucherTypeCostPeriodVarianceReversal  = "cost_period_variance_reversal"
+	VoucherTypeStocktake                   = "stocktake"
 
 	SourceTypeManual                      = "manual"
 	SourceTypeSalesShipment               = "sales_shipment"
@@ -54,6 +55,7 @@ const (
 	SourceTypeCostAdjustment              = "cost_adjustment"
 	SourceTypeCostPeriodVariance          = "cost_period_variance"
 	SourceTypeCostPeriodVarianceReversal  = "cost_period_variance_reversal"
+	SourceTypeStocktake                   = "stocktake"
 )
 
 type Voucher struct {
