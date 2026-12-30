@@ -189,6 +189,20 @@ func filterValue(resource string, value any, access Access) (any, bool) {
 					continue
 				}
 			}
+			// Credit-note refunds carry a bank reference that shares the
+			// finance.payment.reference sensitivity.
+			if resource == "finance.invoice" && key == "reference" {
+				switch access.ReadMode("finance.payment", "reference") {
+				case ReadDeny:
+					delete(typed, key)
+					changed = true
+					continue
+				case ReadMask:
+					typed[key] = MaskedValue
+					changed = true
+					continue
+				}
+			}
 			if next, childChanged := filterValue(resource, child, access); childChanged {
 				typed[key] = next
 				changed = true

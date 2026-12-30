@@ -218,6 +218,141 @@ check(
 )
 check(sdk.getPermissionVersion() === 51, `version after new-session drain = ${sdk.getPermissionVersion()}, want 51`)
 
+// 6. Lower-version session replacement cancels the old in-flight target and
+// ignores its stale pending version.
+sdk.setPermissionVersion(40)
+const lowerCalls = []
+let releaseLower
+let resolveLowerStarted
+const lowerStarted = new Promise((resolveStarted) => {
+  resolveLowerStarted = resolveStarted
+})
+sdk.setPermissionVersionHandler(async (version) => {
+  lowerCalls.push(version)
+  if (version === 41) {
+    resolveLowerStarted()
+    await new Promise((resolveRelease) => {
+      releaseLower = resolveRelease
+    })
+  }
+})
+pendingResponses.push(() => jsonResponse({ ok: 'lower-old' }, 41))
+const lowerRequest = sdk.api.get('/lower-old')
+await withTimeout(lowerStarted, 'lower-version old handler start')
+sdk.setPermissionVersion(1)
+releaseLower()
+try {
+  await withTimeout(lowerRequest, 'lower-version old request')
+} catch (error) {
+  failures.push(`lower-version old request failed: ${error.message}`)
+}
+await new Promise((resolveTick) => setTimeout(resolveTick, 0))
+check(lowerCalls.join(',') === '41', `lower-version handler calls = ${lowerCalls.join(',')}, want 41`)
+check(sdk.getPermissionVersion() === 1, `version after lower replacement = ${sdk.getPermissionVersion()}, want 1`)
+
+// 7. Equal-version session replacement cancels the in-flight old handler and
+// prevents it from committing its target.
+sdk.setPermissionVersion(40)
+const equalCalls = []
+let releaseEqual
+let resolveEqualStarted
+const equalStarted = new Promise((resolveStarted) => {
+  resolveEqualStarted = resolveStarted
+})
+sdk.setPermissionVersionHandler(async (version) => {
+  equalCalls.push(version)
+  if (version === 41) {
+    resolveEqualStarted()
+    await new Promise((resolveRelease) => {
+      releaseEqual = resolveRelease
+    })
+  }
+})
+pendingResponses.push(() => jsonResponse({ ok: 'equal-old' }, 41))
+const equalRequest = sdk.api.get('/equal-old')
+await withTimeout(equalStarted, 'equal-version old handler start')
+sdk.setPermissionVersion(40)
+releaseEqual()
+try {
+  await withTimeout(equalRequest, 'equal-version old request')
+} catch (error) {
+  failures.push(`equal-version old request failed: ${error.message}`)
+}
+await new Promise((resolveTick) => setTimeout(resolveTick, 0))
+check(equalCalls.join(',') === '41', `equal-version handler calls = ${equalCalls.join(',')}, want 41`)
+check(sdk.getPermissionVersion() === 40, `version after equal replacement = ${sdk.getPermissionVersion()}, want 40`)
+
+// 8. A failed old-session handler still drains a pending new-session version.
+sdk.setPermissionVersion(60)
+const failureCalls = []
+let releaseFailure
+let resolveFailureStarted
+let resolveRetryHandler
+const failureStarted = new Promise((resolveStarted) => {
+  resolveFailureStarted = resolveStarted
+})
+const retryHandlerStarted = new Promise((resolveStarted) => {
+  resolveRetryHandler = resolveStarted
+})
+sdk.setPermissionVersionHandler(async (version) => {
+  failureCalls.push(version)
+  if (version === 61) {
+    resolveFailureStarted()
+    await new Promise((resolveRelease) => {
+      releaseFailure = resolveRelease
+    })
+    throw new Error('old session refresh failed')
+  }
+  if (version === 71) {
+    resolveRetryHandler()
+  }
+})
+pendingResponses.push(() => jsonResponse({ ok: 'old-failing' }, 61))
+const oldFailingRequest = sdk.api.get('/old-failing')
+await withTimeout(failureStarted, 'old failing handler start')
+sdk.setPermissionVersion(70)
+pendingResponses.push(() => jsonResponse({ ok: 'new-after-failure' }, 71))
+const newAfterFailureRequest = sdk.api.get('/new-after-failure')
+releaseFailure()
+try {
+  await withTimeout(retryHandlerStarted, 'new-session drain after old failure')
+  await withTimeout(
+    Promise.all([oldFailingRequest, newAfterFailureRequest]),
+    'old failure/new-session requests'
+  )
+} catch (error) {
+  failures.push(`old failure/new-session refresh failed: ${error.message}`)
+}
+await new Promise((resolveTick) => setTimeout(resolveTick, 0))
+check(
+  failureCalls.join(',') === '61,71',
+  `old-failure/new-session calls = ${failureCalls.join(',')}, want 61,71`
+)
+check(
+  sdk.getPermissionVersion() === 71,
+  `version after old failure/new-session drain = ${sdk.getPermissionVersion()}, want 71`
+)
+
+// 9. App-like handler calls /auth/me and commits the returned version through
+// setPermissionVersion; this must not deadlock or trigger a second refresh.
+sdk.setPermissionVersion(80)
+const appCalls = []
+sdk.setPermissionVersionHandler(async (version) => {
+  appCalls.push(version)
+  pendingResponses.push(() => jsonResponse({ permission_version: 81 }, 81))
+  const me = await sdk.api.get('/auth/me')
+  sdk.setPermissionVersion(me.permission_version)
+})
+pendingResponses.push(() => jsonResponse({ ok: 'app-like' }, 81))
+try {
+  await withTimeout(sdk.api.get('/app-like-probe'), 'app-like refresh probe')
+} catch (error) {
+  failures.push(`app-like refresh probe failed: ${error.message}`)
+}
+await new Promise((resolveTick) => setTimeout(resolveTick, 0))
+check(appCalls.join(',') === '81', `app-like handler calls = ${appCalls.join(',')}, want 81`)
+check(sdk.getPermissionVersion() === 81, `version after app-like refresh = ${sdk.getPermissionVersion()}, want 81`)
+
 sdk.setPermissionVersionHandler(null)
 rmSync(outDir, { recursive: true, force: true })
 

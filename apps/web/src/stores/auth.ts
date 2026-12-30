@@ -78,17 +78,29 @@ export const useAuthStore = defineStore('auth', () => {
     applySession(result)
   }
 
-  async function loadMe(): Promise<void> {
+  async function loadMe(): Promise<boolean> {
     if (!accessToken.value) {
-      return
+      return false
     }
-    const result = await authApi.me()
-    user.value = result.user
-    roles.value = result.roles
-    permissions.value = result.permissions
-    permissionVersion.value = result.permission_version ?? 0
-    fieldAccess.value = result.field_access ?? []
-    setPermissionVersion(result.permission_version ?? null)
+    const epoch = sessionEpoch
+    try {
+      const result = await authApi.me()
+      if (sessionEpoch !== epoch || !accessToken.value) {
+        return false
+      }
+      user.value = result.user
+      roles.value = result.roles
+      permissions.value = result.permissions
+      permissionVersion.value = result.permission_version ?? 0
+      fieldAccess.value = result.field_access ?? []
+      setPermissionVersion(result.permission_version ?? null)
+      return true
+    } catch (error) {
+      if (sessionEpoch !== epoch) {
+        return false
+      }
+      throw error
+    }
   }
 
   async function refreshSession(): Promise<string | null> {
@@ -122,6 +134,9 @@ export const useAuthStore = defineStore('auth', () => {
             return null
           }
           const body = (await response.json()) as { data: LoginResponse }
+          if (sessionEpoch !== epoch) {
+            return null
+          }
           applySession(body.data)
           return body.data.access_token
         } catch {
@@ -130,7 +145,9 @@ export const useAuthStore = defineStore('auth', () => {
           }
           return null
         } finally {
-          refreshPromise = null
+          if (sessionEpoch === epoch) {
+            refreshPromise = null
+          }
         }
       })()
     }
@@ -160,21 +177,7 @@ export const useAuthStore = defineStore('auth', () => {
     clear()
   }
 
-  function restoreFromStorage(): void {
-    sessionEpoch += 1
-    refreshPromise = null
-    const nextAccessToken = localStorage.getItem(ACCESS_TOKEN_KEY) ?? ''
-    const nextRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY) ?? ''
-
-    accessToken.value = nextAccessToken
-    refreshToken.value = nextRefreshToken
-
-    if (nextAccessToken && nextRefreshToken) {
-      setAuthTokens(nextAccessToken, nextRefreshToken)
-      return
-    }
-
-    clearAuthTokens()
+  function resetSessionState(): void {
     user.value = null
     roles.value = []
     permissions.value = []
@@ -183,18 +186,39 @@ export const useAuthStore = defineStore('auth', () => {
     setPermissionVersion(null)
   }
 
+  function restoreFromStorage(): void {
+    sessionEpoch += 1
+    refreshPromise = null
+    const previousAccessToken = accessToken.value
+    const previousRefreshToken = refreshToken.value
+    const nextAccessToken = localStorage.getItem(ACCESS_TOKEN_KEY) ?? ''
+    const nextRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY) ?? ''
+
+    accessToken.value = nextAccessToken
+    refreshToken.value = nextRefreshToken
+
+    if (nextAccessToken && nextRefreshToken) {
+      if (
+        nextAccessToken !== previousAccessToken ||
+        nextRefreshToken !== previousRefreshToken
+      ) {
+        resetSessionState()
+      }
+      setAuthTokens(nextAccessToken, nextRefreshToken)
+      return
+    }
+
+    clearAuthTokens()
+    resetSessionState()
+  }
+
   function clear(): void {
     sessionEpoch += 1
     refreshPromise = null
-    user.value = null
-    roles.value = []
-    permissions.value = []
-    permissionVersion.value = 0
-    fieldAccess.value = []
     accessToken.value = ''
     refreshToken.value = ''
     clearAuthTokens()
-    setPermissionVersion(null)
+    resetSessionState()
     localStorage.removeItem(ACCESS_TOKEN_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
   }

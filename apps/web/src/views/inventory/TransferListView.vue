@@ -96,10 +96,20 @@
             <el-table-column label="数量" width="120" align="right">
               <template #default="{ row }">{{ formatQty(row.quantity) }}</template>
             </el-table-column>
-            <el-table-column label="单位成本" width="130" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.transaction', 'unit_cost')"
+              label="单位成本"
+              width="130"
+              align="right"
+            >
               <template #default="{ row }">{{ formatQty(row.unit_cost) }}</template>
             </el-table-column>
-            <el-table-column label="金额" width="140" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.transaction', 'amount')"
+              label="金额"
+              width="140"
+              align="right"
+            >
               <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
             </el-table-column>
             <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
@@ -298,12 +308,14 @@ function isFutureDate(date: Date) {
 
 function formatMoney(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(4) : '-'
 }
 
 function formatQty(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(6) : '-'
 }

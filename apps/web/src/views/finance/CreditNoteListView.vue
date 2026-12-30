@@ -4,6 +4,15 @@
       <el-button type="primary" plain @click="search">查询</el-button>
     </PageHeader>
 
+    <el-alert
+      v-if="(canApply || canRefund) && !canUseAmounts"
+      type="info"
+      :closable="false"
+      show-icon
+      class="page-alert"
+      title="缺少发票金额字段的读取权限，抵用/退款操作已禁用。"
+    />
+
     <el-card shadow="never">
       <div class="toolbar">
         <el-input
@@ -72,17 +81,21 @@
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button
-              v-if="canApplyAmounts && canAllocateNote(row)"
+              v-if="canApply && (canUseAmounts ? canAllocateNote(row) : row.status === 'open')"
               link
               type="success"
+              :disabled="!canUseAmounts"
+              :title="!canUseAmounts ? '缺少发票金额读取权限，无法抵用' : undefined"
               @click="openAllocate(row)"
             >
               抵用
             </el-button>
             <el-button
-              v-if="canRefundAmounts && hasRemaining(row)"
+              v-if="canRefund && (canUseAmounts ? hasRemaining(row) : row.status === 'open')"
               link
               type="warning"
+              :disabled="!canUseAmounts"
+              :title="!canUseAmounts ? '缺少发票金额读取权限，无法退款' : undefined"
               @click="openRefund(row)"
             >
               退款
@@ -252,12 +265,42 @@
           <el-table-column prop="code" label="发票号" min-width="150" />
           <el-table-column prop="invoice_date" label="发票日期" width="110" />
           <el-table-column prop="currency" label="币种" width="70" />
-          <el-table-column prop="total_amount" label="含税总额" width="120" align="right" />
-          <el-table-column prop="paid_amount" label="已收/已付" width="120" align="right" />
-          <el-table-column prop="credited_amount" label="已冲" width="120" align="right" />
-          <el-table-column prop="outstanding_amount" label="未付" width="120" align="right" />
-          <el-table-column prop="base_outstanding_amount" label="本位币未付" width="130" align="right" />
-          <el-table-column label="预计本位币" width="130" align="right">
+          <el-table-column
+            v-if="canUseAmounts"
+            prop="total_amount"
+            label="含税总额"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="canUseAmounts"
+            prop="paid_amount"
+            label="已收/已付"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="canUseAmounts"
+            prop="credited_amount"
+            label="已冲"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="canUseAmounts"
+            prop="outstanding_amount"
+            label="未付"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="canUseAmounts"
+            prop="base_outstanding_amount"
+            label="本位币未付"
+            width="130"
+            align="right"
+          />
+          <el-table-column v-if="canUseAmounts" label="预计本位币" width="130" align="right">
             <template #default="{ row }">{{ allocationBaseEstimate(row.invoice_id) }}</template>
           </el-table-column>
           <el-table-column label="本次抵用" width="170">
@@ -348,7 +391,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
@@ -394,8 +437,14 @@ const canReadAmounts = computed(() => authStore.canReadField('finance.invoice', 
 const canUseAmounts = computed(
   () => authStore.fieldMode('finance.invoice', 'total_amount') === 'allow'
 )
-const canApplyAmounts = computed(() => canApply.value && canUseAmounts.value)
-const canRefundAmounts = computed(() => canRefund.value && canUseAmounts.value)
+
+watch(canUseAmounts, (allowed) => {
+  if (!allowed) {
+    candidatesRequestToken += 1
+    applyVisible.value = false
+    refundVisible.value = false
+  }
+})
 
 const creditNotes = ref<CreditNoteSummary[]>([])
 const loading = ref(false)
@@ -594,7 +643,11 @@ function canAllocateNote(note: CreditNoteSummary) {
 
 function statusLabel(note: { status: string; refunded_amount?: string }) {
   if (note.status === 'applied') {
-    return Number(note.refunded_amount ?? 0) > 0 ? '已退款/已核销' : '已核销'
+    const refunded = note.refunded_amount
+    if (refunded === undefined || refunded === '***' || !Number.isFinite(Number(refunded))) {
+      return '已核销'
+    }
+    return Number(refunded) > 0 ? '已退款/已核销' : '已核销'
   }
   if (note.status === 'open') return '未核销'
   return note.status
@@ -891,6 +944,10 @@ onMounted(load)
 .toolbar {
   display: flex;
   gap: 8px;
+  margin-bottom: 16px;
+}
+
+.page-alert {
   margin-bottom: 16px;
 }
 

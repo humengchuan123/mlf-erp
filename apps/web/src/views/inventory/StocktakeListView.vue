@@ -39,10 +39,20 @@
             <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="盘盈金额" width="130" align="right">
+        <el-table-column
+          v-if="authStore.canReadField('inventory.transaction', 'amount')"
+          label="盘盈金额"
+          width="130"
+          align="right"
+        >
           <template #default="{ row }">{{ formatMoney(row.gain_amount) }}</template>
         </el-table-column>
-        <el-table-column label="盘亏金额" width="130" align="right">
+        <el-table-column
+          v-if="authStore.canReadField('inventory.transaction', 'amount')"
+          label="盘亏金额"
+          width="130"
+          align="right"
+        >
           <template #default="{ row }">{{ formatMoney(row.loss_amount) }}</template>
         </el-table-column>
         <el-table-column label="凭证号" min-width="150">
@@ -97,8 +107,18 @@
             <el-descriptions-item label="状态">
               <el-tag :type="statusType(detail.status)" size="small">{{ statusLabel(detail.status) }}</el-tag>
             </el-descriptions-item>
-            <el-descriptions-item label="盘盈金额">{{ formatMoney(detail.gain_amount) }}</el-descriptions-item>
-            <el-descriptions-item label="盘亏金额">{{ formatMoney(detail.loss_amount) }}</el-descriptions-item>
+            <el-descriptions-item
+              v-if="authStore.canReadField('inventory.transaction', 'amount')"
+              label="盘盈金额"
+            >
+              {{ formatMoney(detail.gain_amount) }}
+            </el-descriptions-item>
+            <el-descriptions-item
+              v-if="authStore.canReadField('inventory.transaction', 'amount')"
+              label="盘亏金额"
+            >
+              {{ formatMoney(detail.loss_amount) }}
+            </el-descriptions-item>
             <el-descriptions-item label="凭证号">{{ detail.voucher_code || '-' }}</el-descriptions-item>
             <el-descriptions-item label="行数">{{ detail.line_count }}</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatDateTime(detail.created_at) }}</el-descriptions-item>
@@ -128,13 +148,23 @@
                 <span v-else class="detail-number">{{ formatQty(row.counted_qty) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="单位成本" width="130" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.transaction', 'unit_cost')"
+              label="单位成本"
+              width="130"
+              align="right"
+            >
               <template #default="{ row }">{{ formatQty(row.unit_cost) }}</template>
             </el-table-column>
             <el-table-column label="差异数量" width="130" align="right">
               <template #default="{ row }">{{ formatQty(row.diff_qty) }}</template>
             </el-table-column>
-            <el-table-column label="差异金额" width="140" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.transaction', 'amount')"
+              label="差异金额"
+              width="140"
+              align="right"
+            >
               <template #default="{ row }">{{ formatMoney(row.diff_amount) }}</template>
             </el-table-column>
           </el-table>
@@ -264,12 +294,14 @@ function statusType(status: string) {
 
 function formatMoney(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(4) : '-'
 }
 
 function formatQty(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(6) : '-'
 }

@@ -7,7 +7,9 @@ ALTER TABLE erp.permissions
     ADD COLUMN IF NOT EXISTS is_system boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS owner_tenant_id uuid REFERENCES erp.tenants (id);
 
-UPDATE erp.permissions SET is_system = true, owner_tenant_id = NULL WHERE is_system = false;
+UPDATE erp.permissions
+SET is_system = true, owner_tenant_id = NULL
+WHERE is_system = false AND owner_tenant_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS erp.field_permissions (
     id uuid PRIMARY KEY,

@@ -23,7 +23,7 @@
 ### 2.1 权限版本与系统权限
 
 - `erp.tenants` 新增 `permission_version bigint NOT NULL DEFAULT 1`。
-- `erp.permissions` 新增 `is_system boolean NOT NULL DEFAULT false` 与 `owner_tenant_id uuid NULL REFERENCES erp.tenants(id)`；迁移把已有权限标记为系统权限（owner NULL），`cmd/seed` 同步标记；自定义权限写入创建租户的 `owner_tenant_id`，列表/查找/修改/删除及角色授权仅可见本租户与系统权限。
+- `erp.permissions` 新增 `is_system boolean NOT NULL DEFAULT false` 与 `owner_tenant_id uuid NULL REFERENCES erp.tenants(id)`；迁移仅把 `owner_tenant_id IS NULL` 的已有权限标记为系统权限，`cmd/seed` 同步标记；自定义权限写入创建租户的 `owner_tenant_id`，列表/查找/修改/删除及角色授权仅可见本租户与系统权限，重复执行迁移 37 不会把自定义权限提升为系统权限。
 
 ### 2.2 字段权限 `erp.field_permissions`
 
@@ -79,7 +79,7 @@
 - `inventory.transaction.amount`：`cost_amount`、`total_cost`、`diff_amount`、`gain_amount`、`loss_amount`；`unit_cost` 同步覆盖 COGS/作业单位成本。
 - `inventory.cost_adjustment.total_amount`：调整行 `old_avg_cost`/`new_avg_cost`/`old_value`/`new_value`/`amount`，对账 `inventory_value`/`gl_balance`/`difference`，成本期间 `opening_value`/`inbound_value`/`outbound_value`/`adjustment_value`/`closing_value`/`cogs_amount`/`gl_inventory_value`/`gl_cogs_amount`/`inventory_difference`/`cogs_difference`/`variance_amount`。
 
-读取过滤路由映射（路径前缀，去除 `/api/v1`）：`/masterdata/partners → masterdata.partner`、`/masterdata/materials → masterdata.material`、`/finance/invoices` 与 `/finance/credit-notes → finance.invoice`（含 `/finance/credit-notes/:id/allocation-candidates` 返回的发票候选字段）、`/finance/payments → finance.payment`、`/inventory/balances` 与 `/inventory/valuation → inventory.balance`、`/inventory/transactions` 与 `/inventory/cogs`/`/inventory/transfers`/`/inventory/stocktakes → inventory.transaction`、`/inventory/cost-adjustments`/`/inventory/reconciliation`/`/inventory/cost-periods → inventory.cost_adjustment`、`/system/users → system.user`。`/system/audit-logs` 按 `resource_type`（含 `finance_credit_note`）映射资源过滤 `before_data`/`after_data` 快照。未映射路径不应用字段过滤。
+读取过滤路由映射（路径前缀，去除 `/api/v1`）：`/masterdata/partners → masterdata.partner`、`/masterdata/materials → masterdata.material`、`/finance/invoices` 与 `/finance/credit-notes → finance.invoice`（含 `/finance/credit-notes/:id/allocation-candidates` 返回的发票候选字段）、`/finance/payments → finance.payment`、`/inventory/balances` 与 `/inventory/valuation → inventory.balance`、`/inventory/transactions` 与 `/inventory/cogs`/`/inventory/transfers`/`/inventory/stocktakes → inventory.transaction`、`/inventory/cost-adjustments`/`/inventory/reconciliation`/`/inventory/cost-periods → inventory.cost_adjustment`、`/system/users → system.user`。`/system/audit-logs` 按 `resource_type`（含 `finance_credit_note`）映射资源过滤 `before_data`/`after_data` 快照。贷项单退款中的银行参考号 `reference` 复用 `finance.payment.reference` 的读取策略过滤（含审计快照）。未映射路径不应用字段过滤。
 
 列表 `keyword` 搜索：仅当受保护列对应字段读取策略为 `allow` 时才将该列纳入 SQL 匹配；`mask/deny` 排除，避免 match/no-match 探测隐藏值（无可搜索列时返回空集）。
 
@@ -170,7 +170,7 @@
   - `system/PermissionMatrixView.vue`：角色-权限矩阵（权限为行、角色为列，切换复选框即时保存，系统角色仅超管可编辑）。
   - `system/FieldPolicyView.vue`：字段策略管理（目录展示 + 策略列表 + 新建/编辑/删除，支持角色/用户/组织主体与 allow/mask/deny/写开关）。
   - `system/DataScopeView.vue`：数据范围规则列表/编辑/删除、预览影响（受影响用户当前/预览范围）、按用户查看生效范围与可访问组织。
-- 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/派生金额/税号/发票号列与详情项，写入控件禁用）、`PaymentListView`（金额/派生金额/汇率/参考号列与详情，创建/核销入口按写/读权限控制）、`CreditNoteListView`（金额列/详情及抵用/退款入口）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额与依赖平均成本的新建入口）、`CostReportView`（估值/COGS/对账/成本期间/期间明细列与汇总）、`UserListView`（邮箱）。脱敏值 `"***"` 原样展示；读取非 `allow` 时新建/编辑/核销等依赖精确金额的操作被禁用并说明原因。
+- 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/派生金额/税号/发票号列与详情项，写入控件禁用）、`PaymentListView`（金额/派生金额/汇率/参考号列与详情，创建/核销入口按写/读权限控制）、`CreditNoteListView`（金额列/详情及抵用/退款入口）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额与依赖平均成本的新建入口）、`CostReportView`（估值/COGS/对账/成本期间/期间明细列与汇总）、`TransferListView`/`StocktakeListView`（单位成本与金额/差异列）、`UserListView`（邮箱）。脱敏值 `"***"` 原样展示；读取非 `allow` 时新建/编辑/核销/抵用/退款等依赖精确金额的操作被禁用并给出原因提示，贷项单在权限刷新离开 `allow` 时关闭已打开的抵用/退款对话框；贷项单退款记录状态在金额不可读时使用中性“已核销”标签。
 - 路由/菜单新增 `system/permissions`、`system/permission-matrix`、`system/field-policies`、`system/data-scope`；权限矩阵路由/菜单允许 `system.role.read` 或 `system.permission.read`；`scripts/test/check-frontend.mjs` 增加检查项。
 
 ## 8. 错误与兼容性
@@ -193,7 +193,8 @@
   - 字段目录与策略 CRUD、非法输入/主体/权限校验、审计日志与版本递增。
   - 无字段授权自定义角色的主数据/财务/库存/成本调整/估值/COGS/对账/收付款/用户列表与详情字段缺失或脱敏；派生字段、审计快照过滤与关键字侧信道；allow/mask/deny 与用户/组织覆盖优先级；写请求 403 `FIELD_WRITE_FORBIDDEN`（含收付款金额专项与用户更新）、授权后可写、脱敏/空值写回保持、幂等重放过滤；无权限角色调用管理 API 403；权限版本头与 `/auth/me`/登录/刷新响应同步。
   - 数据范围规则 CRUD/预览/生效（无需重新登录、下一请求生效）、用户>角色>组织>主组织成员回退优先级、UUID 规范化/非法 400、角色/主组织元数据、审计与版本递增、受影响用户/可访问组织。
-  - 权限目录 CRUD、租户隔离、系统权限保护、引用保护、类型保留、角色权限矩阵、角色非法权限码回滚、权限变更同 token 立即生效（200↔403）；仅字段策略/数据范围读权限角色可使用 `/system/permission-subjects` 而不具备无关用户/角色/字段策略权限。
+  - 权限目录 CRUD、租户隔离、系统权限保护、引用保护、类型保留、角色权限矩阵、角色非法权限码回滚、权限变更同 token 立即生效（200↔403）；仅字段策略/数据范围读权限角色可使用 `/system/permission-subjects` 而不具备无关用户/角色/字段策略权限；贷项单退款参考号过滤按 `finance.payment.reference` 策略验证。
+  - 迁移 37 在预置 36 版角色/权限数据的临时库上仅通过迁移验证 17 字段回填（含 `seller_tax_no`）与模块角色只读策略；重复执行不覆盖自定义权限归属（单测/手工 SQL 核对）。
 - 回归：既有 Stage 3B–4D-2 全量集成回归（干净库）、`go test ./...`、`go vet ./...`、`pnpm typecheck:web`、`pnpm test:frontend`、`pnpm build:web`、OpenAPI YAML 解析、空库迁移 up→down→up、有数据 Down 拒绝、数据核对 SQL（新增表约束/审计/版本）。
 
 ## 10. 非目标与风险

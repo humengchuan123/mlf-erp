@@ -1302,6 +1302,8 @@ assertFile('apps/web/src/stores/auth.ts', [
   'canWriteField',
   'canWriteAllFields',
   'setPermissionVersion',
+  'resetSessionState',
+  'sessionEpoch !== epoch',
   'field_access',
   'function canReadField'
 ])
@@ -1317,6 +1319,7 @@ assertFile('apps/web/src/main.ts', [
   'setPermissionVersionHandler',
   '权限已更新',
   'authStore.loadMe()',
+  'if (!applied)',
   'permissionsAny',
   'throw error'
 ])
@@ -1324,9 +1327,21 @@ assertFile('apps/web/src/main.ts', [
 assertFile('apps/web/src/views/finance/CreditNoteListView.vue', [
   'canReadAmounts',
   'canUseAmounts',
-  'canApplyAmounts',
-  'canRefundAmounts',
+  "row.status === 'open'",
+  'watch(canUseAmounts',
   'finance.invoice'
+])
+
+assertFile('apps/web/src/views/inventory/TransferListView.vue', [
+  "canReadField('inventory.transaction', 'unit_cost')",
+  "canReadField('inventory.transaction', 'amount')",
+  "value === '***'"
+])
+
+assertFile('apps/web/src/views/inventory/StocktakeListView.vue', [
+  "canReadField('inventory.transaction', 'unit_cost')",
+  "canReadField('inventory.transaction', 'amount')",
+  "value === '***'"
 ])
 
 assertFile('apps/web/src/views/finance/PaymentListView.vue', [
@@ -1468,7 +1483,10 @@ assertFile('scripts/test/check-sdk-permission-version.mjs', [
   'reentrant',
   'transient failure',
   'concurrent',
-  'new-session'
+  'new-session',
+  'lower-version',
+  'equal-version',
+  'old session refresh failed'
 ])
 
 assertFile('api/openapi.yaml', [

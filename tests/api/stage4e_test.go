@@ -324,6 +324,56 @@ func TestStage4E(t *testing.T) {
 	stage4D1EnsureGLPeriodOpen(t, admin, now.Year(), int(now.Month()))
 	stage4C2EnsurePeriodOpen(t, admin, now.Year(), int(now.Month()))
 
+	// Build a real credit-note fixture (open credit with a bank refund and an
+	// open candidate invoice) so credit-note API filtering is exercised end to end.
+	customer := findItem(listItems(admin, "/masterdata/partners?keyword=CUS-DEMO-001&page_size=20", http.StatusOK), "code", "CUS-DEMO-001")
+	supplier := findItem(listItems(admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", http.StatusOK), "code", "SUP-DEMO-001")
+	creditWarehouse := findItem(listItems(admin, "/masterdata/warehouses?keyword=WH-SH&page_size=20", http.StatusOK), "code", "WH-SH")
+	creditMaterial := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-004&page_size=20", http.StatusOK), "code", "MAT-DEMO-004")
+	creditTax := findItem(listItems(admin, "/masterdata/tax-rates?page_size=100", http.StatusOK), "code", "VAT13")
+	if customer == nil || supplier == nil || creditWarehouse == nil || creditMaterial == nil || creditTax == nil {
+		t.Fatal("demo data for credit-note fixture not found")
+	}
+	customerID := text(customer, "id")
+	supplierID := text(supplier, "id")
+	creditWarehouseID := text(creditWarehouse, "id")
+	creditMaterialID := text(creditMaterial, "id")
+	creditTaxID := text(creditTax, "id")
+	ensureStage3HStock(t, admin, supplierID, creditWarehouseID, creditMaterialID, todayUTC())
+	_, creditShipmentID, creditShipmentLineID, creditInvoiceID, _ := createShippedOrder(
+		t, admin, customerID, creditWarehouseID, creditMaterialID, creditTaxID,
+		"1", "113.00", true, "stage4e-credit-note",
+	)
+	settlePayment := admin.mustPost("/finance/payments", map[string]any{
+		"payment_type": "receipt",
+		"partner_id":   customerID,
+		"payment_date": todayUTC(),
+		"currency":     "CNY",
+		"amount":       "113.00",
+		"method":       "bank",
+		"reference":    "4E-CREDIT-SETTLE",
+		"remark":       "stage4e credit note fixture",
+	}, http.StatusCreated)
+	admin.mustPost("/finance/payments/"+text(settlePayment, "id")+"/allocate", map[string]any{
+		"allocations": []map[string]any{{"invoice_id": creditInvoiceID, "amount": "113.00"}},
+	}, http.StatusOK)
+	creditReturn := postReturn(t, admin, creditShipmentID, creditShipmentLineID, "1", todayUTC(), "stage4e-credit-note-return")
+	creditNoteID := text(creditReturn, "credit_note_id")
+	if creditNoteID == "" {
+		t.Fatalf("credit-note fixture return missing credit_note_id: %v", creditReturn)
+	}
+	_, _, _, candidateInvoiceID, _ := createShippedOrder(
+		t, admin, customerID, creditWarehouseID, creditMaterialID, creditTaxID,
+		"1", "113.00", true, "stage4e-credit-candidate",
+	)
+	admin.mustPost("/finance/credit-notes/"+creditNoteID+"/refunds", map[string]any{
+		"refund_date": todayUTC(),
+		"amount":      "10.00",
+		"method":      "bank",
+		"reference":   "4E-REFUND-REF",
+		"remark":      "stage4e credit note refund fixture",
+	}, http.StatusOK)
+
 	orgs := getArray(admin, "/system/orgs", http.StatusOK)
 	hq := stage4EFindOrgByCode(orgs, "HQ")
 	east := stage4EFindOrgByCode(orgs, "DEPT-EAST")
@@ -348,6 +398,7 @@ func TestStage4E(t *testing.T) {
 		"finance.invoice.write",
 		"finance.payment.read",
 		"finance.payment.write",
+		"finance.credit_note.apply",
 		"inventory.balance.read",
 		"inventory.transaction.read",
 		"inventory.cost.read",
@@ -640,6 +691,54 @@ func TestStage4E(t *testing.T) {
 		stage4ERequireAbsent(t, customPayment, "amount", "base_amount", "allocated_amount", "base_allocated_amount",
 			"unallocated_amount", "exchange_rate", "reference")
 
+		adminCreditNote := admin.mustGet("/finance/credit-notes/"+creditNoteID, http.StatusOK)
+		stage4ERequirePresent(t, adminCreditNote, "amount", "base_amount", "remaining_amount", "exchange_rate")
+		adminCreditRefunds := stage4EArrayField(t, adminCreditNote, "refunds")
+		if len(adminCreditRefunds) == 0 || text(adminCreditRefunds[0], "reference") != "4E-REFUND-REF" || text(adminCreditRefunds[0], "amount") != "10.0000" {
+			t.Fatalf("admin credit note refunds = %v, want reference and amount", adminCreditRefunds)
+		}
+		adminCandidates, _ := stage4EMustArray(t, admin, http.MethodGet, "/finance/credit-notes/"+creditNoteID+"/allocation-candidates", nil, http.StatusOK)
+		if findItem(adminCandidates, "id", candidateInvoiceID) == nil {
+			t.Fatalf("admin credit note candidates missing open invoice %s: %v", candidateInvoiceID, adminCandidates)
+		}
+		customCreditNote := findItem(listItems(custom, "/finance/credit-notes?partner_id="+customerID+"&page_size=200", http.StatusOK), "id", creditNoteID)
+		if customCreditNote == nil {
+			t.Fatal("custom user credit note list missing fixture credit note")
+		}
+		stage4ERequireAbsent(t, customCreditNote, "amount", "base_amount", "applied_amount", "applied_base_amount",
+			"refunded_amount", "refunded_base_amount", "remaining_amount", "remaining_base_amount", "exchange_rate")
+		customCreditDetail := custom.mustGet("/finance/credit-notes/"+creditNoteID, http.StatusOK)
+		stage4ERequireAbsent(t, customCreditDetail, "amount", "base_amount", "applied_amount", "applied_base_amount",
+			"refunded_amount", "refunded_base_amount", "remaining_amount", "remaining_base_amount", "exchange_rate")
+		customCreditRefunds := stage4EArrayField(t, customCreditDetail, "refunds")
+		if len(customCreditRefunds) == 0 {
+			t.Fatal("custom credit note detail missing refund rows")
+		}
+		stage4ERequireAbsent(t, customCreditRefunds[0], "amount", "base_amount", "cash_base_amount", "fx_adjustment", "reference")
+		customCandidates, _ := stage4EMustArray(t, custom, http.MethodGet, "/finance/credit-notes/"+creditNoteID+"/allocation-candidates", nil, http.StatusOK)
+		if len(customCandidates) == 0 {
+			t.Fatal("custom credit note candidates empty after role all scope")
+		}
+		for _, candidate := range customCandidates {
+			stage4ERequireAbsent(t, candidate, "net_amount", "tax_amount", "total_amount", "base_total_amount",
+				"paid_amount", "outstanding_amount", "exchange_rate", "vat_invoice_no", "buyer_tax_no", "seller_tax_no")
+		}
+		customRefundAudit := stage4EFindAudit(t, custom, "finance.credit_note.refund", creditNoteID)
+		if customRefundAudit == nil {
+			t.Fatal("finance.credit_note.refund audit log not found for custom user")
+		}
+		filteredRefundAfter := stage4EDecodeJSONField(t, customRefundAudit, "after_data")
+		stage4ERequireAbsent(t, filteredRefundAfter, "amount", "remaining_amount", "exchange_rate")
+		rawFilteredRefunds, ok := filteredRefundAfter["refunds"].([]any)
+		if !ok || len(rawFilteredRefunds) == 0 {
+			t.Fatalf("filtered credit note audit refunds = %v, want one row", filteredRefundAfter["refunds"])
+		}
+		filteredRefundMap, ok := rawFilteredRefunds[0].(map[string]any)
+		if !ok {
+			t.Fatalf("filtered credit note audit refund row = %T", rawFilteredRefunds[0])
+		}
+		stage4ERequireAbsent(t, filteredRefundMap, "amount", "base_amount", "reference")
+
 		adminAdjustment := admin.mustGet("/inventory/cost-adjustments/"+adjustmentID, http.StatusOK)
 		stage4ERequirePresent(t, adminAdjustment, "total_amount")
 		adminAdjustmentLines := stage4EArrayField(t, adminAdjustment, "lines")
@@ -790,6 +889,38 @@ func TestStage4E(t *testing.T) {
 		customPaymentList := listItems(custom, "/finance/payments?page_size=20", http.StatusOK)
 		if len(customPaymentList) == 0 || text(customPaymentList[0], "amount") != "***" || text(customPaymentList[0], "reference") != "***" {
 			t.Fatalf("masked payment list = %v", customPaymentList)
+		}
+
+		maskedCreditNote := custom.mustGet("/finance/credit-notes/"+creditNoteID, http.StatusOK)
+		for _, key := range []string{"amount", "base_amount", "applied_amount", "refunded_amount", "remaining_amount", "exchange_rate"} {
+			if text(maskedCreditNote, key) != "***" {
+				t.Fatalf("masked credit note %s = %q, want ***", key, text(maskedCreditNote, key))
+			}
+		}
+		maskedRefunds := stage4EArrayField(t, maskedCreditNote, "refunds")
+		if len(maskedRefunds) == 0 || text(maskedRefunds[0], "reference") != "***" || text(maskedRefunds[0], "amount") != "***" || text(maskedRefunds[0], "base_amount") != "***" {
+			t.Fatalf("masked credit note refunds = %v", maskedRefunds)
+		}
+		maskedCandidates, _ := stage4EMustArray(t, custom, http.MethodGet, "/finance/credit-notes/"+creditNoteID+"/allocation-candidates", nil, http.StatusOK)
+		if len(maskedCandidates) == 0 || text(maskedCandidates[0], "total_amount") != "***" || text(maskedCandidates[0], "vat_invoice_no") == "***" {
+			t.Fatalf("masked credit note candidates = %v", maskedCandidates)
+		}
+		stage4ERequireAbsent(t, maskedCandidates[0], "net_amount", "tax_amount")
+		maskedRefundAudit := stage4EFindAudit(t, custom, "finance.credit_note.refund", creditNoteID)
+		if maskedRefundAudit == nil {
+			t.Fatal("finance.credit_note.refund audit log not found for masked custom user")
+		}
+		maskedAuditAfter := stage4EDecodeJSONField(t, maskedRefundAudit, "after_data")
+		if text(maskedAuditAfter, "remaining_amount") != "***" {
+			t.Fatalf("masked credit note audit remaining_amount = %q, want ***", text(maskedAuditAfter, "remaining_amount"))
+		}
+		maskedAuditRefunds, ok := maskedAuditAfter["refunds"].([]any)
+		if !ok || len(maskedAuditRefunds) == 0 {
+			t.Fatalf("masked credit note audit refunds = %v", maskedAuditAfter["refunds"])
+		}
+		maskedAuditRefund, ok := maskedAuditRefunds[0].(map[string]any)
+		if !ok || text(maskedAuditRefund, "reference") != "***" || text(maskedAuditRefund, "amount") != "***" {
+			t.Fatalf("masked credit note audit refund = %v", maskedAuditRefunds[0])
 		}
 
 		customAdjustment := custom.mustGet("/inventory/cost-adjustments/"+adjustmentID, http.StatusOK)
@@ -1050,6 +1181,12 @@ func TestStage4E(t *testing.T) {
 		}, http.StatusOK)
 		if text(updated, "name") != "Stage 4E Matrix Updated" || text(updated, "type") != "menu" {
 			t.Fatalf("updated permission = %v", updated)
+		}
+		updatedWithoutType, _ := stage4EMustDo(t, admin, http.MethodPut, "/system/permissions/"+customPermCode, map[string]any{
+			"name": "Stage 4E Matrix Updated 2", "module": "custom", "description": "updated without type",
+		}, http.StatusOK)
+		if text(updatedWithoutType, "name") != "Stage 4E Matrix Updated 2" || text(updatedWithoutType, "type") != "menu" {
+			t.Fatalf("updated permission without type = %v, want preserved type menu", updatedWithoutType)
 		}
 		stage4EExpectError(t, admin, http.MethodPut, "/system/permissions/system.role.read", map[string]any{
 			"name": "Hack", "module": "system",

@@ -57,6 +57,9 @@ func TestCatalogAndRouteMapping(t *testing.T) {
 		{"/api/v1/inventory/cogs", "inventory.transaction"},
 		{"/api/v1/inventory/cost-adjustments/1", "inventory.cost_adjustment"},
 		{"/api/v1/inventory/reconciliation", "inventory.cost_adjustment"},
+		{"/api/v1/inventory/cost-periods", "inventory.cost_adjustment"},
+		{"/api/v1/inventory/transfers", "inventory.transaction"},
+		{"/api/v1/inventory/stocktakes/1", "inventory.transaction"},
 		{"/api/v1/system/users/1/roles", "system.user"},
 		{"/api/v1/masterdata/partners-extra", ""},
 		{"/api/v1/sales/orders", ""},
@@ -378,6 +381,39 @@ func TestFilterDerivedFieldsAuditAndSearch(t *testing.T) {
 	}
 	if SearchColumnAllowed(context.Background(), "masterdata.partner", "phone") != true {
 		t.Fatal("trusted internal context without field access should preserve search")
+	}
+}
+
+func TestCreditNoteReferenceUsesPaymentReferencePolicy(t *testing.T) {
+	allowInvoiceDenyReference := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadDeny},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	body := []byte(`{"code":"OK","message":"ok","data":{"code":"CN-1","amount":"50.00","refunds":[{"amount":"10.00","reference":"REF-SECRET","method":"bank"}]}}`)
+	filtered, changed := FilterEnvelope(allowInvoiceDenyReference, "/api/v1/finance/credit-notes/cn-1", body)
+	if !changed {
+		t.Fatal("credit note refund reference filter did not change response")
+	}
+	if strings.Contains(string(filtered), "REF-SECRET") || strings.Contains(string(filtered), `"reference"`) {
+		t.Fatalf("credit note refund reference leaked: %s", filtered)
+	}
+	if !strings.Contains(string(filtered), `"amount":"50.00"`) || !strings.Contains(string(filtered), `"method":"bank"`) {
+		t.Fatalf("credit note allowed fields missing: %s", filtered)
+	}
+
+	allowInvoiceMaskReference := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadMask},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	masked, changed := FilterEnvelope(allowInvoiceMaskReference, "/api/v1/finance/credit-notes/cn-1", body)
+	if !changed || !strings.Contains(string(masked), `"reference":"***"`) || strings.Contains(string(masked), "REF-SECRET") {
+		t.Fatalf("credit note refund reference not masked: changed=%v body=%s", changed, masked)
+	}
+
+	auditBody := []byte(`{"code":"OK","message":"ok","data":{"items":[{"resource_type":"finance_credit_note","before_data":{"amount":"50.00","refunds":[{"amount":"10.00","reference":"REF-SECRET"}]},"after_data":{"remaining_amount":"40.00"}}],"total":1}}`)
+	auditFiltered, changed := FilterEnvelope(allowInvoiceDenyReference, "/api/v1/system/audit-logs", auditBody)
+	if !changed || strings.Contains(string(auditFiltered), "REF-SECRET") || strings.Contains(string(auditFiltered), `"reference"`) {
+		t.Fatalf("credit note audit refund reference leaked: changed=%v body=%s", changed, auditFiltered)
 	}
 }
 

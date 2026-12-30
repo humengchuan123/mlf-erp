@@ -63,25 +63,12 @@ export function getPermissionVersion(): number | null {
 export function setPermissionVersion(version: number | null): void {
   const normalized =
     version !== null && Number.isFinite(version) && version > 0 ? Math.floor(version) : null
-  if (normalized === null) {
-    permissionVersion = null
-    pendingPermissionVersion = null
-    permissionVersionResetEpoch += 1
-    return
-  }
-  if (permissionVersion === normalized) {
-    if (pendingPermissionVersion !== null && pendingPermissionVersion <= normalized) {
-      pendingPermissionVersion = null
-    }
-    return
-  }
-  // Authoritative session/version replacement: cancel any in-flight handler so
-  // it cannot commit a version from the previous session over the new state.
+  // Every explicit call is authoritative (session login/reset or a completed
+  // /auth/me refresh): drop pending work from any previous session and cancel
+  // an in-flight handler, including equal/lower version replacements.
   permissionVersion = normalized
+  pendingPermissionVersion = null
   permissionVersionResetEpoch += 1
-  if (pendingPermissionVersion !== null && pendingPermissionVersion <= normalized) {
-    pendingPermissionVersion = null
-  }
 }
 
 export function setPermissionVersionHandler(
@@ -115,16 +102,21 @@ async function drainPermissionVersion(): Promise<void> {
     while (hasPendingPermissionVersion()) {
       const resetEpoch = permissionVersionResetEpoch
       const target = pendingPermissionVersion as number
+      let failed = false
       try {
         await permissionVersionHandler(target)
       } catch {
-        // Keep the pending version so a later response retries the refresh.
-        break
+        failed = true
       }
       if (permissionVersionResetEpoch !== resetEpoch) {
         // A new session/version replaced local state while the handler ran.
-        // If a newer response arrived in the meantime, continue for it.
+        // If a newer response arrived in the meantime, continue for it even if
+        // the old-session handler threw.
         restart = hasPendingPermissionVersion()
+        break
+      }
+      if (failed) {
+        // Keep the pending version so a later response retries the refresh.
         break
       }
       permissionVersion = Math.max(permissionVersion ?? 0, target)
@@ -173,8 +165,9 @@ export class ApiClient {
     if (!headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json')
     }
-    if (accessToken) {
-      headers.set('Authorization', `Bearer ${accessToken}`)
+    const requestAccessToken = accessToken
+    if (requestAccessToken) {
+      headers.set('Authorization', `Bearer ${requestAccessToken}`)
     }
 
     const response = await fetch(`${this.baseUrl}${path}`, {
@@ -182,20 +175,23 @@ export class ApiClient {
       headers
     })
 
+    const tokenUnchanged = accessToken === requestAccessToken
     const isPublicAuthPath = path.startsWith('/auth/login') || path.startsWith('/auth/refresh')
 
-    if (response.status === 401 && !retried && !isPublicAuthPath && refreshHandler) {
+    if (response.status === 401 && !retried && !isPublicAuthPath && refreshHandler && tokenUnchanged) {
       const newAccessToken = await refreshHandler()
       if (newAccessToken) {
         return this.request<T>(path, init, true)
       }
     }
 
-    if (response.status === 401 && !isPublicAuthPath && !retried) {
+    if (response.status === 401 && !isPublicAuthPath && !retried && tokenUnchanged) {
       unauthorizedHandler?.()
     }
 
-    await syncPermissionVersionFromHeader(response.headers.get('X-Permission-Version'))
+    if (tokenUnchanged) {
+      await syncPermissionVersionFromHeader(response.headers.get('X-Permission-Version'))
+    }
 
     const body = (await response.json()) as ApiResponse<T>
     if (!response.ok) {

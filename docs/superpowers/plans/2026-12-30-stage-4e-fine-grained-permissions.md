@@ -20,7 +20,7 @@
 - System infra: `internal/modules/system/infra/postgres/{permission_repository,field_policy_repository,data_scope_repository}.go`; `role_repository.go` (permission code validation/dedupe).
 - System HTTP: `auth_handler.go`, `dto.go`, `role_handler.go`, `user_handler.go`, new `permission_handler.go`, `field_policy_handler.go`, `data_scope_handler.go`; wires in `cmd/api/main.go`.
 - SDK/API: `packages/sdk/src/{client,auth,system}.ts`, `api/openapi.yaml` (version 1.12.0).
-- Web: `apps/web/src/{main.ts,stores/auth.ts,router/index.ts,layouts/DefaultLayout.vue}`, new `views/system/{PermissionListView,PermissionMatrixView,FieldPolicyView,DataScopeView}.vue`, field-aware `views/masterdata/{PartnerListView,MaterialListView}.vue`, `views/finance/InvoiceListView.vue`, `views/inventory/{BalanceListView,TransactionListView,CostAdjustmentListView}.vue`, `views/system/UserListView.vue`.
+- Web: `apps/web/src/{main.ts,stores/auth.ts,router/index.ts,layouts/DefaultLayout.vue}`, new `views/system/{PermissionListView,PermissionMatrixView,FieldPolicyView,DataScopeView}.vue`, field-aware `views/masterdata/{PartnerListView,MaterialListView}.vue`, `views/finance/{InvoiceListView,PaymentListView,CreditNoteListView}.vue`, `views/inventory/{BalanceListView,TransactionListView,CostAdjustmentListView,CostReportView,TransferListView,StocktakeListView}.vue`, `views/system/UserListView.vue`.
 - Tests/scripts: `tests/api/stage4e_test.go`, `scripts/test/stage4e-api.ps1`, `package.json`, `scripts/test/check-frontend.mjs`.
 
 ---
@@ -31,12 +31,12 @@
 
 - [ ] Write migration 37 up:
   - `ALTER TABLE erp.tenants ADD COLUMN permission_version bigint NOT NULL DEFAULT 1;`
-  - `ALTER TABLE erp.permissions ADD COLUMN is_system boolean NOT NULL DEFAULT false; UPDATE erp.permissions SET is_system = true;`
+  - `ALTER TABLE erp.permissions ADD COLUMN is_system boolean NOT NULL DEFAULT false, ADD COLUMN owner_tenant_id uuid REFERENCES erp.tenants(id); UPDATE erp.permissions SET is_system = true, owner_tenant_id = NULL WHERE is_system = false AND owner_tenant_id IS NULL;` (custom permissions keep their owner when migration 37 is re-applied).
   - Create `erp.field_permissions` (unique `(tenant_id, subject_type, subject_id, resource, field_key)`, read_mode/write_allowed checks, `updated_by`, timestamps) and index `(tenant_id, subject_type, subject_id)`.
   - Create `erp.data_scope_rules` (PK `(tenant_id, subject_type, subject_id)`, subject/scope checks, `updated_by`, timestamps).
   - Insert six new system permissions with `is_system=true` and grant to roles with `code='admin'` (`ON CONFLICT DO NOTHING`).
   - Backfill field permissions: every `admin` role gets all catalog fields `allow` + `write_allowed=true`; other roles get module fields `allow`, `write_allowed=false` when they already hold any permission in that module. Catalog fields match `fieldperm.Catalog()` exactly (17 fields in the final catalog, including `finance.invoice.seller_tax_no`; see design §3.1).
-- [ ] Write down: refuse when `permissions.is_system=false`, `field_permissions` non-empty, or `data_scope_rules` non-empty; otherwise remove new permission grants/permissions, drop new tables, drop `permissions.is_system` and `tenants.permission_version`.
+- [ ] Write down: refuse when `permissions.is_system=false`, `field_permissions` non-empty, or `data_scope_rules` non-empty; otherwise remove new permission grants/permissions, drop new tables, drop `permissions.owner_tenant_id`, `permissions.is_system` and `tenants.permission_version`.
 - [ ] Update `cmd/seed/main.go`: add six permission rows (`is_system=true`), upsert `is_system`; after admin role/permissions, insert admin field grants for every `fieldperm.Catalog()` field (`ON CONFLICT DO NOTHING`).
 - [ ] Update `cmd/demo/main.go`: after `ensureDemoRole`, grant `demo_viewer` all catalog fields `allow + write_allowed=true` (upsert) so existing demo/regression flows keep seeing fields.
 - [ ] Update `db/migrations/README.md` entry 37.
@@ -94,7 +94,7 @@
 
 **Files:** `internal/modules/system/http/{auth_handler,role_handler,permission_handler,field_policy_handler,data_scope_handler,dto}.go`, `cmd/api/main.go`.
 
-- [ ] `auth_handler.go`: login/refresh/me responses add `permission_version` and `field_access` (`resource,field,read_mode,write_allowed`); login/refresh from `LoginResult`, me from actor/context. `/auth/me` works under fieldmw.
+- [ ] `auth_handler.go`: login/refresh/me responses add `permission_version` and `field_access` (`resource,field,read_mode,write_allowed,write_protected`); login/refresh from `LoginResult`, me from actor/context. `/auth/me` works under fieldmw.
 - [ ] `RoleHandler`: list permissions includes `is_system`; guard GET permissions & new matrix with `RequireAnyPermission("system.role.read","system.permission.read")`; add `GET /system/role-permission-matrix` returning `{roles, permissions}`.
 - [ ] `PermissionHandler`: POST/PUT/DELETE `/system/permissions` with `system.permission.write`, audit `permission.create/update/delete`, errors mapped (`SYSTEM_PERMISSION`, `PERMISSION_IN_USE`, `CONFLICT`).
 - [ ] `FieldPolicyHandler`: catalog/list/upsert/delete routes & DTOs, audit `field_policy.upsert/delete` with before/after.
@@ -121,7 +121,7 @@
 - [ ] `stores/auth.ts`: `permissionVersion`, `fieldAccess`, `fieldMode/canReadField/canWriteField`, update on apply/loadMe, reset on clear/restore.
 - [ ] New views: PermissionListView (CRUD, system disable), PermissionMatrixView (rows permissions, columns roles, immediate save with loading/error revert, system role edit restriction), FieldPolicyView (catalog + policies + subject selection + upsert/delete), DataScopeView (rules table, upsert/delete dialog with preview affected users, user effective lookup with accessible orgs).
 - [ ] Router + DefaultLayout menu entries with proper permissions; check-frontend updated checks.
-- [ ] Field-aware columns/controls: PartnerListView (phone/email/tax_no columns & form fields), MaterialListView (barcode), InvoiceListView (net/tax/total/vat/buyer columns, detail, issue dialog inputs disabled when !canWriteField), BalanceListView (avg_cost), TransactionListView (unit_cost/amount), CostAdjustmentListView (total_amount), UserListView (email column/form).
+- [ ] Field-aware columns/controls: PartnerListView (phone/email/tax_no columns & form fields), MaterialListView (barcode), InvoiceListView (net/tax/total/vat/buyer columns, detail, issue dialog inputs disabled when !canWriteField), PaymentListView (amount/derived/reference columns & detail, create/allocation gates), CreditNoteListView (amount columns/detail, allocation/refund gates), BalanceListView (avg_cost), TransactionListView (unit_cost/amount), CostAdjustmentListView (total_amount and avg_cost creation gate), CostReportView (valuation/COGS/reconciliation/cost-period columns and summaries), TransferListView/StocktakeListView (unit_cost/amount columns), UserListView (email column/form).
 - [ ] Masked backend `"***"` values rendered as-is; hidden fields removed from columns/forms; no frontend-only enforcement assumptions.
 
 ### Task 9: API integration test + script + package.json

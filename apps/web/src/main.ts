@@ -47,7 +47,10 @@ setPermissionVersionHandler(async () => {
     return
   }
   try {
-    await authStore.loadMe()
+    const applied = await authStore.loadMe()
+    if (!applied) {
+      return
+    }
     ElMessage.info('权限已更新，菜单与字段权限已刷新')
     if (currentRoutePermissionDenied()) {
       await router.replace({ name: 'forbidden' })
