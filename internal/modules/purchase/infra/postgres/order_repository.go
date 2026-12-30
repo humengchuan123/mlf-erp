@@ -17,6 +17,8 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -276,6 +278,10 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 		newReceived[orderLine.ID] = newReceived[orderLine.ID].Add(line.Quantity)
 	}
 
+	if err := stockfreeze.EnsureUnfrozen(ctx, tx, receipt.TenantID, receipt.WarehouseID); err != nil {
+		return err
+	}
+
 	// Process inventory rows in a stable order to reduce deadlock risk for
 	// multi-material concurrent receipts.
 	sort.Slice(receipt.Lines, func(i, j int) bool {
@@ -368,6 +374,14 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 		); err != nil {
 			return fmt.Errorf("insert inventory transaction: %w", err)
 		}
+	}
+
+	receiptMaterialIDs := make([]string, 0, len(receipt.Lines))
+	for _, line := range receipt.Lines {
+		receiptMaterialIDs = append(receiptMaterialIDs, line.MaterialID)
+	}
+	if err := stockalert.Evaluate(ctx, tx, receipt.TenantID, receipt.WarehouseID, receiptMaterialIDs); err != nil {
+		return err
 	}
 
 	invoiceTotal = invoiceTotal.Round(4)

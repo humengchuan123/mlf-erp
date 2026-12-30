@@ -17,6 +17,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -354,6 +355,8 @@ func (h *CostHandler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "invalid input")
 	case errors.Is(err, domain.ErrConflict):
 		httpx.Error(c, http.StatusConflict, "CONFLICT", "cost adjustment is in conflict")
+	case errors.Is(err, stockfreeze.ErrFrozen):
+		httpx.Error(c, http.StatusConflict, "WAREHOUSE_FROZEN", "warehouse is frozen for stocktake")
 	case errors.Is(err, costperiod.ErrClosed):
 		httpx.Error(c, http.StatusConflict, "COST_PERIOD_CLOSED", "inventory cost period is closed")
 	case errors.Is(err, gldomain.ErrPeriodClosed):

@@ -15,6 +15,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/inventory/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -47,6 +48,14 @@ func (r *CostRepository) CreateCostAdjustment(
 
 	if err := costperiod.EnsureOpen(ctx, tx, tenantID, adjustment.AdjustmentDate); err != nil {
 		return err
+	}
+	for _, line := range adjustment.Lines {
+		if line == nil {
+			return domain.ErrAdjustmentInvalid
+		}
+		if err := stockfreeze.EnsureUnfrozen(ctx, tx, tenantID, line.WarehouseID); err != nil {
+			return err
+		}
 	}
 
 	lines := make([]*domain.CostAdjustmentLine, len(adjustment.Lines))

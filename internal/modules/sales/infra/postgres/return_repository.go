@@ -17,6 +17,8 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -165,6 +167,9 @@ func (r *ReturnRepository) Create(
 	if err := costperiod.EnsureOpen(ctx, tx, tenantID, ret.ReturnDate); err != nil {
 		return nil, err
 	}
+	if err := stockfreeze.EnsureUnfrozen(ctx, tx, tenantID, ret.WarehouseID); err != nil {
+		return nil, err
+	}
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.sales_returns (
@@ -281,6 +286,14 @@ func (r *ReturnRepository) Create(
 		); err != nil {
 			return nil, fmt.Errorf("insert inventory transaction: %w", err)
 		}
+	}
+
+	returnMaterialIDs := make([]string, 0, len(sortedLines))
+	for _, line := range sortedLines {
+		returnMaterialIDs = append(returnMaterialIDs, line.MaterialID)
+	}
+	if err := stockalert.Evaluate(ctx, tx, tenantID, ret.WarehouseID, returnMaterialIDs); err != nil {
+		return nil, err
 	}
 
 	if err := glpost.PostSalesReturn(ctx, tx, glpost.SalesReturnPosting{

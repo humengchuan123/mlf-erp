@@ -24,6 +24,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/fx"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -889,6 +890,8 @@ func (h *Handler) handleError(c *gin.Context, err error) {
 		httpx.Error(c, http.StatusConflict, "PURCHASE_RETURN_APPROVAL_PENDING", "purchase return has a pending approval request")
 	case errors.Is(err, domain.ErrInsufficientStock):
 		httpx.Error(c, http.StatusConflict, "INSUFFICIENT_STOCK", "insufficient inventory")
+	case errors.Is(err, stockfreeze.ErrFrozen):
+		httpx.Error(c, http.StatusConflict, "WAREHOUSE_FROZEN", "warehouse is frozen for stocktake")
 	case errors.Is(err, costperiod.ErrClosed):
 		httpx.Error(c, http.StatusConflict, "COST_PERIOD_CLOSED", "inventory cost period is closed")
 	case errors.Is(err, domain.ErrCostValuationNegative):
