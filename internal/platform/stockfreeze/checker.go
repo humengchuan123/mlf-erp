@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,6 +23,14 @@ type Querier interface {
 // validate input separately.
 func EnsureUnfrozen(ctx context.Context, q Querier, tenantID, warehouseID string) error {
 	if tenantID == "" || warehouseID == "" {
+		return nil
+	}
+	// Malformed identifiers are validated later by the business layer; skip the
+	// SQL cast here so they surface as domain validation errors, not 500s.
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return nil
+	}
+	if _, err := uuid.Parse(warehouseID); err != nil {
 		return nil
 	}
 	var frozen bool

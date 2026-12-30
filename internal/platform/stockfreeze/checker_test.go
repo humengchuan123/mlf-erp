@@ -37,6 +37,11 @@ func (q *fakeQuerier) QueryRow(_ context.Context, sql string, args ...any) pgx.R
 	return q.row
 }
 
+const (
+	testTenantID    = "11111111-1111-4111-8111-111111111111"
+	testWarehouseID = "22222222-2222-4222-8222-222222222222"
+)
+
 func TestEnsureUnfrozen(t *testing.T) {
 	queryErr := errors.New("query failed")
 	tests := []struct {
@@ -52,11 +57,11 @@ func TestEnsureUnfrozen(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			q := &fakeQuerier{row: tt.row}
-			err := EnsureUnfrozen(context.Background(), q, "tenant-1", "warehouse-1")
+			err := EnsureUnfrozen(context.Background(), q, testTenantID, testWarehouseID)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("EnsureUnfrozen() error = %v, want %v", err, tt.wantErr)
 			}
-			if len(q.args) != 2 || q.args[0] != "tenant-1" || q.args[1] != "warehouse-1" {
+			if len(q.args) != 2 || q.args[0] != testTenantID || q.args[1] != testWarehouseID {
 				t.Fatalf("EnsureUnfrozen() args = %v", q.args)
 			}
 			if q.sql == "" {
@@ -76,5 +81,18 @@ func TestEnsureUnfrozenSkipsEmptyIdentifiers(t *testing.T) {
 	}
 	if q.sql != "" {
 		t.Fatal("EnsureUnfrozen() queried with empty identifiers")
+	}
+}
+
+func TestEnsureUnfrozenSkipsMalformedIdentifiers(t *testing.T) {
+	q := &fakeQuerier{row: fakeRow{frozen: true}}
+	if err := EnsureUnfrozen(context.Background(), q, testTenantID, "not-a-uuid"); err != nil {
+		t.Fatalf("EnsureUnfrozen() malformed warehouse error = %v", err)
+	}
+	if err := EnsureUnfrozen(context.Background(), q, "not-a-uuid", testWarehouseID); err != nil {
+		t.Fatalf("EnsureUnfrozen() malformed tenant error = %v", err)
+	}
+	if q.sql != "" {
+		t.Fatal("EnsureUnfrozen() queried with malformed identifiers")
 	}
 }
