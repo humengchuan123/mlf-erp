@@ -35,6 +35,7 @@
     "test:api:stage4b2c": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4b2c-api.ps1",
     "test:api:stage4c": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4c-api.ps1",
     "test:api:stage4c2": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4c2-api.ps1",
+    "test:api:stage4d1": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4d1-api.ps1",
     "test:frontend": "node ./scripts/test/check-frontend.mjs",
     "vet:go": "go vet ./...",
     "fmt:go": "gofmt -w ./cmd ./internal ./db",
