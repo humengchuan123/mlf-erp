@@ -1,5 +1,10 @@
 import { api } from './client'
 
+// Stage 4E permission codes:
+// system.permission.read / system.permission.write
+// system.field_policy.read / system.field_policy.write
+// system.data_scope.read / system.data_scope.write
+
 export interface Paged<T> {
   items: T[]
   total: number
@@ -35,6 +40,121 @@ export interface Permission {
   module: string
   type: string
   description: string
+  is_system: boolean
+}
+
+export interface CreatePermissionInput {
+  code: string
+  name: string
+  module: string
+  type?: string
+  description?: string
+}
+
+export interface UpdatePermissionInput {
+  name: string
+  module: string
+  type?: string
+  description?: string
+}
+
+export interface RolePermissionMatrix {
+  roles: SystemRole[]
+  permissions: Permission[]
+}
+
+export type PermissionSubjectType = 'role' | 'user' | 'org'
+export type FieldPolicyReadMode = 'allow' | 'mask' | 'deny'
+export type DataScope = 'all' | 'company' | 'dept' | 'self'
+
+export interface FieldCatalogItem {
+  resource: string
+  field: string
+  module: string
+  label: string
+  default_read_mode: FieldPolicyReadMode
+  default_write_allowed: boolean
+}
+
+export interface FieldPolicy {
+  id: string
+  subject_type: PermissionSubjectType
+  subject_id: string
+  subject_code: string
+  subject_name: string
+  resource: string
+  field: string
+  read_mode: FieldPolicyReadMode
+  write_allowed: boolean
+  updated_at: string
+}
+
+export interface UpsertFieldPolicyInput {
+  subject_type: PermissionSubjectType
+  subject_id: string
+  resource: string
+  field: string
+  read_mode: FieldPolicyReadMode
+  write_allowed: boolean
+}
+
+export interface DataScopeRule {
+  subject_type: PermissionSubjectType
+  subject_id: string
+  subject_code: string
+  subject_name: string
+  data_scope: DataScope
+  updated_at: string
+}
+
+export interface UpsertDataScopeRuleInput {
+  subject_type: PermissionSubjectType
+  subject_id: string
+  data_scope: DataScope
+}
+
+export interface DataScopePreviewRequest {
+  subject_type: PermissionSubjectType
+  subject_id: string
+  data_scope: DataScope
+}
+
+export interface DataScopePreviewUser {
+  user_id: string
+  username: string
+  display_name: string
+  org_id: string
+  current_scope: DataScope
+  current_source: string
+  preview_scope: DataScope
+  preview_source: string
+}
+
+export interface DataScopePreview {
+  subject_type: PermissionSubjectType
+  subject_id: string
+  data_scope: DataScope
+  affected_users: DataScopePreviewUser[]
+  total: number
+}
+
+export interface DataScopeEffectiveOrganization {
+  id: string
+  code: string
+  name: string
+  type: string
+  path: string
+}
+
+export interface DataScopeUserEffective {
+  user_id: string
+  username: string
+  display_name: string
+  org_id: string
+  is_super_admin: boolean
+  effective_scope: DataScope
+  effective_source: string
+  accessible_organizations: DataScopeEffectiveOrganization[]
 }
 
 export interface Organization {
@@ -190,9 +310,54 @@ export const systemApi = {
       })
     }
   },
+  rolePermissionMatrix(): Promise<RolePermissionMatrix> {
+    return api.get<RolePermissionMatrix>('/system/role-permission-matrix')
+  },
   permissions: {
     list(): Promise<Permission[]> {
       return api.get<Permission[]>('/system/permissions')
+    },
+    create(input: CreatePermissionInput): Promise<Permission> {
+      return api.post<Permission>('/system/permissions', input)
+    },
+    update(code: string, input: UpdatePermissionInput): Promise<Permission> {
+      return api.put<Permission>(`/system/permissions/${encodeURIComponent(code)}`, input)
+    },
+    remove(code: string): Promise<{ code: string; deleted: boolean }> {
+      return api.delete<{ code: string; deleted: boolean }>(`/system/permissions/${encodeURIComponent(code)}`)
+    }
+  },
+  fieldPolicies: {
+    catalog(): Promise<FieldCatalogItem[]> {
+      return api.get<FieldCatalogItem[]>('/system/field-policies/catalog')
+    },
+    list(): Promise<FieldPolicy[]> {
+      return api.get<FieldPolicy[]>('/system/field-policies')
+    },
+    upsert(input: UpsertFieldPolicyInput): Promise<FieldPolicy> {
+      return api.put<FieldPolicy>('/system/field-policies', input)
+    },
+    remove(id: string): Promise<{ id: string; deleted: boolean }> {
+      return api.delete<{ id: string; deleted: boolean }>(`/system/field-policies/${id}`)
+    }
+  },
+  dataScope: {
+    rules(): Promise<DataScopeRule[]> {
+      return api.get<DataScopeRule[]>('/system/data-scope/rules')
+    },
+    upsertRule(input: UpsertDataScopeRuleInput): Promise<DataScopeRule> {
+      return api.put<DataScopeRule>('/system/data-scope/rules', input)
+    },
+    removeRule(subjectType: PermissionSubjectType, subjectId: string): Promise<{ deleted: boolean }> {
+      return api.delete<{ deleted: boolean }>(
+        `/system/data-scope/rules/${subjectType}/${encodeURIComponent(subjectId)}`
+      )
+    },
+    preview(input: DataScopePreviewRequest): Promise<DataScopePreview> {
+      return api.post<DataScopePreview>('/system/data-scope/preview', input)
+    },
+    userEffective(userId: string): Promise<DataScopeUserEffective> {
+      return api.get<DataScopeUserEffective>(`/system/data-scope/users/${encodeURIComponent(userId)}`)
     }
   },
   orgs: {

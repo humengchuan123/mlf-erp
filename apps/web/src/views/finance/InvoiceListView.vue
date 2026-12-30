@@ -51,15 +51,38 @@
         </el-table-column>
         <el-table-column prop="currency" label="币种" width="70" />
         <el-table-column prop="exchange_rate" label="汇率" width="100" align="right" />
-        <el-table-column prop="net_amount" label="不含税" width="110" align="right" />
-        <el-table-column prop="tax_amount" label="税额" width="100" align="right" />
-        <el-table-column prop="total_amount" label="含税总额" width="120" align="right" />
+        <el-table-column
+          v-if="authStore.canReadField('finance.invoice', 'net_amount')"
+          prop="net_amount"
+          label="不含税"
+          width="110"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('finance.invoice', 'tax_amount')"
+          prop="tax_amount"
+          label="税额"
+          width="100"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('finance.invoice', 'total_amount')"
+          prop="total_amount"
+          label="含税总额"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="base_total_amount" label="本位币总额" width="130" align="right" />
         <el-table-column prop="paid_amount" label="已核销" width="110" align="right" />
         <el-table-column prop="credited_amount" label="已抵扣" width="110" align="right" />
         <el-table-column prop="base_credited_amount" label="本位币已抵扣" width="130" align="right" />
         <el-table-column prop="outstanding_amount" label="未核销" width="110" align="right" />
-        <el-table-column prop="vat_invoice_no" label="增值税发票号" min-width="170">
+        <el-table-column
+          v-if="authStore.canReadField('finance.invoice', 'vat_invoice_no')"
+          prop="vat_invoice_no"
+          label="增值税发票号"
+          min-width="170"
+        >
           <template #default="{ row }">{{ row.vat_invoice_no || '-' }}</template>
         </el-table-column>
         <el-table-column prop="vat_invoice_status" label="开票状态" width="100">
@@ -78,7 +101,7 @@
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button
-              v-if="canWrite && row.vat_invoice_status === 'pending'"
+              v-if="canIssueInvoice && row.vat_invoice_status === 'pending'"
               link
               type="success"
               @click="openIssue(row)"
@@ -123,9 +146,24 @@
           <el-descriptions-item label="币种">{{ detail.currency }}</el-descriptions-item>
           <el-descriptions-item label="汇率">{{ detail.exchange_rate }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ invoiceStatusLabel(detail.status) }}</el-descriptions-item>
-          <el-descriptions-item label="不含税金额">{{ detail.net_amount }}</el-descriptions-item>
-          <el-descriptions-item label="税额">{{ detail.tax_amount }}</el-descriptions-item>
-          <el-descriptions-item label="含税总额">{{ detail.total_amount }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.invoice', 'net_amount')"
+            label="不含税金额"
+          >
+            {{ detail.net_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.invoice', 'tax_amount')"
+            label="税额"
+          >
+            {{ detail.tax_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.invoice', 'total_amount')"
+            label="含税总额"
+          >
+            {{ detail.total_amount }}
+          </el-descriptions-item>
           <el-descriptions-item label="本位币含税总额">{{ detail.base_total_amount }}</el-descriptions-item>
           <el-descriptions-item label="本位币已核销">{{ detail.base_paid_amount }}</el-descriptions-item>
           <el-descriptions-item label="已核销">{{ detail.paid_amount }}</el-descriptions-item>
@@ -133,10 +171,20 @@
           <el-descriptions-item label="本位币已抵扣">{{ detail.base_credited_amount }}</el-descriptions-item>
           <el-descriptions-item label="未核销">{{ detail.outstanding_amount }}</el-descriptions-item>
           <el-descriptions-item label="开票状态">{{ vatStatusLabel(detail.vat_invoice_status) }}</el-descriptions-item>
-          <el-descriptions-item label="增值税发票号">{{ detail.vat_invoice_no || '-' }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.invoice', 'vat_invoice_no')"
+            label="增值税发票号"
+          >
+            {{ detail.vat_invoice_no || '-' }}
+          </el-descriptions-item>
           <el-descriptions-item label="发票类型">{{ vatTypeLabel(detail.vat_invoice_type) }}</el-descriptions-item>
           <el-descriptions-item label="开票日期">{{ detail.vat_invoice_date || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="购方税号">{{ detail.buyer_tax_no || '-' }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.invoice', 'buyer_tax_no')"
+            label="购方税号"
+          >
+            {{ detail.buyer_tax_no || '-' }}
+          </el-descriptions-item>
           <el-descriptions-item label="销方税号">{{ detail.seller_tax_no || '-' }}</el-descriptions-item>
           <el-descriptions-item label="备注">{{ detail.remark || '-' }}</el-descriptions-item>
         </el-descriptions>
@@ -193,7 +241,11 @@
     <el-dialog v-model="issueVisible" title="开具增值税发票" width="560px">
       <el-form :model="issueForm" label-width="100px">
         <el-form-item label="发票号" required>
-          <el-input v-model="issueForm.vat_invoice_no" placeholder="税控发票号" />
+          <el-input
+            v-model="issueForm.vat_invoice_no"
+            placeholder="税控发票号"
+            :disabled="!authStore.canWriteField('finance.invoice', 'vat_invoice_no')"
+          />
         </el-form-item>
         <el-form-item label="发票类型" required>
           <el-select v-model="issueForm.vat_invoice_type" style="width: 100%">
@@ -205,7 +257,10 @@
           <el-date-picker v-model="issueForm.vat_invoice_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
         </el-form-item>
         <el-form-item label="购方税号">
-          <el-input v-model="issueForm.buyer_tax_no" />
+          <el-input
+            v-model="issueForm.buyer_tax_no"
+            :disabled="!authStore.canWriteField('finance.invoice', 'buyer_tax_no')"
+          />
         </el-form-item>
         <el-form-item label="销方税号">
           <el-input v-model="issueForm.seller_tax_no" />
@@ -228,6 +283,12 @@ import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canWrite = computed(() => authStore.hasPermission('finance.invoice.write'))
+const canIssueInvoice = computed(
+  () =>
+    canWrite.value &&
+    authStore.canWriteField('finance.invoice', 'vat_invoice_no') &&
+    authStore.canWriteField('finance.invoice', 'buyer_tax_no')
+)
 
 const invoices = ref<Invoice[]>([])
 const loading = ref(false)

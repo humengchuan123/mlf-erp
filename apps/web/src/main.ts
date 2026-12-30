@@ -1,8 +1,13 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import 'element-plus/dist/index.css'
-import { ApiError, setRefreshHandler, setUnauthorizedHandler } from '@mlf-erp/sdk'
+import {
+  ApiError,
+  setPermissionVersionHandler,
+  setRefreshHandler,
+  setUnauthorizedHandler
+} from '@mlf-erp/sdk'
 import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
@@ -21,6 +26,26 @@ setUnauthorizedHandler(() => {
   authStore.clear()
   if (router.currentRoute.value.name !== 'login') {
     router.push({ name: 'login' })
+  }
+})
+setPermissionVersionHandler(async () => {
+  if (!authStore.hasToken) {
+    return
+  }
+  try {
+    await authStore.loadMe()
+    ElMessage.info('权限已更新，菜单与字段权限已刷新')
+    const required = router.currentRoute.value.meta.permission as string | undefined
+    if (required && !authStore.hasPermission(required)) {
+      await router.replace({ name: 'forbidden' })
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      authStore.clear()
+      if (router.currentRoute.value.name !== 'login') {
+        await router.push({ name: 'login' })
+      }
+    }
   }
 })
 

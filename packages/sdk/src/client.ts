@@ -24,6 +24,10 @@ let accessToken: string | null = null
 let refreshToken: string | null = null
 let unauthorizedHandler: (() => void) | null = null
 let refreshHandler: (() => Promise<string | null>) | null = null
+let permissionVersion: number | null = null
+let permissionVersionHandler: ((version: number) => void | Promise<void>) | null = null
+let permissionVersionSync: Promise<void> | null = null
+let permissionVersionSyncing: number | null = null
 
 export function setAuthTokens(access: string | null, refresh: string | null): void {
   accessToken = access || null
@@ -49,6 +53,58 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 export function setRefreshHandler(handler: (() => Promise<string | null>) | null): void {
   refreshHandler = handler
+}
+
+export function getPermissionVersion(): number | null {
+  return permissionVersion
+}
+
+export function setPermissionVersion(version: number | null): void {
+  permissionVersion =
+    version !== null && Number.isFinite(version) && version > 0 ? Math.floor(version) : null
+}
+
+export function setPermissionVersionHandler(
+  handler: ((version: number) => void | Promise<void>) | null
+): void {
+  permissionVersionHandler = handler
+}
+
+async function syncPermissionVersionFromHeader(header: string | null): Promise<void> {
+  if (!header) {
+    return
+  }
+  const parsed = Number(header)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return
+  }
+  if (permissionVersion === null) {
+    permissionVersion = Math.floor(parsed)
+    return
+  }
+  if (parsed <= permissionVersion) {
+    return
+  }
+  permissionVersion = Math.floor(parsed)
+  if (!permissionVersionHandler) {
+    return
+  }
+  if (!permissionVersionSync) {
+    permissionVersionSync = (async () => {
+      try {
+        while (permissionVersionSyncing !== permissionVersion) {
+          permissionVersionSyncing = permissionVersion
+          await permissionVersionHandler?.(permissionVersionSyncing)
+        }
+      } catch {
+        // Permission refresh is best-effort; the original response still flows.
+      } finally {
+        permissionVersionSyncing = null
+        permissionVersionSync = null
+      }
+    })()
+  }
+  await permissionVersionSync
 }
 
 export class ApiClient {
@@ -80,6 +136,8 @@ export class ApiClient {
     if (response.status === 401 && !isPublicAuthPath && !retried) {
       unauthorizedHandler?.()
     }
+
+    await syncPermissionVersionFromHeader(response.headers.get('X-Permission-Version'))
 
     const body = (await response.json()) as ApiResponse<T>
     if (!response.ok) {

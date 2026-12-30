@@ -222,6 +222,30 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '角色管理', permission: 'system.role.read' }
       },
       {
+        path: 'system/permissions',
+        name: 'system-permissions',
+        component: () => import('@/views/system/PermissionListView.vue'),
+        meta: { title: '权限目录', permission: 'system.permission.read' }
+      },
+      {
+        path: 'system/permission-matrix',
+        name: 'system-permission-matrix',
+        component: () => import('@/views/system/PermissionMatrixView.vue'),
+        meta: { title: '权限矩阵', permission: 'system.role.read' }
+      },
+      {
+        path: 'system/field-policies',
+        name: 'system-field-policies',
+        component: () => import('@/views/system/FieldPolicyView.vue'),
+        meta: { title: '字段策略', permission: 'system.field_policy.read' }
+      },
+      {
+        path: 'system/data-scope',
+        name: 'system-data-scope',
+        component: () => import('@/views/system/DataScopeView.vue'),
+        meta: { title: '数据范围', permission: 'system.data_scope.read' }
+      },
+      {
         path: 'system/orgs',
         name: 'system-orgs',
         component: () => import('@/views/system/OrgListView.vue'),

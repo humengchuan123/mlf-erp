@@ -1134,7 +1134,7 @@ assertFile('api/openapi.yaml', [
   'Stage 4B-2C adds operation approval flows for sales shipments',
   'Stage 4D-1 adds inventory operations',
   'Stage 4D-2 adds material batch/serial/shelf-life tracking',
-  'version: 1.11.0',
+  'version: 1.12.0',
   '/inventory/batches:',
   '/inventory/serials:',
   '/inventory/traceability:',
@@ -1270,7 +1270,196 @@ assertFile('packages/sdk/src/gl.ts', [
   'Promise<GlPeriodReopenResult | ApprovalPendingResponse>'
 ])
 
-assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:frontend'])
+assertFile('apps/web/src/router/index.ts', [
+  "path: 'system/permissions'",
+  'PermissionListView.vue',
+  'system.permission.read',
+  "path: 'system/permission-matrix'",
+  'PermissionMatrixView.vue',
+  "path: 'system/field-policies'",
+  'FieldPolicyView.vue',
+  'system.field_policy.read',
+  "path: 'system/data-scope'",
+  'DataScopeView.vue',
+  'system.data_scope.read'
+])
+
+assertFile('apps/web/src/layouts/DefaultLayout.vue', [
+  'index="/system/permissions"',
+  'index="/system/permission-matrix"',
+  'index="/system/field-policies"',
+  'index="/system/data-scope"',
+  'system.permission.read',
+  'system.field_policy.read',
+  'system.data_scope.read'
+])
+
+assertFile('apps/web/src/stores/auth.ts', [
+  'permissionVersion',
+  'fieldAccess',
+  'canReadField',
+  'canWriteField',
+  'setPermissionVersion',
+  'field_access',
+  'function canReadField'
+])
+
+assertFile('apps/web/src/main.ts', [
+  'setPermissionVersionHandler',
+  '权限已更新',
+  'authStore.loadMe()'
+])
+
+assertFile('apps/web/src/views/system/PermissionListView.vue', [
+  'PageHeader',
+  'systemApi.permissions.list',
+  'systemApi.permissions.create',
+  'systemApi.permissions.update',
+  'systemApi.permissions.remove',
+  'is_system',
+  '系统权限'
+])
+
+assertFile('apps/web/src/views/system/PermissionMatrixView.vue', [
+  'PageHeader',
+  'systemApi.rolePermissionMatrix',
+  'systemApi.roles.setPermissions',
+  'canEditRole',
+  '系统'
+])
+
+assertFile('apps/web/src/views/system/FieldPolicyView.vue', [
+  'PageHeader',
+  'systemApi.fieldPolicies.catalog',
+  'systemApi.fieldPolicies.list',
+  'systemApi.fieldPolicies.upsert',
+  'systemApi.fieldPolicies.remove',
+  'subject_type',
+  'read_mode',
+  'write_allowed',
+  '默认隐藏'
+])
+
+assertFile('apps/web/src/views/system/DataScopeView.vue', [
+  'PageHeader',
+  'systemApi.dataScope.rules',
+  'systemApi.dataScope.upsertRule',
+  'systemApi.dataScope.removeRule',
+  'systemApi.dataScope.preview',
+  'systemApi.dataScope.userEffective',
+  '预览影响',
+  '可访问组织'
+])
+
+assertFile('apps/web/src/views/masterdata/PartnerListView.vue', [
+  'canReadField',
+  "masterdata.partner",
+  "'phone'",
+  "'email'",
+  "'tax_no'"
+])
+
+assertFile('apps/web/src/views/masterdata/MaterialListView.vue', [
+  'canReadField',
+  'masterdata.material',
+  'barcode'
+])
+
+assertFile('apps/web/src/views/finance/InvoiceListView.vue', [
+  'canReadField',
+  "finance.invoice",
+  'net_amount',
+  'tax_amount',
+  'total_amount',
+  'vat_invoice_no',
+  'buyer_tax_no',
+  'canWriteField',
+  'canIssueInvoice'
+])
+
+assertFile('apps/web/src/views/inventory/BalanceListView.vue', [
+  'canReadField',
+  'inventory.balance',
+  'avg_cost'
+])
+
+assertFile('apps/web/src/views/inventory/TransactionListView.vue', [
+  'canReadField',
+  'inventory.transaction',
+  'unit_cost'
+])
+
+assertFile('apps/web/src/views/inventory/CostAdjustmentListView.vue', [
+  'canReadField',
+  'inventory.cost_adjustment',
+  'total_amount'
+])
+
+assertFile('apps/web/src/views/system/UserListView.vue', [
+  'canReadField',
+  'system.user',
+  'canWriteField'
+])
+
+assertFile('packages/sdk/src/client.ts', [
+  'X-Permission-Version',
+  'setPermissionVersionHandler',
+  'setPermissionVersion',
+  'getPermissionVersion'
+])
+
+assertFile('packages/sdk/src/auth.ts', [
+  'permission_version',
+  'field_access',
+  'FieldAccess'
+])
+
+assertFile('packages/sdk/src/system.ts', [
+  'rolePermissionMatrix',
+  'fieldPolicies',
+  'dataScope',
+  'FieldCatalogItem',
+  'DataScopePreview',
+  'DataScopeUserEffective',
+  'is_system',
+  'system.permission.read',
+  'system.field_policy.read',
+  'system.data_scope.read'
+])
+
+assertFile('api/openapi.yaml', [
+  'version: 1.12.0',
+  'Stage 4E adds fine-grained field permissions',
+  '/system/permissions:',
+  '/system/permissions/{code}:',
+  '/system/role-permission-matrix:',
+  '/system/field-policies/catalog:',
+  '/system/field-policies:',
+  '/system/field-policies/{id}:',
+  '/system/data-scope/rules:',
+  '/system/data-scope/rules/{subject_type}/{subject_id}:',
+  '/system/data-scope/preview:',
+  '/system/data-scope/users/{id}:',
+  'FieldAccess:',
+  'FieldCatalogItem:',
+  'FieldPolicy:',
+  'FieldPolicyInput:',
+  'DataScopeRule:',
+  'DataScopePreview:',
+  'DataScopeUserEffective:',
+  'X-Permission-Version',
+  'FIELD_WRITE_FORBIDDEN',
+  'SYSTEM_PERMISSION',
+  'PERMISSION_IN_USE',
+  'permission_version:',
+  'field_access:',
+  'system.field_policy.write',
+  'system.data_scope.write'
+])
+
+assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])
+
+assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:frontend'])
 
 if (failures.length > 0) {
   console.error('Frontend completeness check failed:')

@@ -34,7 +34,12 @@
         <el-table-column prop="code" label="编号" min-width="170" />
         <el-table-column prop="adjustment_date" label="调整日期" width="120" />
         <el-table-column prop="line_count" label="行数" width="80" align="right" />
-        <el-table-column label="合计金额" width="140" align="right">
+        <el-table-column
+          v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+          label="合计金额"
+          width="140"
+          align="right"
+        >
           <template #default="{ row }">{{ formatMoney(row.total_amount) }}</template>
         </el-table-column>
         <el-table-column prop="reason" label="原因" min-width="200" show-overflow-tooltip />
@@ -78,7 +83,12 @@
             <el-descriptions-item label="编号">{{ detail.code }}</el-descriptions-item>
             <el-descriptions-item label="调整日期">{{ detail.adjustment_date }}</el-descriptions-item>
             <el-descriptions-item label="行数">{{ detail.line_count }}</el-descriptions-item>
-            <el-descriptions-item label="合计金额">{{ formatMoney(detail.total_amount) }}</el-descriptions-item>
+            <el-descriptions-item
+              v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+              label="合计金额"
+            >
+              {{ formatMoney(detail.total_amount) }}
+            </el-descriptions-item>
             <el-descriptions-item label="凭证号">{{ detail.voucher_code || '-' }}</el-descriptions-item>
             <el-descriptions-item label="创建人ID">{{ detail.created_by || '-' }}</el-descriptions-item>
             <el-descriptions-item label="创建时间" :span="3">{{ formatDateTime(detail.created_at) }}</el-descriptions-item>

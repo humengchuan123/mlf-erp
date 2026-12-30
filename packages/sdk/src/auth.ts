@@ -20,6 +20,15 @@ export interface LoginRequest {
   tenant_id?: string
 }
 
+export type FieldReadMode = 'allow' | 'mask' | 'deny'
+
+export interface FieldAccess {
+  resource: string
+  field: string
+  read_mode: FieldReadMode
+  write_allowed: boolean
+}
+
 export interface LoginResponse {
   access_token: string
   refresh_token: string
@@ -27,12 +36,16 @@ export interface LoginResponse {
   user: CurrentUser
   roles: string[]
   permissions: string[]
+  permission_version: number
+  field_access: FieldAccess[]
 }
 
 export interface MeResponse {
   user: CurrentUser
   roles: string[]
   permissions: string[]
+  permission_version: number
+  field_access: FieldAccess[]
 }
 
 export const authApi = {
@@ -45,10 +58,10 @@ export const authApi = {
   me(): Promise<MeResponse> {
     return api.get<MeResponse>('/auth/me')
   },
-  logout(refreshToken: string): Promise<{ logged_out: boolean }> {
-    return api.post<{ logged_out: boolean }>('/auth/logout', { refresh_token: refreshToken })
-  },
-  changePassword(input: { old_password: string; new_password: string }): Promise<{ changed: boolean }> {
-    return api.post<{ changed: boolean }>('/auth/change-password', input)
+  changePassword(oldPassword: string, newPassword: string): Promise<{ changed: boolean }> {
+    return api.post<{ changed: boolean }>('/auth/change-password', {
+      old_password: oldPassword,
+      new_password: newPassword
+    })
   }
 }

@@ -32,8 +32,20 @@
           <template #default="{ row }">{{ bizTypeLabel(row.biz_type) }}</template>
         </el-table-column>
         <el-table-column prop="quantity" label="数量" width="120" align="right" />
-        <el-table-column prop="unit_cost" label="单位成本" width="120" align="right" />
-        <el-table-column prop="amount" label="金额" width="120" align="right" />
+        <el-table-column
+          v-if="authStore.canReadField('inventory.transaction', 'unit_cost')"
+          prop="unit_cost"
+          label="单位成本"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('inventory.transaction', 'amount')"
+          prop="amount"
+          label="金额"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="biz_code" label="业务单号" min-width="160" />
       </el-table>
 
@@ -56,7 +68,9 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import { inventoryApi, type InventoryTransaction } from '@mlf-erp/sdk'
+import { useAuthStore } from '@/stores/auth'
 
+const authStore = useAuthStore()
 const rows = ref<InventoryTransaction[]>([])
 const loading = ref(false)
 const keyword = ref('')

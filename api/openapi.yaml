@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.11.0
+  version: 1.12.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B + Stage 4D-1 + Stage 4D-2 + Stage 4E API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -44,6 +44,15 @@ info:
     `BATCH_INVALID` (400), `SERIAL_INVALID` (400), `BATCH_CONFLICT` (409), `BATCH_EXPIRED` (409),
     `SERIAL_EXISTS` (409), `SERIAL_UNAVAILABLE` (409), `INSUFFICIENT_BATCH_STOCK` (409),
     `TRACKED_MATERIAL_UNSUPPORTED` (409).
+    Stage 4E adds fine-grained field permissions (read allow/mask/deny and write), data scope
+    rules with preview/audit, permission catalog CRUD, role-permission matrix, permission
+    versions and `X-Permission-Version` on authenticated responses. Protected fields are
+    filtered in server responses before serialization returns to clients (`deny` removes the
+    JSON key, `mask` returns `"***"`); protected-field write requests without grant return
+    HTTP 403 `FIELD_WRITE_FORBIDDEN`. New error codes `SYSTEM_PERMISSION` (409) and
+    `PERMISSION_IN_USE` (409). New permissions: `system.permission.read`,
+    `system.permission.write`, `system.field_policy.read`, `system.field_policy.write`,
+    `system.data_scope.read`, `system.data_scope.write`.
 servers:
   - url: /api/v1
 security:
@@ -4082,6 +4091,298 @@ paths:
                     properties:
                       data:
                         $ref: '#/components/schemas/GlVATSummary'
+  /system/permissions:
+    get:
+      summary: List permissions (system and custom)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionListResponse'
+    post:
+      summary: Create a custom permission
+      description: Requires `system.permission.write`. Codes are immutable and must match `^[a-z][a-z0-9_.-]{1,99}$`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PermissionInput'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionResponse'
+        '400':
+          description: Invalid permission input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: Permission code conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/permissions/{code}:
+    put:
+      summary: Update a custom permission
+      description: Requires `system.permission.write`. System permissions return 409 `SYSTEM_PERMISSION`.
+      parameters:
+        - in: path
+          name: code
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PermissionUpdateInput'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionResponse'
+        '404':
+          description: Permission not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: System permission cannot be modified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      summary: Delete a custom permission
+      description: Requires `system.permission.write`. Assigned permissions return 409 `PERMISSION_IN_USE`; system permissions return 409 `SYSTEM_PERMISSION`.
+      parameters:
+        - in: path
+          name: code
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: System permission or permission in use
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/role-permission-matrix:
+    get:
+      summary: Get roles and permissions for the role-permission matrix
+      description: Requires `system.role.read` or `system.permission.read`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RolePermissionMatrixResponse'
+  /system/field-policies/catalog:
+    get:
+      summary: List protected field catalog
+      description: Requires `system.field_policy.read`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldCatalogListResponse'
+  /system/field-policies:
+    get:
+      summary: List field permission policies
+      description: Requires `system.field_policy.read`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldPolicyListResponse'
+    put:
+      summary: Upsert a field permission policy
+      description: Requires `system.field_policy.write`. Audited as `field_policy.upsert` and bumps permission version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FieldPolicyInput'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldPolicyResponse'
+        '400':
+          description: Invalid subject, field or read_mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Subject not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/field-policies/{id}:
+    delete:
+      summary: Delete a field permission policy
+      description: Requires `system.field_policy.write`. Audited as `field_policy.delete` and bumps permission version.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Policy not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/data-scope/rules:
+    get:
+      summary: List data scope rules
+      description: Requires `system.data_scope.read`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataScopeRuleListResponse'
+    put:
+      summary: Upsert a data scope rule
+      description: Requires `system.data_scope.write`. Effective on the next request without re-login; audited as `data_scope.rule.upsert` and bumps permission version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataScopeRuleInput'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataScopeRuleResponse'
+        '400':
+          description: Invalid scope or subject
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Subject not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/data-scope/rules/{subject_type}/{subject_id}:
+    delete:
+      summary: Delete a data scope rule
+      description: Requires `system.data_scope.write`. Audited as `data_scope.rule.delete` and bumps permission version.
+      parameters:
+        - in: path
+          name: subject_type
+          required: true
+          schema:
+            type: string
+            enum: [role, user, org]
+        - in: path
+          name: subject_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Rule not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/data-scope/preview:
+    post:
+      summary: Preview affected users for a data scope rule
+      description: Requires `system.data_scope.read`. Computes each affected user's current and hypothetical effective scope without saving.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataScopeRuleInput'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataScopePreviewResponse'
+        '400':
+          description: Invalid preview input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Subject not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /system/data-scope/users/{id}:
+    get:
+      summary: Get a user's effective data scope and accessible organizations
+      description: Requires `system.data_scope.read`.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataScopeEffectiveResponse'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -4202,6 +4503,13 @@ components:
                   type: array
                   items:
                     type: string
+                permission_version:
+                  type: integer
+                  description: Tenant permission version for client-side cache invalidation.
+                field_access:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/FieldAccess'
     MeResponse:
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
@@ -4220,6 +4528,13 @@ components:
                   type: array
                   items:
                     type: string
+                permission_version:
+                  type: integer
+                  description: Tenant permission version for client-side cache invalidation.
+                field_access:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/FieldAccess'
     User:
       type: object
       properties:
@@ -8023,3 +8338,355 @@ components:
                     $ref: '#/components/schemas/ApprovalRequest'
                 total:
                   type: integer
+    FieldAccess:
+      type: object
+      required: [resource, field, read_mode, write_allowed]
+      properties:
+        resource:
+          type: string
+        field:
+          type: string
+        read_mode:
+          type: string
+          enum: [allow, mask, deny]
+        write_allowed:
+          type: boolean
+    Permission:
+      type: object
+      required: [code, name, module, type, description, is_system]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        module:
+          type: string
+        type:
+          type: string
+          enum: [api, menu, button, field]
+        description:
+          type: string
+        is_system:
+          type: boolean
+    PermissionInput:
+      type: object
+      required: [code, name, module]
+      properties:
+        code:
+          type: string
+          pattern: '^[a-z][a-z0-9_.-]{1,99}$'
+        name:
+          type: string
+        module:
+          type: string
+        type:
+          type: string
+          enum: [api, menu, button, field]
+          default: api
+        description:
+          type: string
+    PermissionUpdateInput:
+      type: object
+      required: [name, module]
+      properties:
+        name:
+          type: string
+        module:
+          type: string
+        type:
+          type: string
+          enum: [api, menu, button, field]
+        description:
+          type: string
+    PermissionResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Permission'
+    PermissionListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Permission'
+    RolePermissionMatrix:
+      type: object
+      properties:
+        roles:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              tenant_id:
+                type: string
+                format: uuid
+              code:
+                type: string
+              name:
+                type: string
+              is_system:
+                type: boolean
+              permissions:
+                type: array
+                items:
+                  type: string
+              created_at:
+                type: string
+                format: date-time
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Permission'
+    RolePermissionMatrixResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/RolePermissionMatrix'
+    FieldCatalogItem:
+      type: object
+      required: [resource, field, module, label, default_read_mode, default_write_allowed]
+      properties:
+        resource:
+          type: string
+        field:
+          type: string
+        module:
+          type: string
+        label:
+          type: string
+        default_read_mode:
+          type: string
+          const: deny
+        default_write_allowed:
+          type: boolean
+          const: false
+    FieldCatalogListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/FieldCatalogItem'
+    FieldPolicy:
+      type: object
+      required: [id, subject_type, subject_id, resource, field, read_mode, write_allowed]
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject_type:
+          type: string
+          enum: [role, user, org]
+        subject_id:
+          type: string
+          format: uuid
+        subject_code:
+          type: string
+        subject_name:
+          type: string
+        resource:
+          type: string
+        field:
+          type: string
+        read_mode:
+          type: string
+          enum: [allow, mask, deny]
+        write_allowed:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+    FieldPolicyInput:
+      type: object
+      required: [subject_type, subject_id, resource, field, read_mode, write_allowed]
+      properties:
+        subject_type:
+          type: string
+          enum: [role, user, org]
+        subject_id:
+          type: string
+          format: uuid
+        resource:
+          type: string
+          description: Must be a resource present in the field catalog.
+        field:
+          type: string
+          description: Must be a field present in the field catalog for the resource.
+        read_mode:
+          type: string
+          enum: [allow, mask, deny]
+        write_allowed:
+          type: boolean
+    FieldPolicyResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/FieldPolicy'
+    FieldPolicyListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/FieldPolicy'
+    DataScopeRule:
+      type: object
+      required: [subject_type, subject_id, subject_code, subject_name, data_scope, updated_at]
+      properties:
+        subject_type:
+          type: string
+          enum: [role, user, org]
+        subject_id:
+          type: string
+          format: uuid
+        subject_code:
+          type: string
+        subject_name:
+          type: string
+        data_scope:
+          type: string
+          enum: [all, company, dept, self]
+        updated_at:
+          type: string
+          format: date-time
+    DataScopeRuleInput:
+      type: object
+      required: [subject_type, subject_id, data_scope]
+      properties:
+        subject_type:
+          type: string
+          enum: [role, user, org]
+        subject_id:
+          type: string
+          format: uuid
+        data_scope:
+          type: string
+          enum: [all, company, dept, self]
+    DataScopeRuleResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DataScopeRule'
+    DataScopeRuleListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/DataScopeRule'
+    DataScopePreviewUser:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        display_name:
+          type: string
+        org_id:
+          type: string
+          format: uuid
+        current_scope:
+          type: string
+          enum: [all, company, dept, self]
+        current_source:
+          type: string
+          enum: [super_admin, user, role, org, membership, default]
+        preview_scope:
+          type: string
+          enum: [all, company, dept, self]
+        preview_source:
+          type: string
+          enum: [super_admin, user, role, org, membership, default]
+    DataScopePreview:
+      type: object
+      properties:
+        subject_type:
+          type: string
+          enum: [role, user, org]
+        subject_id:
+          type: string
+          format: uuid
+        data_scope:
+          type: string
+          enum: [all, company, dept, self]
+        affected_users:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataScopePreviewUser'
+        total:
+          type: integer
+    DataScopePreviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DataScopePreview'
+    DataScopeOrganization:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        path:
+          type: string
+    DataScopeUserEffective:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        display_name:
+          type: string
+        org_id:
+          type: string
+          format: uuid
+        is_super_admin:
+          type: boolean
+        effective_scope:
+          type: string
+          enum: [all, company, dept, self]
+        effective_source:
+          type: string
+          enum: [super_admin, user, role, org, membership, default]
+        accessible_organizations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataScopeOrganization'
+    DataScopeEffectiveResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DataScopeUserEffective'

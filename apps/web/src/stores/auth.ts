@@ -4,7 +4,9 @@ import {
   authApi,
   clearAuthTokens,
   setAuthTokens,
+  setPermissionVersion,
   type CurrentUser,
+  type FieldAccess,
   type LoginResponse
 } from '@mlf-erp/sdk'
 
@@ -15,6 +17,8 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<CurrentUser | null>(null)
   const roles = ref<string[]>([])
   const permissions = ref<string[]>([])
+  const permissionVersion = ref(0)
+  const fieldAccess = ref<FieldAccess[]>([])
   const accessToken = ref('')
   const refreshToken = ref('')
   let refreshPromise: Promise<string | null> | null = null
@@ -26,6 +30,28 @@ export const useAuthStore = defineStore('auth', () => {
 
   function hasPermission(code: string): boolean {
     return isSuperAdmin.value || permissions.value.includes(code)
+  }
+
+  function fieldEntry(resource: string, field: string): FieldAccess | undefined {
+    return fieldAccess.value.find((entry) => entry.resource === resource && entry.field === field)
+  }
+
+  function fieldMode(resource: string, field: string): 'allow' | 'mask' | 'deny' {
+    if (isSuperAdmin.value) {
+      return 'allow'
+    }
+    return fieldEntry(resource, field)?.read_mode ?? 'deny'
+  }
+
+  function canReadField(resource: string, field: string): boolean {
+    return fieldMode(resource, field) !== 'deny'
+  }
+
+  function canWriteField(resource: string, field: string): boolean {
+    if (isSuperAdmin.value) {
+      return true
+    }
+    return fieldEntry(resource, field)?.write_allowed === true
   }
 
   async function login(username: string, password: string, tenantId?: string): Promise<void> {
@@ -46,6 +72,9 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = result.user
     roles.value = result.roles
     permissions.value = result.permissions
+    permissionVersion.value = result.permission_version ?? 0
+    fieldAccess.value = result.field_access ?? []
+    setPermissionVersion(result.permission_version ?? null)
   }
 
   async function refreshSession(): Promise<string | null> {
@@ -135,6 +164,9 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     roles.value = []
     permissions.value = []
+    permissionVersion.value = 0
+    fieldAccess.value = []
+    setPermissionVersion(null)
   }
 
   function clear(): void {
@@ -143,9 +175,12 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     roles.value = []
     permissions.value = []
+    permissionVersion.value = 0
+    fieldAccess.value = []
     accessToken.value = ''
     refreshToken.value = ''
     clearAuthTokens()
+    setPermissionVersion(null)
     localStorage.removeItem(ACCESS_TOKEN_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
   }
@@ -156,7 +191,10 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = result.user
     roles.value = result.roles
     permissions.value = result.permissions
+    permissionVersion.value = result.permission_version ?? 0
+    fieldAccess.value = result.field_access ?? []
     setAuthTokens(result.access_token, result.refresh_token)
+    setPermissionVersion(result.permission_version ?? null)
     localStorage.setItem(ACCESS_TOKEN_KEY, result.access_token)
     localStorage.setItem(REFRESH_TOKEN_KEY, result.refresh_token)
   }
@@ -167,12 +205,17 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     roles,
     permissions,
+    permissionVersion,
+    fieldAccess,
     accessToken,
     refreshToken,
     hasToken,
     isAuthenticated,
     isSuperAdmin,
     hasPermission,
+    fieldMode,
+    canReadField,
+    canWriteField,
     login,
     loadMe,
     refreshSession,

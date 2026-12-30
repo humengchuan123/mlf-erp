@@ -149,6 +149,22 @@
             <el-icon><Key /></el-icon>
             <span>角色权限</span>
           </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('system.permission.read')" index="/system/permissions">
+            <el-icon><Key /></el-icon>
+            <span>权限目录</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('system.role.read')" index="/system/permission-matrix">
+            <el-icon><Collection /></el-icon>
+            <span>权限矩阵</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('system.field_policy.read')" index="/system/field-policies">
+            <el-icon><Document /></el-icon>
+            <span>字段策略</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('system.data_scope.read')" index="/system/data-scope">
+            <el-icon><OfficeBuilding /></el-icon>
+            <span>数据范围</span>
+          </el-menu-item>
           <el-menu-item v-if="authStore.hasPermission('system.org.read')" index="/system/orgs">
             <el-icon><OfficeBuilding /></el-icon>
             <span>组织管理</span>
@@ -287,7 +303,10 @@ const canSystem = computed(
     authStore.hasPermission('system.org.read') ||
     authStore.hasPermission('system.audit.read') ||
     authStore.hasPermission('system.code_rule.read') ||
-    authStore.hasPermission('system.approval.read')
+    authStore.hasPermission('system.approval.read') ||
+    authStore.hasPermission('system.permission.read') ||
+    authStore.hasPermission('system.field_policy.read') ||
+    authStore.hasPermission('system.data_scope.read')
 )
 
 async function handleCommand(command: string) {

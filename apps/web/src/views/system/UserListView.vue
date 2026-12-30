@@ -20,7 +20,12 @@
       <el-table v-loading="loading" :data="users" border stripe>
         <el-table-column prop="username" label="用户名" min-width="120" />
         <el-table-column prop="display_name" label="姓名" min-width="120" />
-        <el-table-column prop="email" label="邮箱" min-width="180" />
+        <el-table-column
+          v-if="authStore.canReadField('system.user', 'email')"
+          prop="email"
+          label="邮箱"
+          min-width="180"
+        />
         <el-table-column prop="status" label="状态" width="90">
           <template #default="{ row }">
             <el-tag :type="row.status === 'active' ? 'success' : 'info'" size="small">
@@ -87,8 +92,12 @@
         <el-form-item label="姓名" required>
           <el-input v-model="form.displayName" placeholder="显示名称" />
         </el-form-item>
-        <el-form-item label="邮箱">
-          <el-input v-model="form.email" placeholder="name@example.com" />
+        <el-form-item v-if="authStore.canReadField('system.user', 'email')" label="邮箱">
+          <el-input
+            v-model="form.email"
+            placeholder="name@example.com"
+            :disabled="!authStore.canWriteField('system.user', 'email')"
+          />
         </el-form-item>
         <el-form-item v-if="canReadOrgs" label="组织">
           <el-tree-select

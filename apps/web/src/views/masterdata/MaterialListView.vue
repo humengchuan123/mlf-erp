@@ -17,7 +17,9 @@ import MasterDataCrud from '@/components/MasterDataCrud.vue'
 import type { ColumnConfig, CrudApi, FieldConfig, FieldOption } from '@/components/masterdata-types'
 import { ElMessage } from 'element-plus'
 import { masterDataApi } from '@mlf-erp/sdk'
+import { useAuthStore } from '@/stores/auth'
 
+const authStore = useAuthStore()
 const api = masterDataApi.materials as unknown as CrudApi
 const unitOptions = ref<FieldOption[]>([])
 const taxRateOptions = ref<FieldOption[]>([])
@@ -42,6 +44,9 @@ const columns: ColumnConfig[] = [
   { key: 'category', label: '分类', width: 110 },
   { key: 'unit_id', label: '单位', width: 100, formatter: (row) => unitLabel(row.unit_id) },
   { key: 'tax_rate_id', label: '税率', width: 100, formatter: (row) => taxRateLabel(row.tax_rate_id) },
+  ...(authStore.canReadField('masterdata.material', 'barcode')
+    ? [{ key: 'barcode', label: '条码', minWidth: 140 }]
+    : []),
   {
     key: 'batch_managed',
     label: '批次管理',
@@ -75,7 +80,7 @@ const fields = computed<FieldConfig[]>(() => [
   { key: 'category', label: '分类' },
   { key: 'unit_id', label: '计量单位', type: 'select', options: unitOptions.value },
   { key: 'tax_rate_id', label: '税率', type: 'select', options: taxRateOptions.value },
-  { key: 'barcode', label: '条码' },
+  ...(authStore.canReadField('masterdata.material', 'barcode') ? [{ key: 'barcode', label: '条码' }] : []),
   { key: 'batch_managed', label: '批次管理', type: 'switch', disabledOnEdit: true },
   { key: 'serial_managed', label: '序列号管理', type: 'switch', disabledOnEdit: true },
   { key: 'shelf_life_days', label: '保质期天数', type: 'number', min: 0, step: 1 }

@@ -21,7 +21,13 @@
         <el-table-column prop="on_hand" label="在手" width="120" align="right" />
         <el-table-column prop="reserved" label="占用" width="120" align="right" />
         <el-table-column prop="available" label="可用" width="120" align="right" />
-        <el-table-column prop="avg_cost" label="平均成本" width="120" align="right" />
+        <el-table-column
+          v-if="authStore.canReadField('inventory.balance', 'avg_cost')"
+          prop="avg_cost"
+          label="平均成本"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="updated_at" label="更新时间" min-width="180">
           <template #default="{ row }">{{ formatDate(row.updated_at) }}</template>
         </el-table-column>
@@ -46,7 +52,9 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import { inventoryApi, type InventoryBalance } from '@mlf-erp/sdk'
+import { useAuthStore } from '@/stores/auth'
 
+const authStore = useAuthStore()
 const rows = ref<InventoryBalance[]>([])
 const loading = ref(false)
 const keyword = ref('')
