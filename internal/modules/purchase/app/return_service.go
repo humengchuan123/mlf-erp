@@ -48,8 +48,9 @@ type purchaseReturnApprovalPayload struct {
 }
 
 type purchaseReturnApprovalLine struct {
-	ReceiptLineID string `json:"receipt_line_id"`
-	Quantity      string `json:"quantity"`
+	ReceiptLineID string   `json:"receipt_line_id"`
+	Quantity      string   `json:"quantity"`
+	Serials       []string `json:"serials,omitempty"`
 }
 
 func (s *ReturnService) Create(ctx context.Context, receiptID string, input ReturnInput) (*domain.PurchaseReturn, error) {
@@ -151,12 +152,16 @@ func (s *ReturnService) PrepareReturnApproval(
 	preview.RecalculateTotals()
 	reason := strings.TrimSpace(input.Reason)
 	remark := strings.TrimSpace(input.Remark)
-	payloadLines := make([]purchaseReturnApprovalLine, 0, len(input.Lines))
-	for _, line := range input.Lines {
-		payloadLines = append(payloadLines, purchaseReturnApprovalLine{
+	payloadLines := make([]purchaseReturnApprovalLine, 0, len(lines))
+	for _, line := range lines {
+		payloadLine := purchaseReturnApprovalLine{
 			ReceiptLineID: line.ReceiptLineID,
 			Quantity:      line.Quantity.String(),
-		})
+		}
+		if len(line.Serials) > 0 {
+			payloadLine.Serials = append([]string(nil), line.Serials...)
+		}
+		payloadLines = append(payloadLines, payloadLine)
 	}
 	payload, err := json.Marshal(purchaseReturnApprovalPayload{
 		ReceiptID:  receipt.ID,

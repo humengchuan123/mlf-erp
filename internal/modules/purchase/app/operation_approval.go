@@ -158,6 +158,7 @@ func decodePurchaseReturnApprovalPayload(raw []byte) (string, ReturnInput, error
 		lines = append(lines, domain.ReturnLineInput{
 			ReceiptLineID: strings.TrimSpace(line.ReceiptLineID),
 			Quantity:      quantity,
+			Serials:       line.Serials,
 		})
 	}
 	return receiptID, ReturnInput{

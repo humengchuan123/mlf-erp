@@ -16,6 +16,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
@@ -179,6 +180,65 @@ func (r *ReturnRepository) Create(
 		return nil, err
 	}
 
+	// Process inventory rows in a stable order to reduce deadlock risk for
+	// multi-material concurrent returns. Lock aggregate balances before lot
+	// rows so all stock writers acquire locks in the same order.
+	sortedLines := append([]*domain.PurchaseReturnLine(nil), ret.Lines...)
+	sort.Slice(sortedLines, func(i, j int) bool {
+		if sortedLines[i].MaterialID == sortedLines[j].MaterialID {
+			return sortedLines[i].ReceiptLineID < sortedLines[j].ReceiptLineID
+		}
+		return sortedLines[i].MaterialID < sortedLines[j].MaterialID
+	})
+	type lockedPurchaseBalance struct {
+		onHand    decimal.Decimal
+		available decimal.Decimal
+		avgCost   decimal.Decimal
+	}
+	balances := make(map[string]*lockedPurchaseBalance, len(sortedLines))
+	for _, line := range sortedLines {
+		if _, loaded := balances[line.MaterialID]; loaded {
+			continue
+		}
+		var onHandRaw, availableRaw, avgCostRaw string
+		balanceErr := tx.QueryRow(ctx, `
+			SELECT on_hand::text, available::text, avg_cost::text
+			FROM erp.inventory_balances
+			WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
+			FOR UPDATE`,
+			tenantID, ret.WarehouseID, line.MaterialID,
+		).Scan(&onHandRaw, &availableRaw, &avgCostRaw)
+		if errors.Is(balanceErr, pgx.ErrNoRows) {
+			return nil, domain.ErrInsufficientStock
+		}
+		if balanceErr != nil {
+			return nil, fmt.Errorf("lock inventory balance: %w", balanceErr)
+		}
+		balances[line.MaterialID] = &lockedPurchaseBalance{
+			onHand:    decimal.RequireFromString(onHandRaw),
+			available: decimal.RequireFromString(availableRaw),
+			avgCost:   decimal.RequireFromString(avgCostRaw),
+		}
+	}
+	returnMaterialIDs := make([]string, 0, len(sortedLines))
+	for _, line := range sortedLines {
+		returnMaterialIDs = append(returnMaterialIDs, line.MaterialID)
+	}
+	trackingByMaterial, err := loadMaterialTracking(ctx, tx, tenantID, returnMaterialIDs)
+	if err != nil {
+		return nil, err
+	}
+	receiptLineByID := make(map[string]*domain.ReceiptLine, len(receiptLines))
+	for _, receiptLine := range receiptLines {
+		receiptLineByID[receiptLine.ID] = receiptLine
+	}
+	lotPlans, err := preparePurchaseReturnLots(
+		ctx, tx, ret, sortedLines, receiptLineByID, trackingByMaterial,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.purchase_returns (
 			id, tenant_id, org_id, code, receipt_id, receipt_code, order_id, order_code,
@@ -233,42 +293,17 @@ func (r *ReturnRepository) Create(
 		}
 	}
 
-	// Process inventory rows in a stable order to reduce deadlock risk for
-	// multi-material concurrent returns.
-	sortedLines := append([]*domain.PurchaseReturnLine(nil), ret.Lines...)
-	sort.Slice(sortedLines, func(i, j int) bool {
-		if sortedLines[i].MaterialID == sortedLines[j].MaterialID {
-			return sortedLines[i].ReceiptLineID < sortedLines[j].ReceiptLineID
-		}
-		return sortedLines[i].MaterialID < sortedLines[j].MaterialID
-	})
-
 	for _, line := range sortedLines {
-		var onHandRaw, availableRaw, avgCostRaw string
-		balanceErr := tx.QueryRow(ctx, `
-			SELECT on_hand::text, available::text, avg_cost::text
-			FROM erp.inventory_balances
-			WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
-			FOR UPDATE`,
-			tenantID, ret.WarehouseID, line.MaterialID,
-		).Scan(&onHandRaw, &availableRaw, &avgCostRaw)
-		if errors.Is(balanceErr, pgx.ErrNoRows) {
-			return nil, domain.ErrInsufficientStock
-		}
-		if balanceErr != nil {
-			return nil, fmt.Errorf("lock inventory balance: %w", balanceErr)
-		}
-
-		oldOnHand := decimal.RequireFromString(onHandRaw)
-		oldAvailable := decimal.RequireFromString(availableRaw)
-		oldAvgCost := decimal.RequireFromString(avgCostRaw)
-		if oldOnHand.LessThan(line.Quantity) || oldAvailable.LessThan(line.Quantity) {
+		balance := balances[line.MaterialID]
+		if balance.onHand.LessThan(line.Quantity) || balance.available.LessThan(line.Quantity) {
 			return nil, domain.ErrInsufficientStock
 		}
 
-		newOnHand := oldOnHand.Sub(line.Quantity)
-		newAvailable := oldAvailable.Sub(line.Quantity)
-		newAvgCost, err := domain.ComputePurchaseReturnAvgCost(oldOnHand, oldAvgCost, line.CostAmount, line.Quantity)
+		newOnHand := balance.onHand.Sub(line.Quantity)
+		newAvailable := balance.available.Sub(line.Quantity)
+		newAvgCost, err := domain.ComputePurchaseReturnAvgCost(
+			balance.onHand, balance.avgCost, line.CostAmount, line.Quantity,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -281,6 +316,9 @@ func (r *ReturnRepository) Create(
 		); err != nil {
 			return nil, fmt.Errorf("update inventory balance: %w", err)
 		}
+		balance.onHand = newOnHand
+		balance.available = newAvailable
+		balance.avgCost = newAvgCost
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO erp.inventory_transactions (
@@ -294,12 +332,69 @@ func (r *ReturnRepository) Create(
 		); err != nil {
 			return nil, fmt.Errorf("insert inventory transaction: %w", err)
 		}
+
+		if plan := lotPlans[line.ID]; plan != nil {
+			if plan.batch != nil {
+				batch := plan.batch
+				tag, updateErr := tx.Exec(ctx, `
+					UPDATE erp.inventory_batch_balances
+					SET on_hand = on_hand - $5, updated_at = now()
+					WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
+					  AND batch_id = $4 AND on_hand >= $5`,
+					tenantID, ret.WarehouseID, line.MaterialID,
+					batch.BatchID, batch.Quantity.String(),
+				)
+				if updateErr != nil {
+					return nil, fmt.Errorf("deduct inventory batch balance: %w", updateErr)
+				}
+				if tag.RowsAffected() != 1 {
+					return nil, lottrack.ErrInsufficientBatchStock
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO erp.inventory_batch_transactions (
+						id, tenant_id, org_id, warehouse_id, material_id, batch_id, batch_no, expiry_date,
+						direction, biz_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+						quantity, occurred_at, created_by
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'out','purchase_return',$9,$10,$11,$12,$13,$14,
+					          ($11::date + time '12:00'),$15)`,
+					uuid.NewString(), tenantID, ret.OrgID, ret.WarehouseID, line.MaterialID,
+					batch.BatchID, batch.BatchNo, nullableDate(batch.ExpiryDate),
+					ret.ID, ret.Code, ret.ReturnDate, line.ID, line.ReceiptLineID,
+					batch.Quantity.String(), userID,
+				); err != nil {
+					return nil, fmt.Errorf("insert inventory batch transaction: %w", err)
+				}
+			}
+			for _, serial := range plan.serials {
+				tag, updateErr := tx.Exec(ctx, `
+					UPDATE erp.inventory_serials
+					SET status = 'returned_to_supplier', warehouse_id = NULL, updated_at = now()
+					WHERE tenant_id = $1 AND id = $2 AND status = 'in_stock' AND warehouse_id = $3`,
+					tenantID, serial.ID, ret.WarehouseID,
+				)
+				if updateErr != nil {
+					return nil, fmt.Errorf("mark inventory serial returned: %w", updateErr)
+				}
+				if tag.RowsAffected() != 1 {
+					return nil, lottrack.ErrSerialUnavailable
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO erp.inventory_serial_events (
+						id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
+						event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+						occurred_at, created_by
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,'purchase_return',$8,$9,$10,$11,$12,
+					          ($10::date + time '12:00'),$13)`,
+					uuid.NewString(), tenantID, serial.ID, serial.SerialNo, line.MaterialID,
+					nullableUUID(serial.BatchID), ret.WarehouseID,
+					ret.ID, ret.Code, ret.ReturnDate, line.ID, line.ReceiptLineID, userID,
+				); err != nil {
+					return nil, fmt.Errorf("insert inventory serial event: %w", err)
+				}
+			}
+		}
 	}
 
-	returnMaterialIDs := make([]string, 0, len(sortedLines))
-	for _, line := range sortedLines {
-		returnMaterialIDs = append(returnMaterialIDs, line.MaterialID)
-	}
 	if err := stockalert.Evaluate(ctx, tx, tenantID, ret.WarehouseID, returnMaterialIDs); err != nil {
 		return nil, err
 	}
@@ -815,7 +910,51 @@ func loadPurchaseReturnLinesForReturns(
 		}
 		linesByReturn[line.ReturnID] = append(linesByReturn[line.ReturnID], line)
 	}
-	return linesByReturn, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := loadPurchaseReturnLineSerials(ctx, q, tenantID, ids, linesByReturn); err != nil {
+		return nil, err
+	}
+	return linesByReturn, nil
+}
+
+func loadPurchaseReturnLineSerials(
+	ctx context.Context,
+	q querier,
+	tenantID string,
+	returnIDs []pgtype.UUID,
+	linesByReturn map[string][]*domain.PurchaseReturnLine,
+) error {
+	byLine := make(map[string]*domain.PurchaseReturnLine)
+	for _, lines := range linesByReturn {
+		for _, line := range lines {
+			byLine[line.ID] = line
+		}
+	}
+	if len(byLine) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		SELECT line_id::text, serial_no
+		FROM erp.inventory_serial_events
+		WHERE tenant_id = $1 AND biz_id = ANY($2::uuid[]) AND event_type = 'purchase_return'
+		ORDER BY serial_no`, tenantID, returnIDs)
+	if err != nil {
+		return fmt.Errorf("list purchase return line serials: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lineID, serialNo string
+		if scanErr := rows.Scan(&lineID, &serialNo); scanErr != nil {
+			return fmt.Errorf("scan purchase return line serial: %w", scanErr)
+		}
+		if line := byLine[lineID]; line != nil {
+			line.Serials = append(line.Serials, serialNo)
+		}
+	}
+	return rows.Err()
 }
 
 func scanPurchaseReturnLine(row rowScanner) (*domain.PurchaseReturnLine, error) {

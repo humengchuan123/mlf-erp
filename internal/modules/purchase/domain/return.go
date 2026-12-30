@@ -3,6 +3,7 @@ package domain
 import (
 	"time"
 
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/shopspring/decimal"
 )
 
@@ -68,11 +69,13 @@ type PurchaseReturnLine struct {
 	BaseGrossAmount decimal.Decimal
 	UnitCost        decimal.Decimal
 	CostAmount      decimal.Decimal
+	Serials         []string
 }
 
 type ReturnLineInput struct {
 	ReceiptLineID string
 	Quantity      decimal.Decimal
+	Serials       []string
 }
 
 type ReturnCreateParams struct {
@@ -153,6 +156,15 @@ func BuildReturnLines(receipt *Receipt, inputs []ReturnLineInput) ([]*PurchaseRe
 		newCost := receiptLine.BaseAmount.Mul(newQty).Div(quantity).Round(4)
 		cost := newCost.Sub(priorCost)
 
+		var serials []string
+		if len(input.Serials) > 0 {
+			normalized, err := lottrack.NormalizeSerials(input.Serials)
+			if err != nil {
+				return nil, err
+			}
+			serials = normalized
+		}
+
 		lines = append(lines, &PurchaseReturnLine{
 			TenantID:        receiptLine.TenantID,
 			LineNo:          i + 1,
@@ -172,6 +184,7 @@ func BuildReturnLines(receipt *Receipt, inputs []ReturnLineInput) ([]*PurchaseRe
 			BaseGrossAmount: baseGross,
 			UnitCost:        unitCost,
 			CostAmount:      cost,
+			Serials:         serials,
 		})
 	}
 	return lines, nil
