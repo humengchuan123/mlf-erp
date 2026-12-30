@@ -282,8 +282,11 @@ assertFile('apps/web/src/views/sales/OrderListView.vue', [
   'approval_pending',
   '已提交发货审批，审批通过后执行',
   'inventoryApi.reservations',
+  'inventoryApi.reservation(',
   "status: 'active'",
-  'ownReservedByMaterial'
+  'loadOrderActiveReservation',
+  'ownReservedByMaterial',
+  "error instanceof ApiError && error.status === 403"
 ])
 
 assertFile('apps/web/src/views/purchase/OrderListView.vue', [
@@ -559,6 +562,8 @@ assertFile('apps/web/src/views/inventory/TransferListView.vue', [
   'createIdempotencyKey',
   'isFutureDate',
   '源仓可用量',
+  'refreshAllLineAvailability',
+  'availableRequest',
   '提交调拨'
 ])
 

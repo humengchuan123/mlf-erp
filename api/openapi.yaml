@@ -2277,7 +2277,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
         '409':
-          description: STOCKTAKE_IN_PROGRESS, COST_PERIOD_CLOSED, WAREHOUSE_FROZEN or idempotency conflict
+          description: STOCKTAKE_IN_PROGRESS, COST_PERIOD_CLOSED, CONFLICT or idempotency conflict
           content:
             application/json:
               schema:

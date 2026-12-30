@@ -338,12 +338,14 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
+  ApiError,
   approvalApi,
   inventoryApi,
   masterDataApi,
   salesApi,
   type ApprovalPendingResponse,
   type ApprovalRequest,
+  type InventoryReservation,
   type Material,
   type Partner,
   type SalesOrder,
@@ -802,6 +804,24 @@ async function runAction(order: SalesOrder, label: string, action: () => Promise
   }
 }
 
+async function loadOrderActiveReservation(orderID: string): Promise<InventoryReservation | null> {
+  try {
+    const list = await inventoryApi.reservations({
+      order_id: orderID,
+      status: 'active',
+      page_size: 5
+    })
+    const active = list.items[0]
+    if (!active) return null
+    // List responses omit lines; load the reservation detail to read remaining_qty.
+    return await inventoryApi.reservation(active.id)
+  } catch (error) {
+    // Users may ship orders without inventory.reservation.read; never block shipment.
+    if (error instanceof ApiError && error.status === 403) return null
+    throw error
+  }
+}
+
 async function openShip(order: SalesOrder) {
   shipIdempotencyKey.value = newIdempotencyKey()
   try {
@@ -809,21 +829,17 @@ async function openShip(order: SalesOrder) {
     shipOrderTarget.value = detail
     shipForm.shipment_date = today()
     shipForm.remark = ''
-    const [balanceResult, reservationResult] = await Promise.all([
+    const [balanceResult, activeReservation] = await Promise.all([
       inventoryApi.balances({
         warehouse_id: detail.warehouse_id,
         page_size: 200
       }),
-      inventoryApi.reservations({
-        order_id: detail.id,
-        status: 'active',
-        page_size: 5
-      })
+      loadOrderActiveReservation(detail.id)
     ])
     // Own active reservation is consumable by this order's shipment, so include
     // its remaining quantity in the shippable amount shown to the user.
     const ownReservedByMaterial = new Map<string, number>()
-    for (const line of reservationResult.items[0]?.lines ?? []) {
+    for (const line of activeReservation?.lines ?? []) {
       ownReservedByMaterial.set(
         line.material_id,
         (ownReservedByMaterial.get(line.material_id) ?? 0) + Number(line.remaining_qty)

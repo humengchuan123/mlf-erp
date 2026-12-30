@@ -139,7 +139,14 @@
           </el-col>
           <el-col :span="8">
             <el-form-item label="源仓库" required>
-              <el-select v-model="form.from_warehouse_id" filterable placeholder="选择源仓库" :disabled="saving" style="width: 100%">
+              <el-select
+                v-model="form.from_warehouse_id"
+                filterable
+                placeholder="选择源仓库"
+                :disabled="saving"
+                style="width: 100%"
+                @change="refreshAllLineAvailability"
+              >
                 <el-option v-for="item in warehouses" :key="item.id" :label="`${item.name} (${item.code})`" :value="item.id" />
               </el-select>
             </el-form-item>
@@ -238,6 +245,7 @@ interface TransferLineForm {
   remark: string
   available: string
   loading: boolean
+  availableRequest: number
 }
 
 const authStore = useAuthStore()
@@ -383,7 +391,7 @@ function handleDetailClosed() {
 
 function createLine(): TransferLineForm {
   lineSequence += 1
-  return { key: lineSequence, material_id: '', quantity: '', remark: '', available: '', loading: false }
+  return { key: lineSequence, material_id: '', quantity: '', remark: '', available: '', loading: false, availableRequest: 0 }
 }
 
 function resetForm() {
@@ -421,20 +429,40 @@ function removeLine(index: number) {
 }
 
 async function refreshLineAvailable(line: TransferLineForm) {
+  const requestId = line.availableRequest + 1
+  line.availableRequest = requestId
+  const warehouseID = form.from_warehouse_id
+  const materialID = line.material_id
   line.available = ''
-  if (!form.from_warehouse_id || !line.material_id) return
+  if (!warehouseID || !materialID) {
+    line.loading = false
+    return
+  }
   line.loading = true
   try {
     const result = await inventoryApi.balances({
-      warehouse_id: form.from_warehouse_id,
-      material_id: line.material_id,
+      warehouse_id: warehouseID,
+      material_id: materialID,
       page_size: 1
     })
+    if (line.availableRequest !== requestId || form.from_warehouse_id !== warehouseID || line.material_id !== materialID) {
+      return
+    }
     line.available = result.items[0]?.available ?? '0'
   } catch {
-    line.available = ''
+    if (line.availableRequest === requestId) {
+      line.available = ''
+    }
   } finally {
-    line.loading = false
+    if (line.availableRequest === requestId) {
+      line.loading = false
+    }
+  }
+}
+
+function refreshAllLineAvailability() {
+  for (const line of form.lines) {
+    void refreshLineAvailable(line)
   }
 }
 
@@ -513,9 +541,10 @@ async function submitCreate() {
       return
     }
     seen.add(line.material_id)
-    const quantity = Number(line.quantity)
-    if (!line.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0) {
-      ElMessage.warning('调拨数量必须大于 0')
+    const quantityText = line.quantity.trim()
+    const quantity = Number(quantityText)
+    if (!quantityText || !Number.isFinite(quantity) || quantity <= 0 || !/^\d+(\.\d{1,6})?$/.test(quantityText)) {
+      ElMessage.warning('调拨数量必须大于 0 且最多 6 位小数')
       return
     }
     if (line.available !== '' && quantity > Number(line.available)) {
