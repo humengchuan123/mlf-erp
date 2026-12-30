@@ -39,13 +39,26 @@ func Condition(threshold Threshold, available decimal.Decimal) (low, high bool) 
 	return low, high
 }
 
+func canonicalUUID(value string) string {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return value
+	}
+	return parsed.String()
+}
+
+func materialLockKey(tenantID, warehouseID, materialID string) string {
+	return "stockalert:" + canonicalUUID(tenantID) + ":" +
+		canonicalUUID(warehouseID) + ":" + canonicalUUID(materialID)
+}
+
 // LockMaterial serializes alert evaluation and rule upserts for one
 // warehouse/material pair inside the caller's transaction. Inventory writers
 // call Evaluate after mutating balances; rule saves take the same lock before
 // upserting, so a rule change and a concurrent stock movement cannot both miss
 // each other's uncommitted state.
 func LockMaterial(ctx context.Context, tx pgx.Tx, tenantID, warehouseID, materialID string) error {
-	key := "stockalert:" + tenantID + ":" + warehouseID + ":" + materialID
+	key := materialLockKey(tenantID, warehouseID, materialID)
 	var locked int
 	if err := tx.QueryRow(ctx, `
 		SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS lock`,

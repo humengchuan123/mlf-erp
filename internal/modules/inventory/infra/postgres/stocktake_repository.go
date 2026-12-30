@@ -95,6 +95,25 @@ func (r *StocktakeRepository) CreateStocktake(
 		return err
 	}
 
+	// Insert the counting header before snapshotting. If another stocktake is
+	// being posted concurrently, the partial unique index makes this insert wait
+	// for that transaction to commit, so the snapshot below sees fresh balances.
+	_, err = tx.Exec(ctx, `
+		INSERT INTO erp.inventory_stocktakes (
+			id, tenant_id, org_id, code, warehouse_id, stocktake_date,
+			status, remark, created_by
+		) VALUES ($1,$2,$3,$4,$5,$6,'counting',$7,$8)`,
+		stocktake.ID, tenantID, stocktake.OrgID, stocktake.Code,
+		stocktake.WarehouseID, stocktake.StocktakeDate, stocktake.Remark, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("insert stocktake: %w", mapStocktakeDBError(err))
+	}
+	if err := tx.QueryRow(ctx, `SELECT created_at FROM erp.inventory_stocktakes WHERE tenant_id = $1 AND id = $2`,
+		tenantID, stocktake.ID).Scan(&stocktake.CreatedAt); err != nil {
+		return fmt.Errorf("load stocktake created_at: %w", err)
+	}
+
 	rows, err := tx.Query(ctx, `
 		SELECT b.material_id::text, b.on_hand::text, b.avg_cost::text,
 		       COALESCE(m.code, ''), COALESCE(m.name, '')
@@ -125,22 +144,6 @@ func (r *StocktakeRepository) CreateStocktake(
 	rows.Close()
 	if len(snapshot) == 0 {
 		return domain.ErrStocktakeInvalid
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO erp.inventory_stocktakes (
-			id, tenant_id, org_id, code, warehouse_id, stocktake_date,
-			status, remark, created_by
-		) VALUES ($1,$2,$3,$4,$5,$6,'counting',$7,$8)`,
-		stocktake.ID, tenantID, stocktake.OrgID, stocktake.Code,
-		stocktake.WarehouseID, stocktake.StocktakeDate, stocktake.Remark, userID,
-	)
-	if err != nil {
-		return fmt.Errorf("insert stocktake: %w", mapStocktakeDBError(err))
-	}
-	if err := tx.QueryRow(ctx, `SELECT created_at FROM erp.inventory_stocktakes WHERE tenant_id = $1 AND id = $2`,
-		tenantID, stocktake.ID).Scan(&stocktake.CreatedAt); err != nil {
-		return fmt.Errorf("load stocktake created_at: %w", err)
 	}
 
 	lines := make([]*domain.StocktakeLine, 0, len(snapshot))

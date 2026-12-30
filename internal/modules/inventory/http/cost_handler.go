@@ -426,10 +426,11 @@ func parseUUID(value string) (string, error) {
 	if value == "" {
 		return "", nil
 	}
-	if _, err := uuid.Parse(value); err != nil {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
 		return "", err
 	}
-	return value, nil
+	return parsed.String(), nil
 }
 
 func toCostAdjustmentResponse(item *domain.CostAdjustment, withLines bool) costAdjustmentResponse {

@@ -14,6 +14,14 @@ func TestParseRequiredUUID(t *testing.T) {
 	if err != nil || got != valid {
 		t.Fatalf("parseRequiredUUID() = %q, %v", got, err)
 	}
+	upper, err := parseRequiredUUID("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA")
+	if err != nil || upper != "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" {
+		t.Fatalf("parseRequiredUUID(upper) = %q, %v", upper, err)
+	}
+	normalized, err := parseUUID("11111111-1111-4111-8111-AAAAAAAAAAAA")
+	if err != nil || normalized != "11111111-1111-4111-8111-aaaaaaaaaaaa" {
+		t.Fatalf("parseUUID(uppercase) = %q, %v", normalized, err)
+	}
 	for _, value := range []string{"", " ", "not-a-uuid"} {
 		if _, err := parseRequiredUUID(value); err == nil {
 			t.Fatalf("parseRequiredUUID(%q) expected error", value)

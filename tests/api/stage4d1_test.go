@@ -170,6 +170,11 @@ func TestStage4D1(t *testing.T) {
 			t.Fatal("demo warehouse WH-EAST not found")
 		}
 		eastID := text(eastWarehouse, "id")
+		eastMaterial := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-011&page_size=20", http.StatusOK), "code", "MAT-DEMO-011")
+		if eastMaterial == nil {
+			t.Fatal("demo material MAT-DEMO-011 not found")
+		}
+		eastMaterialID := text(eastMaterial, "id")
 
 		validBody := map[string]any{
 			"transfer_date":     todayUTC(),
@@ -204,6 +209,10 @@ func TestStage4D1(t *testing.T) {
 		crossOrg := stage4D1CloneMap(validBody)
 		crossOrg["to_warehouse_id"] = eastID
 		admin.expectError(http.MethodPost, "/inventory/transfers", crossOrg, http.StatusBadRequest, "CROSS_ORG_TRANSFER")
+
+		crossOrgMaterial := stage4D1CloneMap(validBody)
+		crossOrgMaterial["lines"] = []map[string]any{{"material_id": eastMaterialID, "quantity": "1"}}
+		admin.expectError(http.MethodPost, "/inventory/transfers", crossOrgMaterial, http.StatusNotFound, "NOT_FOUND")
 
 		tooMuch := stage4D1CloneMap(validBody)
 		tooMuch["lines"] = []map[string]any{{"material_id": matID, "quantity": "11"}}
@@ -1029,6 +1038,13 @@ func TestStage4D1(t *testing.T) {
 		}, http.StatusNotFound, "NOT_FOUND")
 		admin.expectError(http.MethodPost, "/inventory/alert-rules", map[string]any{
 			"warehouse_id": whID, "material_id": "11111111-1111-4111-8111-111111111111", "min_qty": "1",
+		}, http.StatusNotFound, "NOT_FOUND")
+		eastMaterial := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-011&page_size=20", http.StatusOK), "code", "MAT-DEMO-011")
+		if eastMaterial == nil {
+			t.Fatal("demo material MAT-DEMO-011 not found")
+		}
+		admin.expectError(http.MethodPost, "/inventory/alert-rules", map[string]any{
+			"warehouse_id": whID, "material_id": text(eastMaterial, "id"), "min_qty": "1",
 		}, http.StatusNotFound, "NOT_FOUND")
 		admin.expectError(http.MethodGet, "/inventory/alerts?status=bogus", nil, http.StatusBadRequest, "BAD_REQUEST")
 		admin.expectError(http.MethodGet, "/inventory/alerts?alert_type=bogus", nil, http.StatusBadRequest, "BAD_REQUEST")

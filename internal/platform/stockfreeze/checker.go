@@ -13,14 +13,16 @@ import (
 // ErrFrozen is returned when the warehouse currently has a counting stocktake.
 var ErrFrozen = errors.New("warehouse is frozen for stocktake")
 
-// Querier is the subset of pgx used by EnsureUnfrozen. Both a pool and a
-// transaction satisfy it.
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+func canonicalUUID(value string) string {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return value
+	}
+	return parsed.String()
 }
 
 func warehouseLockKey(tenantID, warehouseID string) string {
-	return "stockfreeze:" + tenantID + ":" + warehouseID
+	return "stockfreeze:" + canonicalUUID(tenantID) + ":" + canonicalUUID(warehouseID)
 }
 
 func validIDs(tenantID, warehouseID string) bool {
@@ -39,12 +41,14 @@ func validIDs(tenantID, warehouseID string) bool {
 // LockWarehouseForStocktake takes an exclusive transaction-scoped advisory lock
 // for the warehouse so stocktake snapshot creation serializes with in-flight
 // inventory writers, which acquire the matching shared lock in EnsureUnfrozen.
-func LockWarehouseForStocktake(ctx context.Context, q Querier, tenantID, warehouseID string) error {
+// It must be called with a transaction; the lock is released at commit or
+// rollback.
+func LockWarehouseForStocktake(ctx context.Context, tx pgx.Tx, tenantID, warehouseID string) error {
 	if !validIDs(tenantID, warehouseID) {
 		return nil
 	}
 	var locked int
-	if err := q.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS lock`,
 		warehouseLockKey(tenantID, warehouseID)).Scan(&locked); err != nil {
 		return fmt.Errorf("lock warehouse for stocktake: %w", err)
@@ -55,8 +59,9 @@ func LockWarehouseForStocktake(ctx context.Context, q Querier, tenantID, warehou
 // EnsureUnfrozen reports ErrFrozen when the warehouse has a stocktake in the
 // counting status. While the caller's transaction is open it holds a shared
 // warehouse advisory lock so a concurrent stocktake creation waits for the
-// in-flight inventory write instead of racing its snapshot.
-func EnsureUnfrozen(ctx context.Context, q Querier, tenantID, warehouseID string) error {
+// in-flight inventory write instead of racing its snapshot. It must be called
+// with a transaction; the lock is released at commit or rollback.
+func EnsureUnfrozen(ctx context.Context, tx pgx.Tx, tenantID, warehouseID string) error {
 	if tenantID == "" || warehouseID == "" {
 		return nil
 	}
@@ -66,13 +71,13 @@ func EnsureUnfrozen(ctx context.Context, q Querier, tenantID, warehouseID string
 		return nil
 	}
 	var locked int
-	if err := q.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT 1 FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))) AS lock`,
 		warehouseLockKey(tenantID, warehouseID)).Scan(&locked); err != nil {
 		return fmt.Errorf("lock warehouse freeze check: %w", err)
 	}
 	var frozen bool
-	if err := q.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM erp.inventory_stocktakes
 			WHERE tenant_id = $1 AND warehouse_id = $2 AND status = 'counting'

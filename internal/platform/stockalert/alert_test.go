@@ -2,6 +2,7 @@ package stockalert
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -44,5 +45,19 @@ func TestUniqueSorted(t *testing.T) {
 	want := []string{"a", "b", "c"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("uniqueSorted() = %v, want %v", got, want)
+	}
+}
+
+func TestMaterialLockKeyCanonicalizesUUIDs(t *testing.T) {
+	tenantID := "11111111-1111-4111-8111-111111111111"
+	warehouseID := "22222222-2222-4222-8222-222222222222"
+	materialID := "33333333-3333-4333-8333-333333333333"
+	upper := materialLockKey(strings.ToUpper(tenantID), strings.ToUpper(warehouseID), strings.ToUpper(materialID))
+	lower := materialLockKey(tenantID, warehouseID, materialID)
+	if upper != lower {
+		t.Fatalf("materialLockKey(upper) = %q, want %q", upper, lower)
+	}
+	if !strings.Contains(lower, warehouseID) || !strings.HasPrefix(lower, "stockalert:") {
+		t.Fatalf("materialLockKey(lower) = %q", lower)
 	}
 }
