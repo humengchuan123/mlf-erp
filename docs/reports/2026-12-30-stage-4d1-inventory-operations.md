@@ -4,7 +4,7 @@
 > 分支：`stage-4d1-inventory-operations`
 > 设计：`docs/superpowers/specs/2026-12-30-stage-4d1-inventory-operations-design.md`
 > 计划：`docs/superpowers/plans/2026-12-30-stage-4d1-inventory-operations.md`
-> 状态：实现、单元测试、专用库接口测试（连续两次）、干净库 Stage 3B–4D1 全链路与数据核对、静态检查完成；规格与质量复审待进行。
+> 状态：实现、单元测试、专用库接口测试（连续两次）、干净库 Stage 3B–4D1 全链路与数据核对、静态检查完成；首轮规格/质量复审问题已修复并重新验证，待复审确认。
 
 ---
 
@@ -19,9 +19,10 @@
 - 销售订单预留：显式创建（按订单剩余未发数量整单预留，同订单仅一个 active）；`reserved += qty, available -= qty`；销售发货自动消耗本方预留（`on_hand -= qty, reserved -= min(qty, line_remaining), available -= (qty - consumed)`），全部消耗后预留置 `consumed`，无预留订单保持旧行为；显式释放与订单取消事务化释放剩余预留；订单取消改为单事务（锁订单/行/预留/余额）；冻结时预留创建/释放/带预留的订单取消返回 409 `WAREHOUSE_FROZEN`，无预留订单取消不受影响。
 - 盘点冻结接入既有库存写路径：销售发货、销售退货、采购收货、采购退货、成本调整、调拨、预留创建/释放、带剩余预留的订单取消；`stockalert.Evaluate` 接入销售发货、销售/采购退货、采购收货、调拨、盘点提交、预留创建/释放、订单取消释放、预警规则保存。
 - 库存预警：规则按仓库/物料 upsert，`low`/`high` 阈值、活动预警去重抑制、恢复/重新触发、规则停用解决、空余额按 0 评估；查询列表/规则过滤。
-- HTTP API：新增 16 个端点、权限 `inventory.transfer/stocktake/reservation/alert.read/write`、数据范围过滤、审计动作 `inventory.transfer.create`、`inventory.stocktake.create/post/cancel`、`inventory.reservation.create/release`、`inventory.alert_rule.save`；7 条写路径加入 `Idempotency.DefaultProtectedPaths`。
-- SDK/OpenAPI 1.10.0/前端：SDK 新类型与 16 个方法；OpenAPI 新 paths/schemas、修正 `InventoryBalance.avg_cost` 与 `InventoryTransaction.direction` 枚举（含 `adjust`）与 `biz_type` 枚举；前端新增调拨/盘点/预留/预警 4 个页面、路由/菜单/权限门、库存流水方向与业务类型展示、订单发货弹窗计入本方 active 预留剩余可发量；`check-frontend.mjs` 断言同步。
-- 接口测试：`tests/api/stage4d1_test.go`（9 个顶层子测试）、`scripts/test/stage4d1-api.ps1`（库 `mlf_erp_stage4d1_test`、端口 18103）、`package.json` `test:api:stage4d1`。
+- HTTP API：新增 15 个端点、权限 `inventory.transfer/stocktake/reservation/alert.read/write`、数据范围过滤、审计动作 `inventory.transfer.create`、`inventory.stocktake.create/post/cancel`、`inventory.reservation.create/release`、`inventory.alert_rule.save`；7 条写路径加入 `Idempotency.DefaultProtectedPaths`。
+- SDK/OpenAPI 1.10.0/前端：SDK 新类型与 15 个方法；OpenAPI 新增 11 个 paths、24 个 schemas，修正 `InventoryBalance.avg_cost`、`InventoryTransaction.direction`（含 `adjust`）与 `biz_type` 枚举；前端新增调拨/盘点/预留/预警 4 个页面、路由/菜单/权限门、库存流水方向与业务类型展示、订单发货弹窗通过预留详情接口加载明细并计入本方 active 预留剩余可发量（缺少预留读取权限时不阻断弹窗）；`check-frontend.mjs` 断言同步。
+- 接口测试：`tests/api/stage4d1_test.go`（10 个顶层子测试）、`scripts/test/stage4d1-api.ps1`（库 `mlf_erp_stage4d1_test`、端口 18103）、`package.json` `test:api:stage4d1`。
+- 复审修复（详见 §7）：`stockfreeze` 使用仓库共享/排他事务 advisory lock 关闭冻结检查与盘点快照竞态；`stockalert` 对 `(tenant, warehouse, material)` 使用事务 advisory lock 串行化规则保存与在途库存写入并处理清理 `max_qty` 时解决事件阈值为 `null`；盘点提交同时校验 `avg_cost` 快照（`STOCKTAKE_STALE`）；调拨/预警规则校验物料与仓库同组织；取消盘点/释放预留提交后用脱离取消的短上下文重载响应；前端发货弹窗改读预留详情、调拨表单源仓变更刷新可用量并校验 6 位小数。
 
 ### 1.2 非目标
 
@@ -49,6 +50,10 @@
 | 修复：`stockfreeze` 跳过非法 UUID（干净库回归发现） | `5704592` |
 | 测试清理：释放预警子测试中预留 | `8fbd2d1` |
 | 测试补强：预留/盘点取消幂等回放与冲突 | `7f62632` |
+| 复审修复：前端发货预留明细加载/403 回退、调拨可用量刷新与精度校验、OpenAPI 清理错误码 | `f36511e` |
+| 复审修复：仓库冻结/预警评估 advisory lock、盘点均价快照校验、物料同组织校验、提交后重载上下文、仅解除高阈值时事件阈值 | `8b7cea3` |
+| 复审补测：退货冻结、预留释放幂等、同物料多行预留/发货、预警与盘点/释放评估、并发规则保存+发货、15 端点权限、审计动作 | `4f5f41a` |
+| 复审文档：设计规格与销售 README 与实现对齐 | `791ed0d` |
 
 ---
 
@@ -74,8 +79,8 @@
 
 ### 3.2 盘点与 GL
 
-- 创建：`costperiod.EnsureOpen` → 仓库存/范围校验 → 读取 `on_hand > 0 OR reserved > 0` 余额快照（空仓 400 `STOCKTAKE_INVALID`）→ 插入 `counting` 头/行（唯一冲突 409 `STOCKTAKE_IN_PROGRESS`）。
-- 提交：锁定盘点单（非 `counting` 409 `INVALID_STATUS`）→ `costperiod.EnsureOpen` → 锁定快照行；未知/重复/负值/超 6 位小数 400 `STOCKTAKE_INVALID`；按物料锁定余额并校验 `on_hand == system_qty`（否则 409 `STOCKTAKE_STALE`）；盘盈 `in/stocktake_gain`，盘亏校验 `available/on_hand` 后 `out/stocktake_loss`；按 `round(counted*unit_cost,4) - round(system*unit_cost,4)` 计算差异金额；更新余额（盘盈/亏均调整 `on_hand/available`，均价不变）、流水与行；更新头 `gain/loss/status/posted_*`；非零总额生成 `stocktake` 凭证（`PostStocktake`，`inventory_gain_loss` 映射 6402），零总额仅 `CheckPeriodOpen`；评估预警；提交。
+- 创建：`costperiod.EnsureOpen` → 仓库存/范围校验 → 获取仓库排他事务 advisory lock（库存写事务在 `EnsureUnfrozen` 持有同仓库共享锁直到提交，串行化消除竞态）→ 读取 `on_hand > 0 OR reserved > 0` 余额快照（空仓 400 `STOCKTAKE_INVALID`）→ 插入 `counting` 头/行（唯一冲突 409 `STOCKTAKE_IN_PROGRESS`）。
+- 提交：锁定盘点单（非 `counting` 409 `INVALID_STATUS`）→ `costperiod.EnsureOpen` → 锁定快照行；未知/重复/负值/超 6 位小数 400 `STOCKTAKE_INVALID`；按物料锁定余额并校验 `on_hand == system_qty` 与 `avg_cost == unit_cost`（否则 409 `STOCKTAKE_STALE`）；盘盈 `in/stocktake_gain`，盘亏校验 `available/on_hand` 后 `out/stocktake_loss`；按 `round(counted*unit_cost,4) - round(system*unit_cost,4)` 计算差异金额；更新余额（盘盈/亏均调整 `on_hand/available`，均价不变）、流水与行；更新头 `gain/loss/status/posted_*`；非零总额生成 `stocktake` 凭证（`PostStocktake`，`inventory_gain_loss` 映射 6402），零总额仅 `CheckPeriodOpen`；评估预警；提交。
 - `PostStocktake` 凭证行：盘盈借 inventory/贷 inventory_gain_loss，盘亏借 inventory_gain_loss/贷 inventory；借=贷=盘盈+盘亏。
 - 取消：锁定盘点单，仅 `counting` 可取消，置 `cancelled` 与 `cancelled_at/by`；无库存/凭证副作用。
 
@@ -89,8 +94,8 @@
 
 ### 3.4 预警与 Outbox
 
-- 规则保存事务：仓库/物料存在与范围校验 → upsert（冲突更新保留 `created_by`）→ 立即评估该规则。
-- `stockalert.Evaluate`：按物料排序读取 `available`（无余额按 0）→ 锁定规则行（`FOR UPDATE`）→ `low = min_qty > 0 && available < min_qty`、`high = max_qty != nil && available > max_qty`；规则停用视为两个方向均不成立。
+- 规则保存事务：获取 `(tenant, warehouse, material)` 事务 advisory lock → 仓库/物料存在、启用、同组织与数据范围校验 → upsert（冲突更新保留 `created_by`）→ 立即评估该规则。
+- `stockalert.Evaluate`：按物料排序获取同一事务 advisory lock（与规则保存串行化，避免规则保存与在途库存写入互相看不到未提交状态）→ 按物料排序读取 `available`（无余额按 0）→ 锁定规则行（`FOR UPDATE`）→ `low = min_qty > 0 && available < min_qty`、`high = max_qty != nil && available > max_qty`；规则停用视为两个方向均不成立。规则更新清除 active 高库存预警的 `max_qty` 时，解决事件 `threshold` 为 `null`。
 - 触发新方向：插入 `active` 预警并写 `inventory.stock_alert.triggered`；已 active：仅更新 `available_qty/updated_at`，不写事件；条件解除/规则停用：更新 `resolved/resolved_at` 并写 `inventory.stock_alert.resolved`；事件写入 `erp.outbox_events`（`aggregate_type=inventory_alert`，payload 含 alert/rule/warehouse/material/type/status/available_qty/threshold）。
 - 列表默认活动优先再按触发时间倒序；支持状态/类型/仓库/物料过滤。
 
@@ -108,28 +113,29 @@
 ### 4.1 单元测试
 
 - `go vet ./...` 通过；`go test ./... -count=1` 全部通过。
-- 新增/覆盖单测：`stockfreeze`（未冻结/冻结/查询错误/空标识/非法 UUID）、`stockalert`（阈值条件边界/去重排序辅助）、`glpost.PostStocktake`（零/盘盈/盘亏/组合凭证行借贷与科目）、调拨/盘点/预留/预警 app service 校验与编码生成、inventory HTTP 解析与响应格式。
+- 新增/覆盖单测：`stockfreeze`（未冻结/冻结/查询错误/空标识/非法 UUID/共享锁查询次数/盘点排他锁）、`stockalert`（阈值条件边界/去重排序辅助）、`glpost.PostStocktake`（零/盘盈/盘亏/组合凭证行借贷与科目）、调拨/盘点/预留/预警 app service 校验与编码生成、inventory HTTP 解析与响应格式。
 
-### 4.2 专用库接口测试（连续两次）
+### 4.2 专用库接口测试（复审修复后连续两次）
 
 命令：`pnpm test:api:stage4d1`（每次 DROP/CREATE `mlf_erp_stage4d1_test` + migrate/seed/demo，API 端口 18103，运行 `TestStage4D1`）。
 
 | 运行 | TestStage4D1 | 包耗时 | 命令墙钟 | 结果 |
 |---|---|---|---|---|
-| 第一次 | 6.51s | 7.223s | 27.967s | PASS |
-| 第二次 | 6.56s | 6.625s | 26.287s | PASS |
+| 第一次 | 7.79s | 8.474s | 35.365s | PASS |
+| 第二次 | 7.77s | 7.841s | 27.328s | PASS |
 
-`TestStage4D1` 9 个顶层子测试全部通过：
+`TestStage4D1` 10 个顶层子测试全部通过：
 
-1. `transfer_success_weighted_average_ledger_and_idempotency`：双仓不同成本建仓 → 调拨 → 源仓扣减、目标仓加权平均 `15.555556`、双向流水 `inventory_transfer`、无 GL 凭证、列表按仓库/物料过滤、详情、幂等重放同 ID/编号、同 key 异体 409 `IDEMPOTENCY_CONFLICT`。
-2. `transfer_validation_atomicity_and_reserved_stock`：同仓/缺原因/未来日期/重复物料/零数量/跨组织 `WH-EAST`/超量库存校验及无副作用；预留 7 后可用 3 时调拨 4 被拒且余额不变，释放后调拨成功。
-3. `stocktake_freeze_post_GL_and_cancel`：创建快照 `counting`、同仓重复 409 `STOCKTAKE_IN_PROGRESS`；冻结期间发货、预留、调拨出入、成本调整、采购收货均 409 `WAREHOUSE_FROZEN`，非冻结仓收货正常；提交盘盈 +5/盘亏 -2 后余额、流水、头/行、凭证号、`stocktake` 凭证行（1405/6402 借贷 50/40）、对账差额不变与负余额 0；重复提交/取消 409；零差异提交无凭证；取消释放冻结后调拨成功。
-4. `stocktake_validation_rollback_and_closed_periods`：空仓 400 `STOCKTAKE_INVALID`；未知/重复/负/超精度行、预留保护下超额盘亏 409 `INSUFFICIENT_STOCK` 且保持 `counting` 可取消；关闭成本期间时调拨/创建盘点 409 `COST_PERIOD_CLOSED` 并重开恢复；关闭 GL 期间时提交 409 `PERIOD_CLOSED`、回滚保持 `counting`、无凭证/余额变化，重开 GL 后提交成功。
-5. `reservation_lifecycle_blocks_oversell_and_consumes_on_shipment`：预留 6（`reserved=6, available=4`）、幂等重放、同 key 异体冲突、重复预留 409；订单 B 发货 5 被 409 `INSUFFICIENT_STOCK` 阻止且无发货单；订单 A 分两次发货（2+4）消耗预留：余额 `8/4/4 → 4/0/4`、预留行剩余/消耗与头 `consumed`、订单状态 `partially_shipped → shipped`；订单 B 剩余 1 可再次预留并释放；无预留订单 C 发货按可用量成功。
-6. `reservation_release_cancel_validation_and_freeze`：冻结期间释放预留/取消带预留订单均 409 `WAREHOUSE_FROZEN` 且状态/余额不变；无预留订单冻结时取消成功；取消盘点后释放成功（`released/released_at/by`、行 `released_qty=4`）；再次释放 409；订单取消自动释放预留并恢复余额；草稿/已提交/不存在/超库存校验与无副作用。
-7. `stock_alerts_rules_evaluation_dedup_and_resolution`：规则范围外无预警；发货降至 4 触发 low（含规则/阈值/可用量字段）；再发货至 3 更新同一 active 预警不重复；收货至 18 解决 low 并触发 high；再发货至 4 解决 high 并新建 low；降低 min 解决；提高 min 再次触发；停用规则解决并出现在 `active=false` 规则列表；调拨与预留触发/更新低库存；空余额规则保存即触发 `available=0`；清理预留。
-8. `alert_rule_validation_and_filters`：负 min、max<min、超精度 400 `ALERT_RULE_INVALID`；不存在仓库/物料 404；非法预警过滤 400。
-9. `concurrency_idempotency_permissions_and_audit`：两并发调拨仅 1×201 + 1×409 `INSUFFICIENT_STOCK`，源/目标余额与持久化单据正确；两并发创建盘点仅 1×201 + 1×409 `STOCKTAKE_IN_PROGRESS`；两并发预留同订单仅 1×201 + 1×409 `RESERVATION_EXISTS`；盘点提交幂等重放与异体冲突且仅 1 次流水；盘点取消幂等重放；`demo_dept` 新端点全部 403、匿名 401；审计日志含 6 个新写动作且无遗留 counting/异常。
+1. `transfer success weighted average ledger and idempotency`：双仓不同成本建仓 → 调拨 → 源仓扣减、目标仓加权平均 `15.555556`、双向流水 `inventory_transfer`、无 GL 凭证、列表按仓库/物料过滤、详情、幂等重放同 ID/编号、同 key 异体 409 `IDEMPOTENCY_CONFLICT`。
+2. `transfer validation atomicity and reserved stock`：同仓/缺原因/未来日期/重复物料/零数量/跨组织 `WH-EAST`/超量库存校验及无副作用；预留 7 后可用 3 时调拨 4 被拒且余额不变，释放后调拨成功。
+3. `stocktake freeze post GL and cancel`：创建快照 `counting`、同仓重复 409 `STOCKTAKE_IN_PROGRESS`；冻结期间发货、预留、调拨出入、成本调整、采购收货均 409 `WAREHOUSE_FROZEN`，非冻结仓收货正常；提交盘盈 +5/盘亏 -2 后余额、流水、头/行、凭证号、`stocktake` 凭证行（1405/6402 借贷 50/40）、对账差额不变与负余额 0；重复提交/取消 409；零差异提交无凭证；取消释放冻结后调拨成功。
+4. `stocktake validation rollback and closed periods`：空仓 400 `STOCKTAKE_INVALID`；未知/重复/负/超精度行、预留保护下超额盘亏 409 `INSUFFICIENT_STOCK` 且保持 `counting` 可取消；关闭成本期间时调拨/创建盘点 409 `COST_PERIOD_CLOSED` 并重开恢复；关闭 GL 期间时提交 409 `PERIOD_CLOSED`、回滚保持 `counting`、无凭证/余额变化，重开 GL 后提交成功。
+5. `stocktake freeze blocks sales and purchase returns`（新增）：先收货 10、发货 2，创建 `counting` 盘点后销售退货与采购退货均 409 `WAREHOUSE_FROZEN`，余额与流水不变，取消盘点清理。
+6. `reservation lifecycle blocks oversell and consumes on shipment`：预留 6（`reserved=6, available=4`）、幂等重放、同 key 异体冲突、重复预留 409；订单 B 发货 5 被 409 `INSUFFICIENT_STOCK` 阻止且无发货单；订单 A 分两次发货（2+4）消耗预留：余额 `8/4/4 → 4/0/4`、预留行剩余/消耗与头 `consumed`、订单状态 `partially_shipped → shipped`；订单 B 剩余 1 可再次预留并释放；无预留订单 C 发货按可用量成功；同物料多行订单（2+3）预留两行并分别发货、预留最终 `consumed`（最终余额 `1/0/1`）。
+7. `reservation release cancel validation and freeze`：冻结期间释放预留/取消带预留订单均 409 `WAREHOUSE_FROZEN` 且状态/余额不变；无预留订单冻结时取消成功；取消盘点后释放成功（`released/released_at/by`、行 `released_qty=4`），释放幂等重放返回同一 released 预留；再次释放 409；订单取消自动释放预留并恢复余额；草稿/已提交/不存在/超库存校验与无副作用。
+8. `stock alerts rules evaluation dedup and resolution`：规则范围外无预警；发货降至 4 触发 low（含规则/阈值/可用量字段）；再发货至 3 更新同一 active 预警不重复；收货至 18 解决 low 并触发 high；再发货至 4 解决 high 并新建 low；降低 min 解决；提高 min 再次触发；停用规则解决并出现在 `active=false` 规则列表；调拨与预留触发/更新低库存，释放预留后活动预警更新为可用 2；盘点提交盘盈 2 后可用恢复 4，低库存预警解决；空余额规则保存即触发 `available=0`；清理预留。
+9. `alert rule validation and filters`：负 min、max<min、超精度 400 `ALERT_RULE_INVALID`；不存在仓库/物料 404；非法预警过滤 400。
+10. `concurrency idempotency permissions and audit`：两并发调拨仅 1×201 + 1×409 `INSUFFICIENT_STOCK`，源/目标余额与持久化单据正确；两并发创建盘点仅 1×201 + 1×409 `STOCKTAKE_IN_PROGRESS`；两并发预留同订单仅 1×201 + 1×409 `RESERVATION_EXISTS`；盘点提交幂等重放与异体冲突且仅 1 次流水；盘点取消幂等重放；并发规则保存（min=7）与发货（available 10→6）后恰有一条 active low 预警且可用量为 6（验证 advisory lock 收敛）；`demo_dept` 15 个新端点全部 403、匿名 401；审计日志含 7 个新写动作（含 `inventory.alert_rule.save`）且无遗留 counting/异常。
 
 ### 4.3 干净库 Stage 3B–4D1 全链路
 
@@ -139,10 +145,10 @@
 go test -tags=integration ./tests/api -run 'TestStage3|TestStage4' -count=1 -v
 ```
 
-结果：**PASS**，包耗时 `80.189s`，命令墙钟 `82.066s`，20 个顶层测试全部通过：
-Stage3B 2.21s、3BAnonymous 0.00s、3C 1.04s、3D 3.64s、3E 0.64s、3F 1.62s、3G 0.87s、3H 2.15s、3I 3.37s、3J 13.07s、3K 7.18s、4A 1.52s、4B2A 6.18s、4B2B 8.22s、4B2C 12.35s、4B 3.06s、4C2 2.11s、4C2B 0.80s、4C 3.70s、4D1 6.39s。
+结果：**PASS**，包耗时 `81.861s`，命令墙钟 `83.719s`，20 个顶层测试全部通过：
+Stage3B 2.13s、3BAnonymous 0.00s、3C 1.04s、3D 3.56s、3E 0.63s、3F 1.67s、3G 0.86s、3H 2.26s、3I 3.46s、3J 13.23s、3K 7.31s、4A 1.48s、4B2A 6.29s、4B2B 8.20s、4B2C 12.45s、4B 3.05s、4C2 2.13s、4C2B 0.79s、4C 3.73s、4D1 7.52s。
 
-说明：首次干净库运行中 `TestStage4C/adjustment_validation` 因新增 `stockfreeze` 对 `warehouse_id="not-a-uuid"` 执行 SQL UUID 转换返回 500 而失败；已在 `5704592` 让 `stockfreeze` 跳过非法 UUID（交由业务层返回 400 `ADJUSTMENT_INVALID`）并补单测，随后完整重置干净库重跑通过。
+说明：首次干净库运行中 `TestStage4C/adjustment_validation` 因新增 `stockfreeze` 对 `warehouse_id="not-a-uuid"` 执行 SQL UUID 转换返回 500 而失败；已在 `5704592` 让 `stockfreeze` 跳过非法 UUID（交由业务层返回 400 `ADJUSTMENT_INVALID`）并补单测。复审修复后又完整重置干净库重跑，上表为复审修复后的最终结果。
 
 ### 4.4 数据核对（干净库测试结束后）
 
@@ -151,15 +157,15 @@ Stage3B 2.21s、3BAnonymous 0.00s、3C 1.04s、3D 3.64s、3E 0.64s、3F 1.62s、
 | `schema_migrations` | 版本 35，`dirty=false` |
 | 余额不变量违反（`available <> on_hand - reserved` 或任一列/均价为负） | 0 |
 | 调拨单数 / 双向流水数量金额不一致 | 6 / 0 |
-| 盘点状态 | `posted` 4、`cancelled` 6、`counting` 0 |
+| 盘点状态 | `posted` 5、`cancelled` 7、`counting` 0 |
 | 已提交盘点头盘盈亏与流水金额不一致 / 非零差异缺凭证号 | 0 / 0 |
-| `stocktake` GL 凭证（总数 / posted） / 借贷不平 | 3 / 3 / 0 |
-| 预留状态 | `consumed` 1、`released` 7、`active` 0 |
+| `stocktake` GL 凭证（总数 / posted） / 借贷不平 | 4 / 4 / 0 |
+| 预留状态 | `consumed` 2、`released` 7、`active` 0 |
 | 预留行 `remaining+consumed+released <> quantity` | 0 |
 | `reserved <> 0` 的余额行 / active 剩余与余额 reserved 不一致 | 0 / 0 |
-| 预警状态 | `active` 2、`resolved` 4；活动预警同规则/方向重复 0 |
+| 预警状态 | `active` 2、`resolved` 5；活动预警同规则/方向重复 0 |
 | 预警规则 | 启用 3、停用 1 |
-| Outbox 事件 | `inventory.stock_alert.triggered` 6、`inventory.stock_alert.resolved` 4（全部 `pending`） |
+| Outbox 事件 | `inventory.stock_alert.triggered` 7、`inventory.stock_alert.resolved` 5（全部 `pending`） |
 | 成本期间 / 当前 GL 期间关闭数 | 0 / 0 |
 | 非手工 GL 凭证重复来源 / 全量借贷不平凭证 | 0 / 0 |
 | 编码规则 | `inventory_transfer=TR`、`inventory_stocktake=ST`、`inventory_reservation=RS` |
@@ -177,22 +183,23 @@ Outbox 事件样例（triggered）：
 - `gofmt -l ./cmd ./internal ./db`：clean。
 - `go vet ./...`：通过。
 - `go test ./... -count=1`：通过。
-- `pnpm typecheck:web`、`pnpm test:frontend`、`pnpm build:web`：通过（Vite 构建仅既有 chunk 体积提示）。
+- `pnpm typecheck:web`、`pnpm test:frontend`、`pnpm build:web`：通过（Vite 构建仅既有 chunk 体积提示；复审修复后已重新运行）。
 - OpenAPI YAML 经 `goccy/go-yaml` 解析校验通过。
 
 ---
 
 ## 5. SDK / OpenAPI / 前端
 
-- OpenAPI 版本 `1.10.0`，新增 16 个 paths 与 25+ schemas，补充 Stage 4D-1 说明、权限、错误码；修正 `InventoryBalance.avg_cost`、`InventoryTransaction.direction`（`in/out/adjust`）与 `biz_type` 枚举。
-- SDK `packages/sdk/src/inventory.ts`：新增 `InventoryTransfer(Line)`、`InventoryStocktake(Line)`、`InventoryReservation(Line)`、`InventoryAlertRule`、`InventoryStockAlert` 与对应 Input 类型；`inventoryApi` 新增 transfers/transfer/createTransfer、stocktakes/stocktake/createStocktake/postStocktake/cancelStocktake、reservations/reservation/createReservation/releaseReservation、alertRules/saveAlertRule/stockAlerts；全部写方法支持 `idempotencyKey`。
+- OpenAPI 版本 `1.10.0`，新增 11 个 paths 与 24 个 schemas，补充 Stage 4D-1 说明、权限、错误码；修正 `InventoryBalance.avg_cost`、`InventoryTransaction.direction`（`in/out/adjust`）与 `biz_type` 枚举；`POST /inventory/stocktakes` 不再错误声明 `WAREHOUSE_FROZEN`。
+- SDK `packages/sdk/src/inventory.ts`：新增 `InventoryTransfer(Line)`、`InventoryStocktake(Line)`、`InventoryReservation(Line)`、`InventoryAlertRule`、`InventoryStockAlert` 与对应 Input 类型；`inventoryApi` 新增 15 个方法（transfers/transfer/createTransfer、stocktakes/stocktake/createStocktake/postStocktake/cancelStocktake、reservations/reservation/createReservation/releaseReservation、alertRules/saveAlertRule/stockAlerts）；全部写方法支持 `idempotencyKey`。
 - 前端：
   - `/inventory/transfers`：列表/筛选/详情/新建（日期、源/目标仓库、原因、备注、物料行与源仓可用量查询、数量金额提示、确认与幂等提交）。
   - `/inventory/stocktakes`：列表/筛选/详情/新建；计数中可录入实盘数量、提交盘点（确认、幂等）或取消盘点（释放冻结）；显示盘盈亏金额、凭证号、差异行。
   - `/inventory/reservations`：列表/筛选/详情；选择已审核/部分发货订单新建预留；有效预留可释放（确认、幂等）；展示预留/剩余/已消耗/已释放。
   - `/inventory/alerts`：活动/历史预警筛选列表 + 预警规则列表/筛选/新建或编辑（仓库、物料、最低/最高阈值、启用开关、幂等保存）。
   - 库存流水显示 `adjust` 方向与业务类型中文标签（含调拨/盘点盘盈亏）。
-  - 销售订单发货弹窗加载订单 active 预留并把本方剩余预留计入可发数量校验，避免误拦截本方预留库存。
+  - 销售订单发货弹窗先查询订单 active 预留头，再调用 `GET /inventory/reservations/:id` 读取明细行，把本方剩余预留计入可发数量校验；缺少 `inventory.reservation.read`（403）时容忍读取失败、不阻断弹窗。
+  - 调拨表单源仓库变化时刷新所有行源仓可用量，按仓库/物料/请求序号丢弃过期响应；客户端校验数量 >0 且最多 6 位小数。
 - 路由/菜单/权限门与 `check-frontend.mjs` 断言同步。
 
 ---
@@ -202,8 +209,9 @@ Outbox 事件样例（triggered）：
 - 调拨首期仅同组织，不生成 GL；不支持反向/冲销单，需重新发起反向调拨。
 - 盘点为按仓库整体冻结；提交要求 `on_hand` 与快照一致（否则 `STOCKTAKE_STALE`）；不支持部分行/循环/动态盘点；冻结期间创建盘点单不检查自身冻结，其他仓库操作不受影响。
 - 预留由显式 API 创建，不随订单审批自动创建；按整单剩余量创建，同订单仅一个 active；不支持部分行/修改数量；订单取消仅在存在剩余预留时受冻结影响；订单取消仍不允许已发货（含部分发货）订单。
-- 预警仅写入 Outbox 事件与查询 API，未实现投递 worker/通知 UI；阈值基于 `available`；规则配置为仓库+物料级单一最低/最高阈值。
-- 批次/序列号/保质期/FEFO 留待 Stage 4D-2。
+- 预警仅写入 Outbox 事件与查询 API，未实现投递 worker/通知 UI；阈值基于 `available`；规则配置为仓库+物料级单一最低/最高阈值；规则清除高库存 `max_qty` 时解决事件 `threshold` 为 `null`。
+- 移动平均按 6 位均价、4 位金额逐行舍入；极小数量/高精度成本下调拨等移动可能产生单行 ≤0.0001 的估值与流水舍入差，沿用现有移动平均口径并在 0.01 对账容差内评估。
+- 盘点快照创建与库存写事务通过仓库事务 advisory lock 串行化；`STOCKTAKE_STALE` 分支（含 `on_hand`/`avg_cost` 漂移）在仅经 API 的集成测试中无法直接构造（冻结会阻断正常写入），由代码校验与复审覆盖，未做直接并发/直改数据库的自动化用例。
 - 测试库为单租户（默认租户），租户隔离沿用 `tenant_id` 过滤与 `demo_dept` 权限/数据范围断言；跨租户端到端未单独构造第二租户。
 - 未新增审批流程类型；调拨/盘点/预留/预警均即时生效，受权限、期间锁、冻结、幂等与审计约束。
 
@@ -211,7 +219,34 @@ Outbox 事件样例（triggered）：
 
 ## 7. 复审记录
 
-待规格复审与质量复审完成后回填结论与修复提交。
+### 7.1 首轮独立复审（2026-12-30）
+
+- **规格复审：NOT COMPLIANT**（其余后端/迁移/GL/预留/预警/SDK/OpenAPI/测试均通过），发现：
+  - F1（MAJOR）：发货弹窗从列表接口读取 `lines`，列表只返回表头，导致本方预留实际未计入可发量，且 `Promise.all` 在缺少 `inventory.reservation.read` 时会 403 阻断弹窗。
+  - F2（MINOR）：盘点创建快照/插入顺序与设计文本不完全一致，提交仅校验 `on_hand` 未校验 `avg_cost`。
+  - F3（MINOR）：退货冻结、预警在盘点/释放后的评估、`inventory.alert_rule.save` 审计、全部端点 403 等测试覆盖缺口。
+  - F4（MINOR）：报告端点/SDK/路径数量（16）不准确，实际为 15/15/11；子测试命名与报告不一致。
+  - F5（MINOR）：预警规则/调拨物料未校验与仓库同组织。
+- **代码质量复审：CHANGES REQUESTED**，发现：
+  1. （MAJOR）同 F1 发货弹窗预留明细与 403 回归。
+  2. （MAJOR）预警规则保存与在途库存写事务并发时可能双方均看不到对方未提交状态，导致预警永久过期/错误。
+  3. （MAJOR）盘点提交忽略 `avg_cost` 快照，可能造成估值与 GL 盘盈亏金额不一致。
+  4. （MAJOR）调拨/预警规则物料未校验组织边界。
+  5. （MINOR）冻结检查与盘点快照为 check-then-act 竞态。
+  6. （MINOR）调拨逐行舍入可能导致估值与流水极小漂移（已记录为已知限制）。
+  7. （MINOR）清除 `max_qty` 解决高库存预警时事件阈值错误使用 `min_qty`。
+  8. （MINOR）取消盘点/释放预留提交后使用请求上下文重载，客户端取消可能导致 500/幂等失败。
+  9. （MINOR）调拨 UI 源仓切换后可用量不刷新、快速切换响应乱序、未校验 6 位小数。
+  10. （MINOR）文档计数/描述漂移、设计文档 `start_date/end_date`、OpenAPI `WAREHOUSE_FROZEN` 描述错误及测试缺口。
+
+### 7.2 复审修复与复测
+
+- `f36511e`：发货弹窗改为通过预留详情接口读取明细并容忍 403；调拨 UI 源仓变化刷新可用量、请求序号防乱序、6 位小数校验；OpenAPI 去除盘点创建错误的 `WAREHOUSE_FROZEN`；`check-frontend` 断言补强。
+- `8b7cea3`：`stockfreeze` 增加仓库共享/排他事务 advisory lock（`EnsureUnfrozen` 持共享锁、盘点创建持排他锁）；`stockalert` 增加 `(tenant, warehouse, material)` 事务 advisory lock（`Evaluate` 与规则保存共享）；盘点提交增加 `avg_cost` 快照校验；调拨/预警规则校验物料与仓库同组织；取消盘点/释放预留提交后用 `context.WithoutCancel` + 5s 超时重载；清除 `max_qty` 时解决事件阈值为 `null`。
+- `4f5f41a`：新增退货冻结子测试、同物料多行预留/发货、释放预留幂等重放、预留释放与盘点提交预警评估、并发规则保存+发货、15 端点权限与 `inventory.alert_rule.save` 审计断言。
+- `791ed0d`：设计文档修正 `date_from/date_to`、盘点创建顺序/锁说明、`avg_cost` 陈旧校验、差异金额公式、预警/冻结 advisory lock 说明；销售 README 修正弹窗预留明细与 403 行为。
+- 修复后复测：`go vet ./...`、`go test ./... -count=1`、`pnpm typecheck:web`、`pnpm test:frontend`、`pnpm build:web`；专用库 `pnpm test:api:stage4d1` 连续两次通过（§4.2）；干净库 Stage 3B–4D1 20 个顶层测试通过（§4.3）与数据核对（§4.4）。
+- 最终复审结论：待复审子代理确认后回填。
 
 ---
 
@@ -223,5 +258,6 @@ Outbox 事件样例（triggered）：
 - [x] 预警规则/自动评估/Outbox 事件/去重抑制/恢复再触发/规则停用完整。
 - [x] SDK/OpenAPI 1.10.0/前端页面/路由/菜单/check-frontend 同步。
 - [x] 单元测试、专用库接口测试两次、干净库 Stage 3B–4D1 与数据核对、静态检查全部通过。
-- [ ] 最终规格/质量审核与用户审阅（复审进行中）。
+- [x] 首轮规格/质量复审问题修复并重新验证。
+- [ ] 最终规格/质量复审确认与用户审阅（待复审结论回填）。
 - [ ] 批次/序列号/保质期（Stage 4D-2，非 4D-1 范围）。
