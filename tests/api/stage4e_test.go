@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,12 +109,20 @@ func stage4EMustArray(t *testing.T, c *client, method, path string, body any, wa
 
 func stage4EExpectError(t *testing.T, c *client, method, path string, body any, wantStatus int, wantCode string) http.Header {
 	t.Helper()
+	return stage4EExpectErrorMention(t, c, method, path, body, wantStatus, wantCode, "")
+}
+
+func stage4EExpectErrorMention(t *testing.T, c *client, method, path string, body any, wantStatus int, wantCode, messagePart string) http.Header {
+	t.Helper()
 	status, envelope, headers := stage4ERaw(t, c, method, path, body)
 	if status != wantStatus {
 		t.Fatalf("%s %s status = %d, want %d, code=%s message=%s", method, path, status, wantStatus, envelope.Code, envelope.Message)
 	}
 	if wantCode != "" && envelope.Code != wantCode {
 		t.Fatalf("%s %s code = %q, want %q", method, path, envelope.Code, wantCode)
+	}
+	if messagePart != "" && !strings.Contains(envelope.Message, messagePart) {
+		t.Fatalf("%s %s message = %q, want containing %q", method, path, envelope.Message, messagePart)
 	}
 	return headers
 }
@@ -298,6 +307,11 @@ func TestStage4E(t *testing.T) {
 		env("TEST_ADMIN_PASSWORD", "Admin@123456"),
 	)
 
+	now := time.Now().UTC()
+	ensureTestYear(t, admin, now.Year())
+	stage4D1EnsureGLPeriodOpen(t, admin, now.Year(), int(now.Month()))
+	stage4C2EnsurePeriodOpen(t, admin, now.Year(), int(now.Month()))
+
 	orgs := getArray(admin, "/system/orgs", http.StatusOK)
 	hq := stage4EFindOrgByCode(orgs, "HQ")
 	east := stage4EFindOrgByCode(orgs, "DEPT-EAST")
@@ -320,8 +334,14 @@ func TestStage4E(t *testing.T) {
 		"masterdata.material.read",
 		"finance.invoice.read",
 		"finance.invoice.write",
+		"finance.payment.read",
+		"finance.payment.write",
 		"inventory.balance.read",
 		"inventory.transaction.read",
+		"inventory.cost.read",
+		"system.user.read",
+		"system.user.write",
+		"system.audit.read",
 	}
 	stage4ESetRolePermissions(t, admin, roleID, basePermissions)
 
@@ -354,11 +374,57 @@ func TestStage4E(t *testing.T) {
 	}, http.StatusCreated)
 	partnerID := text(partner, "id")
 
+	demoDept := findItem(listItems(admin, "/system/users?keyword=demo_dept&page_size=20", http.StatusOK), "username", "demo_dept")
+	demoCompany := findItem(listItems(admin, "/system/users?keyword=demo_company&page_size=20", http.StatusOK), "username", "demo_company")
+	if demoDept == nil || demoCompany == nil {
+		t.Fatal("demo users demo_dept / demo_company not found")
+	}
+	demoDeptID := text(demoDept, "id")
+	demoCompanyID := text(demoCompany, "id")
+
+	// Create a cost adjustment as admin so line-level cost filtering can be asserted.
+	demoBalances := listItems(admin, "/inventory/balances?page_size=20", http.StatusOK)
+	if len(demoBalances) == 0 {
+		t.Fatal("demo inventory balances not found for cost adjustment setup")
+	}
+	adjustment := stage4CPostAdjustment(t, admin, stage4CAdjustmentBody(
+		text(demoBalances[0], "warehouse_id"), text(demoBalances[0], "material_id"),
+		todayUTC(), stage4BUnique("stage4e-cost"),
+		stage4COffset(t, text(demoBalances[0], "avg_cost"), 0.01),
+	), "")
+	adjustmentID := text(adjustment, "id")
+
+	payments := listItems(admin, "/finance/payments?page_size=20", http.StatusOK)
+	if len(payments) == 0 {
+		t.Fatal("demo payments not found")
+	}
+	paymentID := text(payments[0], "id")
+
 	t.Run("initial data scope and field catalog validation", func(t *testing.T) {
 		effective, _ := stage4EMustDo(t, admin, http.MethodGet, "/system/data-scope/users/"+userID, nil, http.StatusOK)
 		if text(effective, "effective_scope") != "self" || text(effective, "effective_source") != "default" {
 			t.Fatalf("initial effective scope = %v, want self/default", effective)
 		}
+		if text(effective, "primary_org_id") != eastID || !stage4EContainsString(stage4CStringArray(t, effective, "roles"), roleCode) {
+			t.Fatalf("initial effective metadata = %v, want primary_org_id east and role %s", effective, roleCode)
+		}
+		primaryOrg, ok := effective["primary_org"].(map[string]any)
+		if !ok || text(primaryOrg, "code") != "DEPT-EAST" {
+			t.Fatalf("initial primary_org = %v, want DEPT-EAST", effective["primary_org"])
+		}
+		stage4EExpectError(t, admin, http.MethodGet, "/system/data-scope/users/not-a-uuid", nil, http.StatusBadRequest, "BAD_REQUEST")
+
+		demoCompanyEffective, _ := stage4EMustDo(t, admin, http.MethodGet, "/system/data-scope/users/"+demoCompanyID, nil, http.StatusOK)
+		if text(demoCompanyEffective, "effective_scope") != "company" || text(demoCompanyEffective, "effective_source") != "membership" {
+			t.Fatalf("demo_company effective scope = %v, want company/membership", demoCompanyEffective)
+		}
+
+		subjects, _ := stage4EMustDo(t, admin, http.MethodGet, "/system/permission-subjects", nil, http.StatusOK)
+		if len(stage4EArrayField(t, subjects, "roles")) == 0 || len(stage4EArrayField(t, subjects, "users")) == 0 ||
+			len(stage4EArrayField(t, subjects, "organizations")) == 0 {
+			t.Fatalf("permission-subjects empty: %v", subjects)
+		}
+		stage4EExpectError(t, custom, http.MethodGet, "/system/permission-subjects", nil, http.StatusForbidden, "FORBIDDEN")
 
 		items, _ := stage4EMustArray(t, admin, http.MethodGet, "/system/field-policies/catalog", nil, http.StatusOK)
 		byKey := make(map[string]map[string]any, len(items))
@@ -373,7 +439,7 @@ func TestStage4E(t *testing.T) {
 			"masterdata.partner.phone", "masterdata.partner.email", "masterdata.partner.tax_no",
 			"masterdata.material.barcode",
 			"finance.invoice.net_amount", "finance.invoice.tax_amount", "finance.invoice.total_amount",
-			"finance.invoice.vat_invoice_no", "finance.invoice.buyer_tax_no",
+			"finance.invoice.vat_invoice_no", "finance.invoice.buyer_tax_no", "finance.invoice.seller_tax_no",
 			"finance.payment.amount", "finance.payment.reference",
 			"inventory.balance.avg_cost", "inventory.transaction.unit_cost", "inventory.transaction.amount",
 			"inventory.cost_adjustment.total_amount", "system.user.email",
@@ -429,16 +495,34 @@ func TestStage4E(t *testing.T) {
 		stage4EVersion(t, custom)
 
 		// Data scope role all: effective on next request without re-login.
+		// Uppercase UUID input must canonicalize to the stored role ID.
 		rule, _ := stage4EMustDo(t, admin, http.MethodPut, "/system/data-scope/rules", map[string]any{
-			"subject_type": "role", "subject_id": roleID, "data_scope": "all",
+			"subject_type": "role", "subject_id": strings.ToUpper(roleID), "data_scope": "all",
 		}, http.StatusOK)
-		if text(rule, "data_scope") != "all" || text(rule, "subject_code") != roleCode {
+		if text(rule, "data_scope") != "all" || text(rule, "subject_code") != roleCode || text(rule, "subject_id") != roleID {
 			t.Fatalf("upserted role rule = %v", rule)
 		}
 		listed := listItems(custom, "/masterdata/partners?keyword="+url.QueryEscape(partnerCode)+"&page_size=20", http.StatusOK)
 		if findItem(listed, "id", partnerID) == nil {
 			t.Fatalf("custom user cannot see admin-created partner after role all scope: %v", listed)
 		}
+	})
+
+	t.Run("management subject options decoupled from unrelated read permissions", func(t *testing.T) {
+		scopeRoleID := stage4EEnsureRole(t, admin, "stage4e_scope_reader", "Stage 4E scope reader")
+		stage4ESetRolePermissions(t, admin, scopeRoleID, []string{"system.data_scope.read"})
+		_ = stage4EEnsureUser(t, admin, "stage4e_scope_reader", "Stage 4E Scope Reader", eastID, []string{scopeRoleID}, userPassword)
+		scopeClient := newClient(t).login("stage4e_scope_reader", userPassword)
+
+		subjects, _ := stage4EMustDo(t, scopeClient, http.MethodGet, "/system/permission-subjects", nil, http.StatusOK)
+		if len(stage4EArrayField(t, subjects, "roles")) == 0 || len(stage4EArrayField(t, subjects, "users")) == 0 ||
+			len(stage4EArrayField(t, subjects, "organizations")) == 0 {
+			t.Fatalf("data-scope reader subjects = %v", subjects)
+		}
+		stage4EMustArray(t, scopeClient, http.MethodGet, "/system/data-scope/rules", nil, http.StatusOK)
+		stage4EExpectError(t, scopeClient, http.MethodGet, "/system/users", nil, http.StatusForbidden, "FORBIDDEN")
+		stage4EExpectError(t, scopeClient, http.MethodGet, "/system/roles", nil, http.StatusForbidden, "FORBIDDEN")
+		stage4EExpectError(t, scopeClient, http.MethodGet, "/system/field-policies/catalog", nil, http.StatusForbidden, "FORBIDDEN")
 	})
 
 	// Reload admin views used by field checks.
@@ -465,7 +549,7 @@ func TestStage4E(t *testing.T) {
 	t.Run("default deny hides fields from API responses", func(t *testing.T) {
 		stage4ERequirePresent(t, adminPartner, "phone", "email", "tax_no")
 		stage4ERequirePresent(t, adminMaterial, "barcode")
-		stage4ERequirePresent(t, adminInvoice, "net_amount", "tax_amount", "total_amount", "vat_invoice_no", "buyer_tax_no")
+		stage4ERequirePresent(t, adminInvoice, "net_amount", "tax_amount", "total_amount", "vat_invoice_no", "buyer_tax_no", "seller_tax_no", "base_total_amount", "exchange_rate")
 		stage4ERequirePresent(t, adminBalances[0], "avg_cost")
 		stage4ERequirePresent(t, adminTransactions[0], "unit_cost", "amount")
 
@@ -477,6 +561,14 @@ func TestStage4E(t *testing.T) {
 		customPartnerDetail := custom.mustGet("/masterdata/partners/"+partnerID, http.StatusOK)
 		stage4ERequireAbsent(t, customPartnerDetail, "phone", "email", "tax_no")
 
+		// Keyword search must not become a match/no-match oracle for protected columns.
+		if found := findItem(listItems(admin, "/masterdata/partners?keyword=13800001111&page_size=20", http.StatusOK), "id", partnerID); found == nil {
+			t.Fatal("admin phone keyword search should find partner")
+		}
+		if found := findItem(listItems(custom, "/masterdata/partners?keyword=13800001111&page_size=20", http.StatusOK), "id", partnerID); found != nil {
+			t.Fatal("phone keyword search leaked protected partner phone to denied user")
+		}
+
 		customMaterial := findItem(listItems(custom, "/masterdata/materials?keyword=MAT-DEMO-004&page_size=20", http.StatusOK), "code", "MAT-DEMO-004")
 		if customMaterial == nil {
 			t.Fatal("custom user material list missing MAT-DEMO-004")
@@ -487,9 +579,12 @@ func TestStage4E(t *testing.T) {
 		if len(customInvoices) == 0 {
 			t.Fatal("custom user invoice list is empty after role all scope")
 		}
-		stage4ERequireAbsent(t, customInvoices[0], "net_amount", "tax_amount", "total_amount", "vat_invoice_no", "buyer_tax_no")
+		stage4ERequireAbsent(t, customInvoices[0], "net_amount", "tax_amount", "total_amount", "base_net_amount",
+			"base_tax_amount", "base_total_amount", "paid_amount", "outstanding_amount", "credited_amount",
+			"exchange_rate", "vat_invoice_no", "buyer_tax_no", "seller_tax_no")
 		customInvoiceDetail := custom.mustGet("/finance/invoices/"+adminInvoiceID, http.StatusOK)
-		stage4ERequireAbsent(t, customInvoiceDetail, "net_amount", "tax_amount", "total_amount", "vat_invoice_no", "buyer_tax_no")
+		stage4ERequireAbsent(t, customInvoiceDetail, "net_amount", "tax_amount", "total_amount", "base_total_amount",
+			"paid_amount", "outstanding_amount", "credited_amount", "exchange_rate", "vat_invoice_no", "buyer_tax_no", "seller_tax_no")
 
 		customBalances := listItems(custom, "/inventory/balances?page_size=20", http.StatusOK)
 		if len(customBalances) == 0 {
@@ -503,9 +598,82 @@ func TestStage4E(t *testing.T) {
 		}
 		stage4ERequireAbsent(t, customTransactions[0], "unit_cost", "amount")
 
+		adminValuation := admin.mustGet("/inventory/valuation?page_size=20", http.StatusOK)
+		if len(stage4CItems(t, adminValuation, "items")) == 0 {
+			t.Fatal("demo inventory valuation is empty")
+		}
+		customValuation := custom.mustGet("/inventory/valuation?page_size=20", http.StatusOK)
+		valuationItems := stage4CItems(t, customValuation, "items")
+		if len(valuationItems) == 0 {
+			t.Fatal("custom user valuation is empty")
+		}
+		stage4ERequireAbsent(t, valuationItems[0], "avg_cost", "value")
+		stage4ERequireAbsent(t, customValuation, "total_value")
+
+		adminPayment := admin.mustGet("/finance/payments/"+paymentID, http.StatusOK)
+		stage4ERequirePresent(t, adminPayment, "amount", "base_amount", "allocated_amount", "base_allocated_amount",
+			"unallocated_amount", "exchange_rate", "reference")
+		customPayments := listItems(custom, "/finance/payments?page_size=20", http.StatusOK)
+		if len(customPayments) == 0 {
+			t.Fatal("custom user payment list is empty after role all scope")
+		}
+		stage4ERequireAbsent(t, customPayments[0], "amount", "base_amount", "allocated_amount", "base_allocated_amount",
+			"unallocated_amount", "exchange_rate", "reference")
+		customPayment := custom.mustGet("/finance/payments/"+paymentID, http.StatusOK)
+		stage4ERequireAbsent(t, customPayment, "amount", "base_amount", "allocated_amount", "base_allocated_amount",
+			"unallocated_amount", "exchange_rate", "reference")
+
+		adminAdjustment := admin.mustGet("/inventory/cost-adjustments/"+adjustmentID, http.StatusOK)
+		stage4ERequirePresent(t, adminAdjustment, "total_amount")
+		adminAdjustmentLines := stage4EArrayField(t, adminAdjustment, "lines")
+		if len(adminAdjustmentLines) == 0 {
+			t.Fatal("admin cost adjustment has no lines")
+		}
+		stage4ERequirePresent(t, adminAdjustmentLines[0], "old_avg_cost", "new_avg_cost", "old_value", "new_value", "amount")
+		customAdjustment := custom.mustGet("/inventory/cost-adjustments/"+adjustmentID, http.StatusOK)
+		stage4ERequireAbsent(t, customAdjustment, "total_amount")
+		customAdjustmentLines := stage4EArrayField(t, customAdjustment, "lines")
+		if len(customAdjustmentLines) == 0 {
+			t.Fatal("custom cost adjustment has no lines")
+		}
+		stage4ERequireAbsent(t, customAdjustmentLines[0], "old_avg_cost", "new_avg_cost", "old_value", "new_value", "amount")
+		stage4ERequirePresent(t, customAdjustmentLines[0], "remark")
+
+		customUsers := listItems(custom, "/system/users?keyword="+url.QueryEscape(username)+"&page_size=20", http.StatusOK)
+		customUser := findItem(customUsers, "username", username)
+		if customUser == nil {
+			t.Fatal("custom user list missing self")
+		}
+		stage4ERequireAbsent(t, customUser, "email")
+		if found := findItem(listItems(admin, "/system/users?keyword="+url.QueryEscape("demo-dept@example.com")+"&page_size=20", http.StatusOK), "id", demoDeptID); found == nil {
+			t.Fatal("admin email keyword search should find demo_dept")
+		}
+		if found := findItem(listItems(custom, "/system/users?keyword="+url.QueryEscape("demo-dept@example.com")+"&page_size=20", http.StatusOK), "id", demoDeptID); found != nil {
+			t.Fatal("email keyword search leaked protected user email to denied user")
+		}
+
+		// Audit snapshots are filtered per resource type.
+		adminAudit := stage4EFindAudit(t, admin, "partner.create", partnerID)
+		if adminAudit == nil {
+			t.Fatal("partner.create audit log not found for admin")
+		}
+		adminAuditAfter := stage4EDecodeJSONField(t, adminAudit, "after_data")
+		stage4ERequirePresent(t, adminAuditAfter, "phone", "email", "tax_no")
+		customAudit := stage4EFindAudit(t, custom, "partner.create", partnerID)
+		if customAudit == nil {
+			t.Fatal("partner.create audit log not found for custom user")
+		}
+		customAuditAfter := stage4EDecodeJSONField(t, customAudit, "after_data")
+		stage4ERequireAbsent(t, customAuditAfter, "phone", "email", "tax_no")
+		stage4ERequirePresent(t, customAuditAfter, "code", "name")
+
 		access := stage4EFieldAccess(t, custom, "masterdata.partner", "phone")
-		if text(access, "read_mode") != "deny" || stage4BBool(t, access, "write_allowed") {
-			t.Fatalf("default field access = %v, want deny/false", access)
+		if text(access, "read_mode") != "deny" || stage4BBool(t, access, "write_allowed") || !stage4BBool(t, access, "write_protected") {
+			t.Fatalf("default field access = %v, want deny/false/write_protected", access)
+		}
+		readOnlyAccess := stage4EFieldAccess(t, custom, "inventory.balance", "avg_cost")
+		if stage4BBool(t, readOnlyAccess, "write_protected") {
+			t.Fatalf("avg_cost write_protected = true, want false: %v", readOnlyAccess)
 		}
 	})
 
@@ -521,9 +689,14 @@ func TestStage4E(t *testing.T) {
 			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "tax_amount", "deny", false),
 			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "vat_invoice_no", "allow", false),
 			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "buyer_tax_no", "allow", false),
+			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "seller_tax_no", "allow", false),
+			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "amount", "mask", false),
+			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "reference", "mask", false),
 			stage4EUpsertPolicy(t, admin, "role", roleID, "inventory.balance", "avg_cost", "mask", false),
 			stage4EUpsertPolicy(t, admin, "role", roleID, "inventory.transaction", "unit_cost", "mask", false),
 			stage4EUpsertPolicy(t, admin, "role", roleID, "inventory.transaction", "amount", "deny", false),
+			stage4EUpsertPolicy(t, admin, "role", roleID, "inventory.cost_adjustment", "total_amount", "mask", false),
+			stage4EUpsertPolicy(t, admin, "role", roleID, "system.user", "email", "mask", false),
 		}
 		for _, policy := range policies {
 			if text(policy, "subject_code") != roleCode {
@@ -570,8 +743,13 @@ func TestStage4E(t *testing.T) {
 		if text(customInvoiceDetail, "total_amount") != "***" {
 			t.Fatalf("masked invoice total_amount = %q, want ***", text(customInvoiceDetail, "total_amount"))
 		}
-		stage4ERequireAbsent(t, customInvoiceDetail, "tax_amount", "net_amount")
-		stage4ERequirePresent(t, customInvoiceDetail, "vat_invoice_no", "buyer_tax_no")
+		for _, key := range []string{"base_total_amount", "paid_amount", "outstanding_amount", "credited_amount", "exchange_rate"} {
+			if text(customInvoiceDetail, key) != "***" {
+				t.Fatalf("masked invoice derived %s = %q, want ***", key, text(customInvoiceDetail, key))
+			}
+		}
+		stage4ERequireAbsent(t, customInvoiceDetail, "tax_amount", "net_amount", "base_net_amount", "base_tax_amount")
+		stage4ERequirePresent(t, customInvoiceDetail, "vat_invoice_no", "buyer_tax_no", "seller_tax_no")
 		if text(customInvoiceDetail, "vat_invoice_no") != text(admin.mustGet("/finance/invoices/"+adminInvoiceID, http.StatusOK), "vat_invoice_no") {
 			t.Fatal("allowed vat_invoice_no does not match admin value")
 		}
@@ -585,6 +763,74 @@ func TestStage4E(t *testing.T) {
 			t.Fatalf("masked transaction unit_cost = %q, want ***", text(customTransactions[0], "unit_cost"))
 		}
 		stage4ERequireAbsent(t, customTransactions[0], "amount")
+
+		customPayment := custom.mustGet("/finance/payments/"+paymentID, http.StatusOK)
+		for _, key := range []string{"amount", "base_amount", "allocated_amount", "base_allocated_amount", "unallocated_amount", "exchange_rate", "reference"} {
+			if text(customPayment, key) != "***" {
+				t.Fatalf("masked payment %s = %q, want ***", key, text(customPayment, key))
+			}
+		}
+		customPaymentList := listItems(custom, "/finance/payments?page_size=20", http.StatusOK)
+		if len(customPaymentList) == 0 || text(customPaymentList[0], "amount") != "***" || text(customPaymentList[0], "reference") != "***" {
+			t.Fatalf("masked payment list = %v", customPaymentList)
+		}
+
+		customAdjustment := custom.mustGet("/inventory/cost-adjustments/"+adjustmentID, http.StatusOK)
+		if text(customAdjustment, "total_amount") != "***" {
+			t.Fatalf("masked cost adjustment total_amount = %q, want ***", text(customAdjustment, "total_amount"))
+		}
+		customAdjustmentLines := stage4EArrayField(t, customAdjustment, "lines")
+		if len(customAdjustmentLines) == 0 {
+			t.Fatal("custom cost adjustment lines missing")
+		}
+		for _, key := range []string{"old_avg_cost", "new_avg_cost", "old_value", "new_value", "amount"} {
+			if text(customAdjustmentLines[0], key) != "***" {
+				t.Fatalf("masked cost adjustment line %s = %q, want ***", key, text(customAdjustmentLines[0], key))
+			}
+		}
+
+		customValuation := custom.mustGet("/inventory/valuation?page_size=20", http.StatusOK)
+		valuationItems := stage4CItems(t, customValuation, "items")
+		if len(valuationItems) == 0 || text(valuationItems[0], "avg_cost") != "***" || text(valuationItems[0], "value") != "***" ||
+			text(customValuation, "total_value") != "***" {
+			t.Fatalf("masked valuation = %v", customValuation)
+		}
+
+		adminCogs := admin.mustGet("/inventory/cogs?page_size=20", http.StatusOK)
+		cogsItems := stage4CItems(t, adminCogs, "items")
+		if len(cogsItems) > 0 {
+			customCogs := custom.mustGet("/inventory/cogs?page_size=20", http.StatusOK)
+			customCogsItems := stage4CItems(t, customCogs, "items")
+			if len(customCogsItems) == 0 || text(customCogsItems[0], "unit_cost") != "***" {
+				t.Fatalf("masked cogs = %v", customCogs)
+			}
+			stage4ERequireAbsent(t, customCogsItems[0], "cost_amount")
+			stage4ERequireAbsent(t, customCogs, "total_cost")
+		}
+		customReconciliation := custom.mustGet("/inventory/reconciliation", http.StatusOK)
+		if text(customReconciliation, "inventory_value") != "***" || text(customReconciliation, "gl_balance") != "***" ||
+			text(customReconciliation, "difference") != "***" {
+			t.Fatalf("masked reconciliation = %v", customReconciliation)
+		}
+
+		customUsers := listItems(custom, "/system/users?keyword="+url.QueryEscape(username)+"&page_size=20", http.StatusOK)
+		customUser := findItem(customUsers, "username", username)
+		if customUser == nil || text(customUser, "email") != "***" {
+			t.Fatalf("masked user email = %v", customUser)
+		}
+		// Masked read (not allow) must also not be searchable.
+		if found := findItem(listItems(custom, "/system/users?keyword="+url.QueryEscape("demo-dept@example.com")+"&page_size=20", http.StatusOK), "id", demoDeptID); found != nil {
+			t.Fatal("masked email keyword search leaked protected user email")
+		}
+		stage4EUpsertPolicy(t, admin, "role", roleID, "system.user", "email", "allow", false)
+		if found := findItem(listItems(custom, "/system/users?keyword="+url.QueryEscape("demo-dept@example.com")+"&page_size=20", http.StatusOK), "id", demoDeptID); found == nil {
+			t.Fatal("allow-mode email keyword search should find demo_dept")
+		}
+		stage4EUpsertPolicy(t, admin, "role", roleID, "system.user", "email", "mask", false)
+		// Allowed phone search works after granting allow mode.
+		if found := findItem(listItems(custom, "/masterdata/partners?keyword=13800001111&page_size=20", http.StatusOK), "id", partnerID); found == nil {
+			t.Fatal("allowed phone keyword search should find partner")
+		}
 
 		// User policy overrides the role policy (mask -> allow), then reverts.
 		userOverride := stage4EUpsertPolicy(t, admin, "user", userID, "masterdata.partner", "email", "allow", false)
@@ -611,8 +857,8 @@ func TestStage4E(t *testing.T) {
 		// Write checks: protected fields require write_allowed on the route.
 		updateBody := map[string]any{
 			"code": partnerCode, "name": "Stage 4E Partner", "type": "customer", "category": "test",
-			"contact": "Field Tester", "phone": "13800001111", "email": "field@example.com",
-			"address": "Stage 4E Address", "tax_no": "TAX4E001",
+			"contact": "Field Tester", "phone": "13800001111", "email": "***",
+			"address": "Stage 4E Address", "tax_no": "",
 		}
 		stage4EExpectError(t, custom, http.MethodPut, "/masterdata/partners/"+partnerID, updateBody, http.StatusForbidden, "FIELD_WRITE_FORBIDDEN")
 		issueBody := map[string]any{
@@ -623,12 +869,36 @@ func TestStage4E(t *testing.T) {
 		stage4EExpectError(t, custom, http.MethodPost, "/finance/invoices/00000000-0000-0000-0000-000000000000/issue",
 			issueBody, http.StatusForbidden, "FIELD_WRITE_FORBIDDEN")
 
+		// User update write gate + masked/empty preservation.
+		userUpdateBody := map[string]any{
+			"display_name": "Stage 4E Target", "email": "", "org_id": eastID,
+			"status": "active", "is_super_admin": false,
+		}
+		stage4EExpectError(t, custom, http.MethodPut, "/system/users/"+demoDeptID, userUpdateBody, http.StatusForbidden, "FIELD_WRITE_FORBIDDEN")
+		stage4EUpsertPolicy(t, admin, "role", roleID, "system.user", "email", "mask", true)
+		updatedUser, _ := stage4EMustDo(t, custom, http.MethodPut, "/system/users/"+demoDeptID, userUpdateBody, http.StatusOK)
+		if text(updatedUser, "email") != "***" || text(updatedUser, "display_name") != "Stage 4E Target" {
+			t.Fatalf("updated user response = %v, want masked email and new display name", updatedUser)
+		}
+		adminTarget := findItem(listItems(admin, "/system/users?keyword=demo_dept&page_size=20", http.StatusOK), "id", demoDeptID)
+		if adminTarget == nil || text(adminTarget, "email") != "demo-dept@example.com" {
+			t.Fatalf("admin target user after masked update = %v, want email preserved", adminTarget)
+		}
+
+		// Payment create requires write permission on both amount and reference.
+		stage4EExpectErrorMention(t, custom, http.MethodPost, "/finance/payments", map[string]any{}, http.StatusForbidden, "FIELD_WRITE_FORBIDDEN", "finance.payment.amount")
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "reference", "allow", true)
+		stage4EExpectErrorMention(t, custom, http.MethodPost, "/finance/payments", map[string]any{}, http.StatusForbidden, "FIELD_WRITE_FORBIDDEN", "finance.payment.amount")
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "amount", "mask", true)
+		stage4EExpectError(t, custom, http.MethodPost, "/finance/payments", map[string]any{}, http.StatusBadRequest, "BAD_REQUEST")
+
 		// Grant write on partner fields and invoice issue fields.
 		stage4EUpsertPolicy(t, admin, "role", roleID, "masterdata.partner", "phone", "allow", true)
 		stage4EUpsertPolicy(t, admin, "role", roleID, "masterdata.partner", "email", "mask", true)
 		stage4EUpsertPolicy(t, admin, "role", roleID, "masterdata.partner", "tax_no", "deny", true)
 		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "vat_invoice_no", "allow", true)
 		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "buyer_tax_no", "allow", true)
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", "seller_tax_no", "allow", true)
 
 		updateBody["phone"] = "13900002222"
 		updated, _ := stage4EMustDo(t, custom, http.MethodPut, "/masterdata/partners/"+partnerID, updateBody, http.StatusOK)
@@ -640,10 +910,20 @@ func TestStage4E(t *testing.T) {
 		if text(adminAfter, "phone") != "13900002222" {
 			t.Fatalf("admin sees partner phone = %q, want 13900002222", text(adminAfter, "phone"))
 		}
+		if text(adminAfter, "email") != "field@example.com" || text(adminAfter, "tax_no") != "TAX4E001" {
+			t.Fatalf("masked/empty protected fields were overwritten: %v", adminAfter)
+		}
 
 		// Passing the write gate reaches the handler (fake ID -> 404, not 403).
 		stage4EExpectError(t, custom, http.MethodPost, "/finance/invoices/00000000-0000-0000-0000-000000000000/issue",
 			issueBody, http.StatusNotFound, "NOT_FOUND")
+
+		// Uppercase UUID inputs canonicalize for field policy upsert/delete.
+		sellerPolicy := stage4EUpsertPolicy(t, admin, "role", strings.ToUpper(roleID), "finance.invoice", "seller_tax_no", "allow", false)
+		if text(sellerPolicy, "subject_id") != roleID {
+			t.Fatalf("uppercase field policy subject_id = %q, want %q", text(sellerPolicy, "subject_id"), roleID)
+		}
+		stage4EMustDo(t, admin, http.MethodDelete, "/system/field-policies/"+strings.ToUpper(text(sellerPolicy, "id")), nil, http.StatusOK)
 
 		// Revoking one partner write field blocks the whole full-replace update again.
 		stage4EUpsertPolicy(t, admin, "role", roleID, "masterdata.partner", "phone", "allow", false)
@@ -755,8 +1035,11 @@ func TestStage4E(t *testing.T) {
 		versionBefore := stage4EVersion(t, custom)
 
 		preview, _ := stage4EMustDo(t, admin, http.MethodPost, "/system/data-scope/preview", map[string]any{
-			"subject_type": "role", "subject_id": roleID, "data_scope": "company",
+			"subject_type": "role", "subject_id": strings.ToUpper(roleID), "data_scope": "company",
 		}, http.StatusOK)
+		if text(preview, "subject_id") != roleID {
+			t.Fatalf("preview subject_id = %q, want canonical %q", text(preview, "subject_id"), roleID)
+		}
 		affected := stage4EArrayField(t, preview, "affected_users")
 		row := findItem(affected, "username", username)
 		if row == nil {
@@ -770,9 +1053,9 @@ func TestStage4E(t *testing.T) {
 		}
 
 		result, _ := stage4EMustDo(t, admin, http.MethodPut, "/system/data-scope/rules", map[string]any{
-			"subject_type": "role", "subject_id": roleID, "data_scope": "company",
+			"subject_type": "role", "subject_id": strings.ToUpper(roleID), "data_scope": "company",
 		}, http.StatusOK)
-		if text(result, "data_scope") != "company" {
+		if text(result, "data_scope") != "company" || text(result, "subject_id") != roleID {
 			t.Fatalf("role company rule = %v", result)
 		}
 		versionAfter := stage4EVersion(t, custom)
@@ -782,6 +1065,10 @@ func TestStage4E(t *testing.T) {
 		effective, _ := stage4EMustDo(t, admin, http.MethodGet, "/system/data-scope/users/"+userID, nil, http.StatusOK)
 		if text(effective, "effective_scope") != "company" || text(effective, "effective_source") != "role" {
 			t.Fatalf("effective scope after company rule = %v", effective)
+		}
+		if !stage4EContainsString(stage4CStringArray(t, effective, "roles"), roleCode) ||
+			text(effective, "primary_org_id") != eastID || text(effective, "org_id") != eastID {
+			t.Fatalf("effective metadata after company rule = %v", effective)
 		}
 		accessible := stage4EArrayField(t, effective, "accessible_organizations")
 		if findItem(accessible, "code", "HQ") == nil || findItem(accessible, "code", "DEPT-EAST") == nil {
@@ -794,7 +1081,7 @@ func TestStage4E(t *testing.T) {
 
 		// User rule overrides role rule; preview reflects the user override.
 		stage4EMustDo(t, admin, http.MethodPut, "/system/data-scope/rules", map[string]any{
-			"subject_type": "user", "subject_id": userID, "data_scope": "dept",
+			"subject_type": "user", "subject_id": strings.ToUpper(userID), "data_scope": "dept",
 		}, http.StatusOK)
 		effective, _ = stage4EMustDo(t, admin, http.MethodGet, "/system/data-scope/users/"+userID, nil, http.StatusOK)
 		if text(effective, "effective_scope") != "dept" || text(effective, "effective_source") != "user" {
@@ -812,14 +1099,14 @@ func TestStage4E(t *testing.T) {
 			t.Fatalf("preview should honor user override: %v", row)
 		}
 
-		stage4EMustDo(t, admin, http.MethodDelete, "/system/data-scope/rules/user/"+userID, nil, http.StatusOK)
+		stage4EMustDo(t, admin, http.MethodDelete, "/system/data-scope/rules/user/"+strings.ToUpper(userID), nil, http.StatusOK)
 		visibleAgain := findItem(listItems(custom, "/masterdata/partners?keyword="+url.QueryEscape(partnerCode)+"&page_size=20", http.StatusOK), "id", partnerID)
 		if visibleAgain == nil {
 			t.Fatal("partner should be visible again after deleting user rule (role company)")
 		}
 
 		// Remove role rule; org rule applies by primary org; delete falls back to default self.
-		stage4EMustDo(t, admin, http.MethodDelete, "/system/data-scope/rules/role/"+roleID, nil, http.StatusOK)
+		stage4EMustDo(t, admin, http.MethodDelete, "/system/data-scope/rules/role/"+strings.ToUpper(roleID), nil, http.StatusOK)
 		effective, _ = stage4EMustDo(t, admin, http.MethodGet, "/system/data-scope/users/"+userID, nil, http.StatusOK)
 		if text(effective, "effective_scope") != "self" || text(effective, "effective_source") != "default" {
 			t.Fatalf("fallback effective scope = %v, want self/default", effective)

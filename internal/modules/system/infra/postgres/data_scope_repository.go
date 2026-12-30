@@ -27,7 +27,7 @@ func (r *DataScopeRepository) LoadInputs(
 	err := r.db.QueryRow(ctx, `
 		SELECT data_scope
 		FROM erp.data_scope_rules
-		WHERE tenant_id = $1 AND subject_type = 'user' AND subject_id::text = $2`,
+		WHERE tenant_id = $1 AND subject_type = 'user' AND subject_id = $2::uuid`,
 		tenantID, userID).Scan(&userRule)
 	if err == nil {
 		inputs.UserRule = &userRule
@@ -69,7 +69,7 @@ func (r *DataScopeRepository) LoadInputs(
 		err := r.db.QueryRow(ctx, `
 			SELECT data_scope
 			FROM erp.data_scope_rules
-			WHERE tenant_id = $1 AND subject_type = 'org' AND subject_id::text = $2`,
+			WHERE tenant_id = $1 AND subject_type = 'org' AND subject_id = $2::uuid`,
 			tenantID, orgID).Scan(&orgRule)
 		if err == nil {
 			inputs.OrgRule = &orgRule
@@ -83,27 +83,13 @@ func (r *DataScopeRepository) LoadInputs(
 		err := r.db.QueryRow(ctx, `
 			SELECT data_scope
 			FROM erp.org_memberships
-			WHERE tenant_id = $1 AND user_id::text = $2 AND org_id::text = $3
+			WHERE tenant_id = $1 AND user_id = $2::uuid AND org_id = $3::uuid
 			ORDER BY created_at
 			LIMIT 1`,
 			tenantID, userID, orgID).Scan(&membershipScope)
 		if err == nil {
 			inputs.Membership = membershipScope
-		} else if errors.Is(err, pgx.ErrNoRows) {
-			// Fall back to any membership of the user (legacy behavior).
-			err = r.db.QueryRow(ctx, `
-				SELECT data_scope
-				FROM erp.org_memberships
-				WHERE tenant_id = $1 AND user_id::text = $2
-				ORDER BY created_at, org_id
-				LIMIT 1`,
-				tenantID, userID).Scan(&membershipScope)
-			if err == nil {
-				inputs.Membership = membershipScope
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return domain.DataScopeInputs{}, fmt.Errorf("load membership data scope: %w", err)
-			}
-		} else {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return domain.DataScopeInputs{}, fmt.Errorf("load membership data scope: %w", err)
 		}
 	}
@@ -172,7 +158,7 @@ func (r *DataScopeRepository) ListRules(ctx context.Context, tenantID string) ([
 
 func (r *DataScopeRepository) FindRule(ctx context.Context, tenantID, subjectType, subjectID string) (*domain.DataScopeRule, error) {
 	row := r.db.QueryRow(ctx, dataScopeRuleSelect+`
-		WHERE r.tenant_id = $1 AND r.subject_type = $2 AND r.subject_id::text = $3`,
+		WHERE r.tenant_id = $1 AND r.subject_type = $2 AND r.subject_id = $3::uuid`,
 		tenantID, subjectType, subjectID)
 	return scanDataScopeRule(row)
 }
@@ -181,7 +167,7 @@ func (r *DataScopeRepository) UpsertRule(ctx context.Context, rule *domain.DataS
 	_, err := r.db.Exec(ctx, `
 		INSERT INTO erp.data_scope_rules (
 			tenant_id, subject_type, subject_id, data_scope, updated_by, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, now(), now())
+		) VALUES ($1, $2, $3::uuid, $4, NULLIF($5, '')::uuid, now(), now())
 		ON CONFLICT (tenant_id, subject_type, subject_id) DO UPDATE
 		SET data_scope = EXCLUDED.data_scope,
 		    updated_by = EXCLUDED.updated_by,
@@ -196,7 +182,7 @@ func (r *DataScopeRepository) UpsertRule(ctx context.Context, rule *domain.DataS
 func (r *DataScopeRepository) DeleteRule(ctx context.Context, tenantID, subjectType, subjectID string) error {
 	tag, err := r.db.Exec(ctx, `
 		DELETE FROM erp.data_scope_rules
-		WHERE tenant_id = $1 AND subject_type = $2 AND subject_id::text = $3`,
+		WHERE tenant_id = $1 AND subject_type = $2 AND subject_id = $3::uuid`,
 		tenantID, subjectType, subjectID)
 	if err != nil {
 		return fmt.Errorf("delete data scope rule: %w", mapDBError(err))
@@ -220,16 +206,16 @@ func (r *DataScopeRepository) UsersForSubject(ctx context.Context, tenantID, sub
 	switch subjectType {
 	case domain.SubjectTypeUser:
 		rows, err = r.db.Query(ctx, base+`
-			WHERE u.tenant_id = $1 AND u.id::text = $2`, tenantID, subjectID)
+			WHERE u.tenant_id = $1 AND u.id = $2::uuid`, tenantID, subjectID)
 	case domain.SubjectTypeRole:
 		rows, err = r.db.Query(ctx, base+`
 			JOIN erp.user_roles ur
 			  ON ur.tenant_id = u.tenant_id AND ur.user_id = u.id
-			WHERE u.tenant_id = $1 AND ur.role_id::text = $2
+			WHERE u.tenant_id = $1 AND ur.role_id = $2::uuid
 			ORDER BY u.username`, tenantID, subjectID)
 	case domain.SubjectTypeOrg:
 		rows, err = r.db.Query(ctx, base+`
-			WHERE u.tenant_id = $1 AND u.primary_org_id::text = $2
+			WHERE u.tenant_id = $1 AND u.primary_org_id = $2::uuid
 			ORDER BY u.username`, tenantID, subjectID)
 	default:
 		return nil, domain.ErrInvalidInput

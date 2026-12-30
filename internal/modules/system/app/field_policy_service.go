@@ -42,6 +42,31 @@ func (s *FieldPolicyService) List(ctx context.Context, tenantID string) ([]*doma
 	return s.policies.List(ctx, tenantID)
 }
 
+type SubjectOptions struct {
+	Roles         []*domain.Role
+	Users         []*domain.User
+	Organizations []*domain.Org
+}
+
+// SubjectOptions returns the role/user/organization reference data needed by
+// field-policy and data-scope management screens without requiring the caller
+// to hold unrelated system.role/user/org read permissions.
+func (s *FieldPolicyService) SubjectOptions(ctx context.Context, tenantID string) (*SubjectOptions, error) {
+	roles, err := s.roles.List(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	users, _, err := s.users.List(ctx, tenantID, "", 0, 200)
+	if err != nil {
+		return nil, err
+	}
+	organizations, err := s.orgs.List(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &SubjectOptions{Roles: roles, Users: users, Organizations: organizations}, nil
+}
+
 type UpsertFieldPolicyInput struct {
 	TenantID     string
 	SubjectType  string
@@ -57,7 +82,6 @@ func (s *FieldPolicyService) Upsert(
 	ctx context.Context, input UpsertFieldPolicyInput,
 ) (*domain.FieldPolicy, *domain.FieldPolicy, error) {
 	subjectType := strings.TrimSpace(input.SubjectType)
-	subjectID := strings.TrimSpace(input.SubjectID)
 	resource := strings.TrimSpace(input.Resource)
 	field := strings.TrimSpace(input.Field)
 	readMode := strings.TrimSpace(input.ReadMode)
@@ -67,6 +91,10 @@ func (s *FieldPolicyService) Upsert(
 	}
 	if _, ok := fieldperm.Lookup(resource, field); !ok {
 		return nil, nil, domain.ErrInvalidInput
+	}
+	subjectID, err := normalizeSubjectID(input.SubjectID)
+	if err != nil {
+		return nil, nil, err
 	}
 	if err := validateSubjectReference(ctx, input.TenantID, subjectType, subjectID, s.users, s.roles, s.orgs); err != nil {
 		return nil, nil, err
@@ -100,7 +128,11 @@ func (s *FieldPolicyService) Upsert(
 }
 
 func (s *FieldPolicyService) Delete(ctx context.Context, tenantID, id, actorID string) (*domain.FieldPolicy, error) {
-	before, err := s.policies.FindByID(ctx, tenantID, strings.TrimSpace(id))
+	canonicalID, err := normalizeSubjectID(id)
+	if err != nil {
+		return nil, err
+	}
+	before, err := s.policies.FindByID(ctx, tenantID, canonicalID)
 	if err != nil {
 		return nil, err
 	}
@@ -113,11 +145,12 @@ func (s *FieldPolicyService) Delete(ctx context.Context, tenantID, id, actorID s
 	return before, nil
 }
 
-func validateSubjectID(subjectID string) error {
-	if _, err := uuid.Parse(strings.TrimSpace(subjectID)); err != nil {
-		return domain.ErrInvalidInput
+func normalizeSubjectID(subjectID string) (string, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(subjectID))
+	if err != nil {
+		return "", domain.ErrInvalidInput
 	}
-	return nil
+	return parsed.String(), nil
 }
 
 func validateSubjectReference(
@@ -127,18 +160,19 @@ func validateSubjectReference(
 	roles domain.RoleRepository,
 	orgs domain.OrgRepository,
 ) error {
-	if err := validateSubjectID(subjectID); err != nil {
+	canonicalID, err := normalizeSubjectID(subjectID)
+	if err != nil {
 		return err
 	}
 	switch subjectType {
 	case domain.SubjectTypeRole:
-		_, err := roles.FindByID(ctx, tenantID, subjectID)
+		_, err := roles.FindByID(ctx, tenantID, canonicalID)
 		return err
 	case domain.SubjectTypeUser:
-		_, err := users.FindByID(ctx, tenantID, subjectID)
+		_, err := users.FindByID(ctx, tenantID, canonicalID)
 		return err
 	case domain.SubjectTypeOrg:
-		_, err := orgs.FindByID(ctx, tenantID, subjectID)
+		_, err := orgs.FindByID(ctx, tenantID, canonicalID)
 		return err
 	default:
 		return domain.ErrInvalidInput

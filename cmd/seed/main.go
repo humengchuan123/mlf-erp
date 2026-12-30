@@ -191,10 +191,11 @@ func main() {
 
 	for _, permission := range permissions {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO erp.permissions (code, name, module, type, is_system)
-			VALUES ($1, $2, $3, $4, true)
+			INSERT INTO erp.permissions (code, name, module, type, is_system, owner_tenant_id)
+			VALUES ($1, $2, $3, $4, true, NULL)
 			ON CONFLICT (code) DO UPDATE
-			SET name = EXCLUDED.name, module = EXCLUDED.module, type = EXCLUDED.type, is_system = true`,
+			SET name = EXCLUDED.name, module = EXCLUDED.module, type = EXCLUDED.type,
+			    is_system = true, owner_tenant_id = NULL`,
 			permission.Code, permission.Name, permission.Module, permission.Type); err != nil {
 			fail("seed permission", err)
 		}
@@ -212,7 +213,7 @@ func main() {
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.role_permissions (tenant_id, role_id, permission_code)
-		SELECT $1, $2, code FROM erp.permissions
+		SELECT $1, $2, code FROM erp.permissions WHERE owner_tenant_id IS NULL
 		ON CONFLICT DO NOTHING`, defaultTenantID, roleID); err != nil {
 		fail("assign role permissions", err)
 	}

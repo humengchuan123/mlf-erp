@@ -146,11 +146,41 @@ export interface DataScopeEffectiveOrganization {
   path: string
 }
 
+export interface SubjectRoleOption {
+  id: string
+  code: string
+  name: string
+}
+
+export interface SubjectUserOption {
+  id: string
+  username: string
+  display_name: string
+  org_id: string
+}
+
+export interface SubjectOrgOption {
+  id: string
+  parent_id: string
+  code: string
+  name: string
+  type: string
+}
+
+export interface PermissionSubjects {
+  roles: SubjectRoleOption[]
+  users: SubjectUserOption[]
+  organizations: SubjectOrgOption[]
+}
+
 export interface DataScopeUserEffective {
   user_id: string
   username: string
   display_name: string
   org_id: string
+  primary_org_id: string
+  primary_org: DataScopeEffectiveOrganization | null
+  roles: string[]
   is_super_admin: boolean
   effective_scope: DataScope
   effective_source: string
@@ -326,6 +356,9 @@ export const systemApi = {
     remove(code: string): Promise<{ code: string; deleted: boolean }> {
       return api.delete<{ code: string; deleted: boolean }>(`/system/permissions/${encodeURIComponent(code)}`)
     }
+  },
+  permissionSubjects(): Promise<PermissionSubjects> {
+    return api.get<PermissionSubjects>('/system/permission-subjects')
   },
   fieldPolicies: {
     catalog(): Promise<FieldCatalogItem[]> {

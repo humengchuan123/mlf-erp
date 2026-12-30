@@ -40,7 +40,8 @@ export const useAuthStore = defineStore('auth', () => {
     if (isSuperAdmin.value) {
       return 'allow'
     }
-    return fieldEntry(resource, field)?.read_mode ?? 'deny'
+    const entry = fieldEntry(resource, field)
+    return entry?.read_mode ?? 'allow'
   }
 
   function canReadField(resource: string, field: string): boolean {
@@ -51,7 +52,20 @@ export const useAuthStore = defineStore('auth', () => {
     if (isSuperAdmin.value) {
       return true
     }
-    return fieldEntry(resource, field)?.write_allowed === true
+    const entry = fieldEntry(resource, field)
+    if (!entry) {
+      return true
+    }
+    return entry.write_protected === true && entry.write_allowed
+  }
+
+  function canWriteAllFields(resource: string): boolean {
+    if (isSuperAdmin.value) {
+      return true
+    }
+    return fieldAccess.value
+      .filter((entry) => entry.resource === resource && entry.write_protected)
+      .every((entry) => entry.write_allowed)
   }
 
   async function login(username: string, password: string, tenantId?: string): Promise<void> {
@@ -216,6 +230,7 @@ export const useAuthStore = defineStore('auth', () => {
     fieldMode,
     canReadField,
     canWriteField,
+    canWriteAllFields,
     login,
     loadMe,
     refreshSession,

@@ -71,7 +71,7 @@ func (r *FieldPolicyRepository) List(ctx context.Context, tenantID string) ([]*d
 
 func (r *FieldPolicyRepository) FindByID(ctx context.Context, tenantID, id string) (*domain.FieldPolicy, error) {
 	row := r.db.QueryRow(ctx, fieldPolicySelect+`
-		WHERE fp.tenant_id = $1 AND fp.id::text = $2`, tenantID, id)
+		WHERE fp.tenant_id = $1 AND fp.id = $2::uuid`, tenantID, id)
 	return scanFieldPolicy(row)
 }
 
@@ -81,7 +81,7 @@ func (r *FieldPolicyRepository) FindBySubjectField(
 	row := r.db.QueryRow(ctx, fieldPolicySelect+`
 		WHERE fp.tenant_id = $1
 		  AND fp.subject_type = $2
-		  AND fp.subject_id::text = $3
+		  AND fp.subject_id = $3::uuid
 		  AND fp.resource = $4
 		  AND fp.field_key = $5`, tenantID, subjectType, subjectID, resource, field)
 	return scanFieldPolicy(row)
@@ -94,7 +94,7 @@ func (r *FieldPolicyRepository) Upsert(ctx context.Context, policy *domain.Field
 			id, tenant_id, subject_type, subject_id, resource, field_key,
 			read_mode, write_allowed, updated_by, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, now(), now()
+			$1, $2, $3, $4::uuid, $5, $6, $7, $8, NULLIF($9, '')::uuid, now(), now()
 		)
 		ON CONFLICT (tenant_id, subject_type, subject_id, resource, field_key) DO UPDATE
 		SET read_mode = EXCLUDED.read_mode,
@@ -114,7 +114,7 @@ func (r *FieldPolicyRepository) Upsert(ctx context.Context, policy *domain.Field
 func (r *FieldPolicyRepository) Delete(ctx context.Context, tenantID, id string) error {
 	tag, err := r.db.Exec(ctx, `
 		DELETE FROM erp.field_permissions
-		WHERE tenant_id = $1 AND id::text = $2`, tenantID, id)
+		WHERE tenant_id = $1 AND id = $2::uuid`, tenantID, id)
 	if err != nil {
 		return fmt.Errorf("delete field policy: %w", mapDBError(err))
 	}

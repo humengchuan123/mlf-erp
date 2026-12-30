@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/system/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/security"
 )
 
@@ -140,7 +141,16 @@ func (s *UserService) Update(ctx context.Context, tenantID, id string, input Upd
 	if strings.TrimSpace(input.DisplayName) != "" {
 		user.DisplayName = strings.TrimSpace(input.DisplayName)
 	}
-	user.Email = strings.TrimSpace(input.Email)
+	email := strings.TrimSpace(input.Email)
+	preserveEmail := false
+	if access, ok := fieldperm.AccessFrom(ctx); ok {
+		if access.ReadMode("system.user", "email") != fieldperm.ReadAllow && (email == "" || email == fieldperm.MaskedValue) {
+			preserveEmail = true
+		}
+	}
+	if !preserveEmail {
+		user.Email = email
+	}
 	if input.OrgID != "" {
 		user.OrgID = input.OrgID
 	}

@@ -114,7 +114,10 @@ func (r *RoleRepository) SetPermissions(ctx context.Context, tenantID, roleID st
 	}
 
 	if len(unique) > 0 {
-		rows, err := r.db.Query(ctx, `SELECT code FROM erp.permissions WHERE code = ANY($1::text[])`, unique)
+		rows, err := r.db.Query(ctx, `
+			SELECT code FROM erp.permissions
+			WHERE code = ANY($1::text[])
+			  AND (owner_tenant_id IS NULL OR owner_tenant_id = $2::uuid)`, unique, tenantID)
 		if err != nil {
 			return fmt.Errorf("validate role permissions: %w", err)
 		}

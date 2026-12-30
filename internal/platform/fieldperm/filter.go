@@ -42,6 +42,13 @@ func CheckWriteRequest(access Access, method, path string) error {
 // according to the effective access for the request path. It returns the
 // original body with changed=false when no filtering applies.
 func FilterEnvelope(access Access, path string, body []byte) ([]byte, bool) {
+	if access.super {
+		return body, false
+	}
+	normalized := normalizePath(path)
+	if normalized == "/system/audit-logs" || strings.HasPrefix(normalized, "/system/audit-logs/") {
+		return filterAuditEnvelope(access, body)
+	}
 	resource := ResourceForPath(path)
 	if resource == "" || !access.hasRestrictedRead(resource) {
 		return body, false
@@ -68,6 +75,90 @@ func FilterEnvelope(access Access, path string, body []byte) ([]byte, bool) {
 		return body, false
 	}
 	encodedData, err := json.Marshal(filtered)
+	if err != nil {
+		return body, false
+	}
+	envelope["data"] = encodedData
+	filteredBody, err := json.Marshal(envelope)
+	if err != nil {
+		return body, false
+	}
+	return filteredBody, true
+}
+
+func auditResource(resourceType string) string {
+	switch strings.ToLower(strings.TrimSpace(resourceType)) {
+	case "partner", "masterdata.partner":
+		return "masterdata.partner"
+	case "material", "masterdata.material":
+		return "masterdata.material"
+	case "invoice", "finance_invoice", "finance.invoice":
+		return "finance.invoice"
+	case "payment", "finance_payment", "finance.payment":
+		return "finance.payment"
+	case "inventory_cost_adjustment", "cost_adjustment", "inventory.cost_adjustment",
+		"inventory_cost_period", "cost_period", "inventory.cost_period":
+		return "inventory.cost_adjustment"
+	case "inventory_transaction", "inventory_transfer", "inventory_stocktake", "inventory.transaction":
+		return "inventory.transaction"
+	case "user", "system.user":
+		return "system.user"
+	default:
+		return ""
+	}
+}
+
+func filterAuditEnvelope(access Access, body []byte) ([]byte, bool) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return body, false
+	}
+	rawData, ok := envelope["data"]
+	if !ok || len(rawData) == 0 || bytes.Equal(bytes.TrimSpace(rawData), []byte("null")) {
+		return body, false
+	}
+
+	var data any
+	decoder := json.NewDecoder(bytes.NewReader(rawData))
+	decoder.UseNumber()
+	if err := decoder.Decode(&data); err != nil {
+		return body, false
+	}
+	root, ok := data.(map[string]any)
+	if !ok {
+		return body, false
+	}
+	items, ok := root["items"].([]any)
+	if !ok {
+		return body, false
+	}
+
+	changed := false
+	for _, rawItem := range items {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		resourceType, _ := item["resource_type"].(string)
+		resource := auditResource(resourceType)
+		if resource == "" || !access.hasRestrictedRead(resource) {
+			continue
+		}
+		for _, key := range []string{"before_data", "after_data"} {
+			value, exists := item[key]
+			if !exists || value == nil {
+				continue
+			}
+			if filtered, itemChanged := filterValue(resource, value, access); itemChanged {
+				item[key] = filtered
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return body, false
+	}
+	encodedData, err := json.Marshal(root)
 	if err != nil {
 		return body, false
 	}

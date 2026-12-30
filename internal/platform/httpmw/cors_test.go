@@ -28,7 +28,8 @@ func TestCORSAllowsIdempotencyHeaders(t *testing.T) {
 	if got := response.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Idempotency-Key") {
 		t.Fatalf("allow headers = %q, want Idempotency-Key", got)
 	}
-	if got := response.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "Idempotency-Replayed") {
-		t.Fatalf("expose headers = %q, want Idempotency-Replayed", got)
+	if got := response.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "Idempotency-Replayed") ||
+		!strings.Contains(got, "X-Permission-Version") {
+		t.Fatalf("expose headers = %q, want Idempotency-Replayed and X-Permission-Version", got)
 	}
 }

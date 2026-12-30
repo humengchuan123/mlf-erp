@@ -637,16 +637,17 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 
 ### Stage 4E 权限精细化
 
-- 迁移 37：`tenants.permission_version`、`permissions.is_system`、字段策略表 `field_permissions` 与数据范围规则表 `data_scope_rules`；新增 `system.permission.read/write`、`system.field_policy.read/write`、`system.data_scope.read/write` 六个系统权限并授予 admin；回填 admin 全字段读写和已有模块权限角色的只读字段策略。Down 在存在自定义权限、字段策略或数据范围规则时拒绝回滚。
-- 字段级权限：`internal/platform/fieldperm` 内置 16 个受保护字段（客商电话/邮箱/税号、物料条码、发票金额/税额/增值税号/购方税号、收付款金额/参考号、库存余额平均成本、库存流水单位成本/金额、成本调整总额、用户邮箱）；默认拒绝，优先级为超级管理员 > 用户策略 > 角色策略（多角色取最宽 allow > mask > deny，写任一允许）> 组织策略 > 默认隐藏。
-- 服务端执行 `internal/platform/fieldmw`：受保护 API 的 2xx JSON 响应在写出前过滤（`deny` 删除字段、`mask` 返回 `"***"`），幂等重放同样过滤；受保护字段写路由在进入 handler 前校验 `write_allowed`，未授权返回 403 `FIELD_WRITE_FORBIDDEN`（整单替换接口要求该资源全部受保护可写字段授权，避免省略清空敏感字段）。
-- 数据范围：`data_scope_rules` 支持按角色/用户/组织配置 `all/company/dept/self`，优先级为超级管理员 > 用户规则 > 角色规则（取最宽）> 主组织规则 > 成员关系回退 > 默认 self；认证中间件每请求实时解析，变更下一次请求即生效（无需重新登录）。`POST /system/data-scope/preview` 返回受影响用户当前/预览范围，`GET /system/data-scope/users/:id` 返回生效范围来源与可访问组织；规则 upsert/delete 写审计日志（before/after）并提升权限版本。
-- 权限版本与前端同步：角色/用户/权限/字段策略/数据范围变更后递增租户 `permission_version`；受保护响应返回 `X-Permission-Version`，登录/刷新/`/auth/me` 返回 `permission_version` 与 `field_access`。SDK 检测到版本变化自动调用 `/auth/me` 刷新权限、菜单与字段访问并提示“权限已更新”，无需重新登录；当前路由权限失效时跳转 403。
-- 权限目录 CRUD 与角色-权限矩阵：`POST/PUT/DELETE /system/permissions`（系统权限受保护返回 409 `SYSTEM_PERMISSION`，被引用删除返回 409 `PERMISSION_IN_USE`），`GET /system/role-permission-matrix`；角色设置权限校验权限码存在并事务回滚，重复码去重。
-- 管理页面：权限目录、权限矩阵、字段策略、数据范围（规则 CRUD + 预览影响 + 用户生效范围）；客商/物料/发票/库存余额/库存流水/成本调整/用户页按 `field_access` 隐藏列与表单项。
+- 迁移 37：`tenants.permission_version`、`permissions.is_system`、`permissions.owner_tenant_id`（自定义权限归属租户，系统权限为 NULL）、字段策略表 `field_permissions` 与数据范围规则表 `data_scope_rules`；新增 `system.permission.read/write`、`system.field_policy.read/write`、`system.data_scope.read/write` 六个系统权限并授予 admin；回填 admin 全字段读写和已有模块权限角色的只读字段策略。Down 在存在自定义权限、字段策略或数据范围规则时拒绝回滚。
+- 字段级权限：`internal/platform/fieldperm` 内置 17 个受保护字段（客商电话/邮箱/税号、物料条码、发票不含税/税额/含税及结算金额与增值税号/购方税号/销方税号、收付款金额/参考号、库存余额与估值平均成本、库存流水/出库成本/库存作业的单位成本与金额、成本调整/对账/成本期间金额、用户邮箱）；派生金额字段（本位币、已核销/未核销、已抵扣、汇率、成本行旧/新均价与价值、估值/COGS/对账/期间金额、库存作业成本金额）归并到对应受保护字段一并过滤；默认拒绝，优先级为超级管理员 > 用户策略 > 角色策略（多角色取最宽 allow > mask > deny，写任一允许）> 组织策略 > 默认隐藏。
+- 服务端执行 `internal/platform/fieldmw`：受保护 API 的 2xx JSON 响应在写出前过滤（`deny` 删除字段、`mask` 返回 `"***"`），幂等重放同样过滤，状态码/响应头保留；受保护字段写路由（含收付款创建的金额与参考号）在进入 handler 前校验 `write_allowed`，未授权返回 403 `FIELD_WRITE_FORBIDDEN`（整单替换接口要求该资源全部受保护可写字段授权，避免省略清空敏感字段）；客商/物料/用户更新对不可见（mask/deny）字段的空值或 `"***"` 保持原值，避免脱敏值回写或隐藏字段被清空。
+- 防侧信道：列表 `keyword` 搜索仅在字段读取策略为 `allow` 时匹配受保护列（客商电话/邮箱/税号、物料条码、发票增值税号、收付款参考号、用户邮箱），`mask/deny` 不参与匹配，避免 match/no-match 探测；`/system/audit-logs` 按 `resource_type` 对应的字段访问策略过滤 `before_data`/`after_data` 快照。
+- 数据范围：`data_scope_rules` 支持按角色/用户/组织配置 `all/company/dept/self`，优先级为超级管理员 > 用户规则 > 角色规则（取最宽）> 主组织规则 > 主组织成员关系回退 > 默认 self；认证中间件每请求实时解析，变更下一次请求即生效（无需重新登录）。规则/预览/删除路径统一规范化 UUID；`POST /system/data-scope/preview` 返回受影响用户当前/预览范围，`GET /system/data-scope/users/:id` 返回生效范围、来源、角色、主组织与可访问组织；规则 upsert/delete 写审计日志（before/after）并提升权限版本。
+- 权限版本与前端同步：角色/用户/权限/字段策略/数据范围变更后递增租户 `permission_version`；受保护响应返回 `X-Permission-Version`（CORS 暴露该响应头），登录/刷新/`/auth/me` 返回 `permission_version` 与 `field_access`（每项含 `write_protected` 标记）。SDK 检测到版本变化自动调用 `/auth/me` 刷新权限、菜单与字段访问并提示“权限已更新”，无需重新登录；刷新回调可重入且失败保留待刷新版本重试，当前路由权限失效时跳转 403。
+- 权限目录 CRUD 与角色-权限矩阵：自定义权限按 `owner_tenant_id` 租户隔离（列表/查找/更新/删除仅可见本租户与系统权限，角色授权校验可见权限码）；`POST/PUT/DELETE /system/permissions`（系统权限受保护返回 409 `SYSTEM_PERMISSION`，被引用删除返回 409 `PERMISSION_IN_USE`），`GET /system/role-permission-matrix`；新增 `GET /system/permission-subjects` 供字段策略/数据范围页面获取角色/用户/组织选项（任一 `system.field_policy.read`/`system.data_scope.read` 即可），不再依赖 `system.role/user/org.read`；权限矩阵路由与菜单支持 `system.role.read` 或 `system.permission.read`。
+- 管理页面：权限目录、权限矩阵、字段策略、数据范围（规则 CRUD + 预览影响 + 用户生效范围/角色/主组织）；客商/物料/发票/收付款/库存余额/库存流水/成本调整/成本报表/用户页按 `field_access` 隐藏列与表单项，掩码字段编辑时留空保持不变，物料列随权限刷新响应式更新，缺少受保护字段写权限时隐藏对应创建/编辑入口。
 - 新增错误码：403 `FIELD_WRITE_FORBIDDEN`、409 `SYSTEM_PERMISSION`、409 `PERMISSION_IN_USE`；SDK/OpenAPI 1.12.0 同步。
-- 接口测试：`pnpm test:api:stage4e`（专用库 `mlf_erp_stage4e_test`、端口 18105）；覆盖字段目录/策略校验、默认隐藏与 allow/mask/deny、用户/组织覆盖、写拒绝与授权、权限 CRUD/系统与引用保护/矩阵、权限变更同 token 立即生效、数据范围预览/生效/回退/审计/版本，及财务/库存/主数据字段级断言。
-- 已知限制：字段目录为代码内置而非可视化自定义；受保护字段写校验针对整资源写路由，整单替换接口需授予全部受保护可写字段；数据范围规则与字段策略每请求查询数据库（无缓存）；仅覆盖已登记资源的 API 响应，未涵盖的报表/导出路径（Stage 4F）需后续接入；非目标仍不含 ABAC/策略引擎、临时授权/委托、SSO/SCIM。
+- 接口测试：`pnpm test:api:stage4e`（专用库 `mlf_erp_stage4e_test`、端口 18105）；覆盖字段目录/策略校验、默认隐藏与 allow/mask/deny、派生字段与审计快照过滤、关键字侧信道、用户/组织覆盖、写拒绝与授权、掩码/空值写回保持、权限 CRUD/租户隔离/系统与引用保护/矩阵、权限变更同 token 立即生效、数据范围预览/生效/回退/UUID 规范化/元数据/审计/版本，及财务/库存/主数据/用户/审计字段级断言；`pnpm test:sdk:permission-version` 覆盖 SDK 版本刷新重入、失败重试、并发与重置。
+- 已知限制：字段目录为代码内置而非可视化自定义；受保护字段写校验针对整资源写路由，整单替换接口需授予全部受保护可写字段；自定义权限编码全局唯一（跨租户可见性隔离但同码冲突返回 409）；数据范围规则与字段策略每请求查询数据库（无缓存）；仅覆盖已登记资源的 API 响应，未涵盖的报表/导出路径（Stage 4F）需后续接入；非目标仍不含 ABAC/策略引擎、临时授权/委托、SSO/SCIM。
 
 ### 工程与交付
 

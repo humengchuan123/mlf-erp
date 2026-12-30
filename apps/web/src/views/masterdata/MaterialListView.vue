@@ -37,7 +37,7 @@ const defaultForm = {
   shelf_life_days: 0
 }
 
-const columns: ColumnConfig[] = [
+const columns = computed<ColumnConfig[]>(() => [
   { key: 'code', label: '编码', width: 160 },
   { key: 'name', label: '名称', minWidth: 180 },
   { key: 'spec', label: '规格', minWidth: 140 },
@@ -71,7 +71,7 @@ const columns: ColumnConfig[] = [
     width: 90,
     formatter: (row) => (row.status === 'active' ? '启用' : '禁用')
   }
-]
+])
 
 const fields = computed<FieldConfig[]>(() => [
   { key: 'code', label: '编码', placeholder: '留空自动生成' },

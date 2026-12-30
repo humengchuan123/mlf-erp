@@ -66,7 +66,9 @@
           <template v-else>
             <div class="summary">
               <span>物料行数：{{ valuationTotal }}</span>
-              <span>存货估值合计：{{ formatMoney(valuationTotalValue) }}</span>
+              <span v-if="authStore.canReadField('inventory.balance', 'avg_cost')">
+                存货估值合计：{{ formatMoney(valuationTotalValue) }}
+              </span>
             </div>
 
             <el-table
@@ -83,10 +85,20 @@
               <el-table-column label="数量" width="130" align="right">
                 <template #default="{ row }">{{ formatQty(row.on_hand) }}</template>
               </el-table-column>
-              <el-table-column label="均价" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.balance', 'avg_cost')"
+                label="均价"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatQty(row.avg_cost) }}</template>
               </el-table-column>
-              <el-table-column label="价值" width="150" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.balance', 'avg_cost')"
+                label="价值"
+                width="150"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.value) }}</template>
               </el-table-column>
               <el-table-column label="更新时间" min-width="180">
@@ -168,7 +180,9 @@
           <template v-else>
             <div class="summary">
               <span>明细行数：{{ cogsTotal }}</span>
-              <span>发货成本合计：{{ formatMoney(cogsTotalCost) }}</span>
+              <span v-if="authStore.canReadField('inventory.transaction', 'amount')">
+                发货成本合计：{{ formatMoney(cogsTotalCost) }}
+              </span>
             </div>
 
             <el-table
@@ -187,10 +201,20 @@
               <el-table-column label="数量" width="130" align="right">
                 <template #default="{ row }">{{ formatQty(row.quantity) }}</template>
               </el-table-column>
-              <el-table-column label="单位成本" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.transaction', 'unit_cost')"
+                label="单位成本"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatQty(row.unit_cost) }}</template>
               </el-table-column>
-              <el-table-column label="成本金额" width="150" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.transaction', 'amount')"
+                label="成本金额"
+                width="150"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.cost_amount) }}</template>
               </el-table-column>
               <el-table-column label="订单" min-width="170">
@@ -243,13 +267,22 @@
             <template v-if="reconciliation">
               <el-descriptions :column="3" border class="reconciliation-summary">
                 <el-descriptions-item label="对账日期">{{ reconciliation.as_of }}</el-descriptions-item>
-                <el-descriptions-item label="存货估值合计">
+                <el-descriptions-item
+                  v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                  label="存货估值合计"
+                >
                   {{ formatMoney(reconciliation.inventory_value) }}
                 </el-descriptions-item>
-                <el-descriptions-item label="GL 库存余额">
+                <el-descriptions-item
+                  v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                  label="GL 库存余额"
+                >
                   {{ formatMoney(reconciliation.gl_balance) }}
                 </el-descriptions-item>
-                <el-descriptions-item label="差额">
+                <el-descriptions-item
+                  v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                  label="差额"
+                >
                   {{ formatMoney(reconciliation.difference) }}
                 </el-descriptions-item>
                 <el-descriptions-item label="容忍度">
@@ -275,13 +308,28 @@
 
               <el-table :data="reconciliation.items ?? []" border stripe>
                 <el-table-column prop="org_name" label="组织" min-width="220" />
-                <el-table-column label="存货估值" width="160" align="right">
+                <el-table-column
+                  v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                  label="存货估值"
+                  width="160"
+                  align="right"
+                >
                   <template #default="{ row }">{{ formatMoney(row.inventory_value) }}</template>
                 </el-table-column>
-                <el-table-column label="GL 余额" width="160" align="right">
+                <el-table-column
+                  v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                  label="GL 余额"
+                  width="160"
+                  align="right"
+                >
                   <template #default="{ row }">{{ formatMoney(row.gl_balance) }}</template>
                 </el-table-column>
-                <el-table-column label="差额" width="160" align="right">
+                <el-table-column
+                  v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                  label="差额"
+                  width="160"
+                  align="right"
+                >
                   <template #default="{ row }">{{ formatMoney(row.difference) }}</template>
                 </el-table-column>
                 <el-table-column label="状态" width="110">

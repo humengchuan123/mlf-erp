@@ -77,7 +77,7 @@
           <el-input
             v-if="!field.type || field.type === 'input'"
             v-model="form[field.key]"
-            :placeholder="field.placeholder"
+            :placeholder="fieldPlaceholder(field)"
             :disabled="Boolean(editing && field.disabledOnEdit)"
           />
           <el-input
@@ -85,7 +85,7 @@
             v-model="form[field.key]"
             type="textarea"
             :rows="3"
-            :placeholder="field.placeholder"
+            :placeholder="fieldPlaceholder(field)"
             :disabled="Boolean(editing && field.disabledOnEdit)"
           />
           <el-select
@@ -145,7 +145,11 @@ const props = defineProps<{
 }>()
 
 const authStore = useAuthStore()
-const canWrite = computed(() => authStore.hasPermission(`${props.permission}.write`))
+const canWrite = computed(
+  () =>
+    authStore.hasPermission(`${props.permission}.write`) &&
+    authStore.canWriteAllFields(props.permission)
+)
 
 const rows = ref<Record<string, any>[]>([])
 const loading = ref(false)
@@ -204,10 +208,22 @@ function openCreate() {
   dialogVisible.value = true
 }
 
+function fieldPlaceholder(field: FieldConfig): string | undefined {
+  if (authStore.fieldMode(props.permission, field.key) === 'mask') {
+    return '已脱敏，留空保持不变'
+  }
+  return field.placeholder
+}
+
 function openEdit(row: Record<string, any>) {
   editing.value = row
   resetForm()
   for (const field of props.fields) {
+    // Never copy masked/denied values into editable inputs; leaving the field
+    // empty lets the backend preserve the stored value on full-replace updates.
+    if (authStore.fieldMode(props.permission, field.key) !== 'allow') {
+      continue
+    }
     if (row[field.key] !== undefined && row[field.key] !== null) {
       form[field.key] = row[field.key]
     }

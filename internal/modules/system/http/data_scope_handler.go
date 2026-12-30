@@ -85,6 +85,9 @@ type dataScopeEffectiveResponse struct {
 	Username                string                 `json:"username"`
 	DisplayName             string                 `json:"display_name"`
 	OrgID                   string                 `json:"org_id"`
+	PrimaryOrgID            string                 `json:"primary_org_id"`
+	PrimaryOrg              *dataScopeOrgResponse  `json:"primary_org"`
+	Roles                   []string               `json:"roles"`
 	IsSuperAdmin            bool                   `json:"is_super_admin"`
 	EffectiveScope          string                 `json:"effective_scope"`
 	EffectiveSource         string                 `json:"effective_source"`
@@ -210,11 +213,28 @@ func (h *DataScopeHandler) userEffective(c *gin.Context) {
 			Path: org.Path,
 		})
 	}
+	var primaryOrg *dataScopeOrgResponse
+	if effective.PrimaryOrg != nil {
+		primaryOrg = &dataScopeOrgResponse{
+			ID:   effective.PrimaryOrg.ID,
+			Code: effective.PrimaryOrg.Code,
+			Name: effective.PrimaryOrg.Name,
+			Type: effective.PrimaryOrg.Type,
+			Path: effective.PrimaryOrg.Path,
+		}
+	}
+	roles := effective.Roles
+	if roles == nil {
+		roles = []string{}
+	}
 	httpx.OK(c, dataScopeEffectiveResponse{
 		UserID:                  effective.UserID,
 		Username:                effective.Username,
 		DisplayName:             effective.DisplayName,
 		OrgID:                   effective.OrgID,
+		PrimaryOrgID:            effective.PrimaryOrgID,
+		PrimaryOrg:              primaryOrg,
+		Roles:                   roles,
 		IsSuperAdmin:            effective.IsSuperAdmin,
 		EffectiveScope:          effective.EffectiveScope,
 		EffectiveSource:         effective.EffectiveSource,

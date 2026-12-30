@@ -25,9 +25,10 @@ let refreshToken: string | null = null
 let unauthorizedHandler: (() => void) | null = null
 let refreshHandler: (() => Promise<string | null>) | null = null
 let permissionVersion: number | null = null
+let pendingPermissionVersion: number | null = null
 let permissionVersionHandler: ((version: number) => void | Promise<void>) | null = null
-let permissionVersionSync: Promise<void> | null = null
-let permissionVersionSyncing: number | null = null
+let permissionVersionSyncing = false
+let permissionVersionResetEpoch = 0
 
 export function setAuthTokens(access: string | null, refresh: string | null): void {
   accessToken = access || null
@@ -62,6 +63,12 @@ export function getPermissionVersion(): number | null {
 export function setPermissionVersion(version: number | null): void {
   permissionVersion =
     version !== null && Number.isFinite(version) && version > 0 ? Math.floor(version) : null
+  if (permissionVersion === null) {
+    pendingPermissionVersion = null
+    permissionVersionResetEpoch += 1
+  } else if (pendingPermissionVersion !== null && pendingPermissionVersion <= permissionVersion) {
+    pendingPermissionVersion = null
+  }
 }
 
 export function setPermissionVersionHandler(
@@ -74,37 +81,56 @@ async function syncPermissionVersionFromHeader(header: string | null): Promise<v
   if (!header) {
     return
   }
-  const parsed = Number(header)
+  const parsed = Math.floor(Number(header))
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return
   }
   if (permissionVersion === null) {
-    permissionVersion = Math.floor(parsed)
+    permissionVersion = parsed
     return
   }
   if (parsed <= permissionVersion) {
     return
   }
-  permissionVersion = Math.floor(parsed)
+  pendingPermissionVersion =
+    pendingPermissionVersion === null ? parsed : Math.max(pendingPermissionVersion, parsed)
   if (!permissionVersionHandler) {
+    permissionVersion = pendingPermissionVersion
+    pendingPermissionVersion = null
     return
   }
-  if (!permissionVersionSync) {
-    permissionVersionSync = (async () => {
-      try {
-        while (permissionVersionSyncing !== permissionVersion) {
-          permissionVersionSyncing = permissionVersion
-          await permissionVersionHandler?.(permissionVersionSyncing)
-        }
-      } catch {
-        // Permission refresh is best-effort; the original response still flows.
-      } finally {
-        permissionVersionSyncing = null
-        permissionVersionSync = null
-      }
-    })()
+  // Reentrant calls (for example a refresh handler calling /auth/me) return
+  // immediately so the outer loop can process any newer pending version.
+  if (permissionVersionSyncing) {
+    return
   }
-  await permissionVersionSync
+
+  permissionVersionSyncing = true
+  const resetEpoch = permissionVersionResetEpoch
+  try {
+    while (
+      permissionVersionResetEpoch === resetEpoch &&
+      pendingPermissionVersion !== null &&
+      (permissionVersion === null || pendingPermissionVersion > permissionVersion)
+    ) {
+      const target = pendingPermissionVersion
+      try {
+        await permissionVersionHandler(target)
+      } catch {
+        // Keep the pending version so a later response retries the refresh.
+        break
+      }
+      if (permissionVersionResetEpoch !== resetEpoch) {
+        break
+      }
+      permissionVersion = Math.max(permissionVersion ?? 0, target)
+      if (pendingPermissionVersion !== null && pendingPermissionVersion <= permissionVersion) {
+        pendingPermissionVersion = null
+      }
+    }
+  } finally {
+    permissionVersionSyncing = false
+  }
 }
 
 export class ApiClient {

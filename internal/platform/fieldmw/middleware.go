@@ -69,7 +69,7 @@ func Middleware(loader fieldperm.AccessLoader, log *slog.Logger) gin.HandlerFunc
 		c.Next()
 
 		c.Writer = original
-		if !buffer.Written() {
+		if !buffer.Written() && !buffer.HeaderWritten() {
 			return
 		}
 		status := buffer.Status()
@@ -93,9 +93,10 @@ func Middleware(loader fieldperm.AccessLoader, log *slog.Logger) gin.HandlerFunc
 
 type bufferWriter struct {
 	gin.ResponseWriter
-	status  int
-	body    bytes.Buffer
-	written bool
+	status    int
+	body      bytes.Buffer
+	written   bool
+	headerSet bool
 }
 
 func newBufferWriter(original gin.ResponseWriter) *bufferWriter {
@@ -105,10 +106,14 @@ func newBufferWriter(original gin.ResponseWriter) *bufferWriter {
 func (w *bufferWriter) WriteHeader(code int) {
 	if code > 0 && !w.written {
 		w.status = code
+		w.headerSet = true
 	}
 }
 
 func (w *bufferWriter) WriteHeaderNow() {
+	if !w.written && w.status == 0 {
+		w.status = http.StatusOK
+	}
 	w.written = true
 }
 
@@ -142,6 +147,10 @@ func (w *bufferWriter) Size() int {
 
 func (w *bufferWriter) Written() bool {
 	return w.written
+}
+
+func (w *bufferWriter) HeaderWritten() bool {
+	return w.headerSet || w.written
 }
 
 func (w *bufferWriter) Body() []byte {

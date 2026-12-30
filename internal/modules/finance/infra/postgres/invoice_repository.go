@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mlf-erp/mlf-erp/internal/modules/finance/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
@@ -48,7 +50,15 @@ func (r *InvoiceRepository) List(
 	if keyword != "" {
 		args = append(args, "%"+keyword+"%")
 		index := len(args)
-		where += fmt.Sprintf(" AND (i.code ILIKE $%d OR i.source_code ILIKE $%d OR i.vat_invoice_no ILIKE $%d OR p.name ILIKE $%d)", index, index, index, index)
+		parts := []string{
+			fmt.Sprintf("i.code ILIKE $%d", index),
+			fmt.Sprintf("i.source_code ILIKE $%d", index),
+			fmt.Sprintf("p.name ILIKE $%d", index),
+		}
+		if fieldperm.SearchColumnAllowed(ctx, "finance.invoice", "vat_invoice_no") {
+			parts = append(parts, fmt.Sprintf("i.vat_invoice_no ILIKE $%d", index))
+		}
+		where += " AND (" + strings.Join(parts, " OR ") + ")"
 	}
 	appendScope(&where, &args, "i", filter)
 

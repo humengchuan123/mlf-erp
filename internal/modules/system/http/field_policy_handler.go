@@ -25,10 +25,63 @@ func NewFieldPolicyHandler(service *app.FieldPolicyService, audit *app.AuditServ
 
 func (h *FieldPolicyHandler) Register(group *gin.RouterGroup) {
 	system := group.Group("/system")
+	system.GET("/permission-subjects", authmw.RequireAnyPermission("system.field_policy.read", "system.data_scope.read"), h.subjects)
 	system.GET("/field-policies/catalog", authmw.RequirePermission("system.field_policy.read"), h.catalog)
 	system.GET("/field-policies", authmw.RequirePermission("system.field_policy.read"), h.list)
 	system.PUT("/field-policies", authmw.RequirePermission("system.field_policy.write"), h.upsert)
 	system.DELETE("/field-policies/:id", authmw.RequirePermission("system.field_policy.write"), h.delete)
+}
+
+type subjectRoleOptionResponse struct {
+	ID   string `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type subjectUserOptionResponse struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	OrgID       string `json:"org_id"`
+}
+
+type subjectOrgOptionResponse struct {
+	ID       string `json:"id"`
+	ParentID string `json:"parent_id"`
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+}
+
+type subjectOptionsResponse struct {
+	Roles         []subjectRoleOptionResponse `json:"roles"`
+	Users         []subjectUserOptionResponse `json:"users"`
+	Organizations []subjectOrgOptionResponse  `json:"organizations"`
+}
+
+func (h *FieldPolicyHandler) subjects(c *gin.Context) {
+	options, err := h.service.SubjectOptions(c.Request.Context(), tenantIDFrom(c))
+	if err != nil {
+		handleError(c, h.log, err)
+		return
+	}
+	roles := make([]subjectRoleOptionResponse, 0, len(options.Roles))
+	for _, role := range options.Roles {
+		roles = append(roles, subjectRoleOptionResponse{ID: role.ID, Code: role.Code, Name: role.Name})
+	}
+	users := make([]subjectUserOptionResponse, 0, len(options.Users))
+	for _, user := range options.Users {
+		users = append(users, subjectUserOptionResponse{
+			ID: user.ID, Username: user.Username, DisplayName: user.DisplayName, OrgID: user.OrgID,
+		})
+	}
+	organizations := make([]subjectOrgOptionResponse, 0, len(options.Organizations))
+	for _, org := range options.Organizations {
+		organizations = append(organizations, subjectOrgOptionResponse{
+			ID: org.ID, ParentID: org.ParentID, Code: org.Code, Name: org.Name, Type: org.Type,
+		})
+	}
+	httpx.OK(c, subjectOptionsResponse{Roles: roles, Users: users, Organizations: organizations})
 }
 
 type fieldPolicyResponse struct {

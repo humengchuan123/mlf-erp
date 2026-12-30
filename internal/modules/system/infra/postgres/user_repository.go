@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mlf-erp/mlf-erp/internal/modules/system/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 )
 
 type UserRepository struct {
@@ -81,13 +82,15 @@ func (r *UserRepository) FindByUsername(ctx context.Context, tenantID, username 
 }
 
 func (r *UserRepository) List(ctx context.Context, tenantID, keyword string, offset, limit int) ([]*domain.User, int, error) {
+	emailSearchable := fieldperm.SearchColumnAllowed(ctx, "system.user", "email")
 	var total int
 	if err := r.db.QueryRow(ctx, `
 		SELECT count(*)
 		FROM erp.users
 		WHERE tenant_id = $1
-		  AND ($2 = '' OR username ILIKE '%' || $2 || '%' OR display_name ILIKE '%' || $2 || '%' OR COALESCE(email, '') ILIKE '%' || $2 || '%')`,
-		tenantID, keyword,
+		  AND ($2 = '' OR username ILIKE '%' || $2 || '%' OR display_name ILIKE '%' || $2 || '%'
+		       OR ($3 AND COALESCE(email, '') ILIKE '%' || $2 || '%'))`,
+		tenantID, keyword, emailSearchable,
 	).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count users: %w", err)
 	}
@@ -98,9 +101,10 @@ func (r *UserRepository) List(ctx context.Context, tenantID, keyword string, off
 		       status, is_super_admin, last_login_at, created_at, updated_at
 		FROM erp.users
 		WHERE tenant_id = $1
-		  AND ($2 = '' OR username ILIKE '%' || $2 || '%' OR display_name ILIKE '%' || $2 || '%' OR COALESCE(email, '') ILIKE '%' || $2 || '%')
+		  AND ($2 = '' OR username ILIKE '%' || $2 || '%' OR display_name ILIKE '%' || $2 || '%'
+		       OR ($3 AND COALESCE(email, '') ILIKE '%' || $2 || '%'))
 		ORDER BY created_at DESC
-		LIMIT $3 OFFSET $4`, tenantID, keyword, limit, offset)
+		LIMIT $4 OFFSET $5`, tenantID, keyword, emailSearchable, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list users: %w", err)
 	}

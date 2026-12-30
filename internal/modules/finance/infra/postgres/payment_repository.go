@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mlf-erp/mlf-erp/internal/modules/finance/domain"
 	glpost "github.com/mlf-erp/mlf-erp/internal/modules/gl/infra/postgres"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/shopspring/decimal"
 )
@@ -109,7 +110,14 @@ func (r *PaymentRepository) List(
 	if keyword != "" {
 		args = append(args, "%"+keyword+"%")
 		index := len(args)
-		where += fmt.Sprintf(" AND (p.code ILIKE $%d OR p.reference ILIKE $%d OR pt.name ILIKE $%d)", index, index, index)
+		parts := []string{
+			fmt.Sprintf("p.code ILIKE $%d", index),
+			fmt.Sprintf("pt.name ILIKE $%d", index),
+		}
+		if fieldperm.SearchColumnAllowed(ctx, "finance.payment", "reference") {
+			parts = append(parts, fmt.Sprintf("p.reference ILIKE $%d", index))
+		}
+		where += " AND (" + strings.Join(parts, " OR ") + ")"
 	}
 	appendScope(&where, &args, "p", filter)
 

@@ -295,18 +295,21 @@ func (r *fakePermissionRepo) seedPermission(permission *domain.Permission) {
 	r.permissions[permission.Code] = &copied
 }
 
-func (r *fakePermissionRepo) List(_ context.Context) ([]*domain.Permission, error) {
+func (r *fakePermissionRepo) List(_ context.Context, tenantID string) ([]*domain.Permission, error) {
 	result := make([]*domain.Permission, 0, len(r.permissions))
 	for _, permission := range r.permissions {
+		if permission.OwnerTenantID != "" && permission.OwnerTenantID != tenantID {
+			continue
+		}
 		copied := *permission
 		result = append(result, &copied)
 	}
 	return result, nil
 }
 
-func (r *fakePermissionRepo) FindByCode(_ context.Context, code string) (*domain.Permission, error) {
+func (r *fakePermissionRepo) FindByCode(_ context.Context, tenantID, code string) (*domain.Permission, error) {
 	permission, ok := r.permissions[code]
-	if !ok {
+	if !ok || (permission.OwnerTenantID != "" && permission.OwnerTenantID != tenantID) {
 		return nil, domain.ErrNotFound
 	}
 	copied := *permission
@@ -322,9 +325,9 @@ func (r *fakePermissionRepo) Create(_ context.Context, permission *domain.Permis
 	return nil
 }
 
-func (r *fakePermissionRepo) Update(_ context.Context, permission *domain.Permission) error {
+func (r *fakePermissionRepo) Update(_ context.Context, tenantID string, permission *domain.Permission) error {
 	existing, ok := r.permissions[permission.Code]
-	if !ok || existing.IsSystem {
+	if !ok || existing.IsSystem || existing.OwnerTenantID != tenantID {
 		return domain.ErrNotFound
 	}
 	copied := *permission
@@ -332,17 +335,17 @@ func (r *fakePermissionRepo) Update(_ context.Context, permission *domain.Permis
 	return nil
 }
 
-func (r *fakePermissionRepo) Delete(_ context.Context, code string) error {
+func (r *fakePermissionRepo) Delete(_ context.Context, tenantID, code string) error {
 	existing, ok := r.permissions[code]
-	if !ok || existing.IsSystem {
+	if !ok || existing.IsSystem || existing.OwnerTenantID != tenantID {
 		return domain.ErrNotFound
 	}
 	delete(r.permissions, code)
 	return nil
 }
 
-func (r *fakePermissionRepo) AssignedRoleCount(_ context.Context, code string) (int, error) {
-	return r.assigned[code], nil
+func (r *fakePermissionRepo) AssignedRoleCount(_ context.Context, tenantID, code string) (int, error) {
+	return r.assigned[tenantID+"|"+code], nil
 }
 
 func (r *fakePermissionRepo) GetVersion(_ context.Context, tenantID string) (int64, error) {

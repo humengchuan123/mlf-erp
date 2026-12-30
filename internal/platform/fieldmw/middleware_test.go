@@ -127,6 +127,55 @@ func TestMiddlewareBlocksWriteAndSkipsHandler(t *testing.T) {
 	}
 }
 
+func TestMiddlewarePreservesBodylessStatus(t *testing.T) {
+	access := fieldperm.BuildAccess(nil, fieldperm.Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	loader := &staticLoader{access: access, version: 11}
+	actor := auth.Actor{UserID: "u1", TenantID: "t1", RoleIDs: []string{"r1"}}
+	router := testRouter(loader, actor, func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/masterdata/partners", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204; body=%s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("X-Permission-Version"); got != "11" {
+		t.Fatalf("X-Permission-Version = %q, want 11", got)
+	}
+}
+
+func TestMiddlewareFiltersDirectWriterReplay(t *testing.T) {
+	access := fieldperm.BuildAccess([]fieldperm.Policy{
+		{SubjectType: fieldperm.SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "phone", ReadMode: fieldperm.ReadAllow},
+		{SubjectType: fieldperm.SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "email", ReadMode: fieldperm.ReadMask},
+	}, fieldperm.Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	loader := &staticLoader{access: access, version: 5}
+	actor := auth.Actor{UserID: "u1", TenantID: "t1", RoleIDs: []string{"r1"}}
+	router := testRouter(loader, actor, func(c *gin.Context) {
+		// Simulate an idempotency replay writing a stored envelope directly.
+		c.Writer.WriteHeader(http.StatusOK)
+		c.Writer.WriteHeaderNow()
+		_, _ = c.Writer.Write([]byte(`{"code":"OK","message":"ok","data":{"phone":"13800000000","email":"a@example.com","tax_no":"TAX-1"}}`))
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/masterdata/partners", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, `"phone":"13800000000"`) || !strings.Contains(body, `"email":"***"`) ||
+		strings.Contains(body, `"tax_no"`) {
+		t.Fatalf("replayed envelope was not filtered: %s", body)
+	}
+	if got := recorder.Header().Get("X-Permission-Version"); got != "5" {
+		t.Fatalf("X-Permission-Version = %q, want 5", got)
+	}
+}
+
 func TestMiddlewareAllowsUnmappedAndSuperAdminResponses(t *testing.T) {
 	access := fieldperm.BuildAccess(nil, fieldperm.Subject{UserID: "u1", RoleIDs: []string{"r1"}})
 	loader := &staticLoader{access: access, version: 2}

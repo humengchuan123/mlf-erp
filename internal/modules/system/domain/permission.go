@@ -17,10 +17,11 @@ func ValidPermissionType(value string) bool {
 }
 
 type Permission struct {
-	Code        string
-	Name        string
-	Module      string
-	Type        string
-	Description string
-	IsSystem    bool
+	Code          string
+	Name          string
+	Module        string
+	Type          string
+	Description   string
+	IsSystem      bool
+	OwnerTenantID string
 }

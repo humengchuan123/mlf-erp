@@ -231,7 +231,10 @@ const routes: RouteRecordRaw[] = [
         path: 'system/permission-matrix',
         name: 'system-permission-matrix',
         component: () => import('@/views/system/PermissionMatrixView.vue'),
-        meta: { title: '权限矩阵', permission: 'system.role.read' }
+        meta: {
+          title: '权限矩阵',
+          permissionsAny: ['system.role.read', 'system.permission.read']
+        }
       },
       {
         path: 'system/field-policies',
@@ -299,6 +302,15 @@ router.beforeEach(async (to) => {
 
   const permission = to.meta.permission as string | undefined
   if (permission && !authStore.hasPermission(permission)) {
+    return { name: 'forbidden' }
+  }
+
+  const permissionsAny = to.meta.permissionsAny as string[] | undefined
+  if (
+    permissionsAny &&
+    permissionsAny.length > 0 &&
+    !permissionsAny.some((code) => authStore.hasPermission(code))
+  ) {
     return { name: 'forbidden' }
   }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mlf-erp/mlf-erp/internal/modules/masterdata/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 )
 
@@ -19,6 +20,17 @@ type Repository[T domain.Entity] struct {
 
 func NewRepository[T domain.Entity](db *pgxpool.Pool) *Repository[T] {
 	return &Repository[T]{db: db}
+}
+
+func masterdataFieldResource(table string) string {
+	switch table {
+	case "erp.partners":
+		return "masterdata.partner"
+	case "erp.materials":
+		return "masterdata.material"
+	default:
+		return ""
+	}
 }
 
 func (r *Repository[T]) Create(ctx context.Context, entity T) error {
@@ -87,11 +99,17 @@ func (r *Repository[T]) List(
 	if keyword != "" {
 		args = append(args, "%"+keyword+"%")
 		searchParts := make([]string, 0)
-		for _, column := range zero.SearchColumns() {
+		searchColumns := zero.SearchColumns()
+		if resource := masterdataFieldResource(zero.TableName()); resource != "" {
+			searchColumns = fieldperm.FilterSearchColumns(ctx, resource, searchColumns)
+		}
+		for _, column := range searchColumns {
 			searchParts = append(searchParts, fmt.Sprintf("p.%s ILIKE $%d", column, len(args)))
 		}
 		if len(searchParts) > 0 {
 			where += " AND (" + strings.Join(searchParts, " OR ") + ")"
+		} else {
+			where += " AND 1 = 0"
 		}
 	}
 	if entityScoped(zero) {

@@ -56,10 +56,11 @@ type changePasswordRequest struct {
 }
 
 type fieldAccessResponse struct {
-	Resource     string `json:"resource"`
-	Field        string `json:"field"`
-	ReadMode     string `json:"read_mode"`
-	WriteAllowed bool   `json:"write_allowed"`
+	Resource       string `json:"resource"`
+	Field          string `json:"field"`
+	ReadMode       string `json:"read_mode"`
+	WriteAllowed   bool   `json:"write_allowed"`
+	WriteProtected bool   `json:"write_protected"`
 }
 
 type loginResponse struct {
@@ -202,10 +203,11 @@ func toFieldAccessResponses(entries []fieldperm.FieldAccess) []fieldAccessRespon
 	result := make([]fieldAccessResponse, 0, len(entries))
 	for _, entry := range entries {
 		result = append(result, fieldAccessResponse{
-			Resource:     entry.Resource,
-			Field:        entry.Field,
-			ReadMode:     entry.ReadMode,
-			WriteAllowed: entry.WriteAllowed,
+			Resource:       entry.Resource,
+			Field:          entry.Field,
+			ReadMode:       entry.ReadMode,
+			WriteAllowed:   entry.WriteAllowed,
+			WriteProtected: entry.WriteProtected,
 		})
 	}
 	return result

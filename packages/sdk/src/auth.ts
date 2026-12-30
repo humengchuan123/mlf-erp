@@ -27,6 +27,7 @@ export interface FieldAccess {
   field: string
   read_mode: FieldReadMode
   write_allowed: boolean
+  write_protected: boolean
 }
 
 export interface LoginResponse {

@@ -1,7 +1,7 @@
 <template>
   <div>
     <PageHeader title="收付款" description="登记收款/付款，并核销到对应的应收/应付发票。">
-      <el-button v-if="canWrite" type="primary" @click="openCreate">新建收付款</el-button>
+      <el-button v-if="canCreatePayment" type="primary" @click="openCreate">新建收付款</el-button>
     </PageHeader>
 
     <el-card shadow="never">
@@ -38,11 +38,41 @@
         <el-table-column prop="partner_name" label="往来单位" min-width="150" />
         <el-table-column prop="payment_date" label="日期" width="110" />
         <el-table-column prop="currency" label="币种" width="70" />
-        <el-table-column prop="exchange_rate" label="汇率" width="100" align="right" />
-        <el-table-column prop="amount" label="原币金额" width="120" align="right" />
-        <el-table-column prop="base_amount" label="本位币金额" width="130" align="right" />
-        <el-table-column prop="allocated_amount" label="已核销" width="120" align="right" />
-        <el-table-column prop="unallocated_amount" label="未核销" width="120" align="right" />
+        <el-table-column
+          v-if="authStore.canReadField('finance.payment', 'amount')"
+          prop="exchange_rate"
+          label="汇率"
+          width="100"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('finance.payment', 'amount')"
+          prop="amount"
+          label="原币金额"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('finance.payment', 'amount')"
+          prop="base_amount"
+          label="本位币金额"
+          width="130"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('finance.payment', 'amount')"
+          prop="allocated_amount"
+          label="已核销"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="authStore.canReadField('finance.payment', 'amount')"
+          prop="unallocated_amount"
+          label="未核销"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="status" label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="paymentStatusType(row.status)" size="small">{{ paymentStatusLabel(row.status) }}</el-tag>
@@ -122,7 +152,11 @@
           </el-col>
           <el-col :span="8">
             <el-form-item label="金额" required>
-              <el-input v-model="form.amount" placeholder="0.0000" />
+              <el-input
+                v-model="form.amount"
+                placeholder="0.0000"
+                :disabled="!authStore.canWriteField('finance.payment', 'amount')"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="8">
@@ -136,7 +170,10 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="参考号">
-              <el-input v-model="form.reference" />
+              <el-input
+                v-model="form.reference"
+                :disabled="!authStore.canWriteField('finance.payment', 'reference')"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -190,19 +227,54 @@
           <el-descriptions-item label="往来单位">{{ detail.partner_name }}</el-descriptions-item>
           <el-descriptions-item label="日期">{{ detail.payment_date }}</el-descriptions-item>
           <el-descriptions-item label="币种">{{ detail.currency }}</el-descriptions-item>
-          <el-descriptions-item label="汇率">{{ detail.exchange_rate }}</el-descriptions-item>
-          <el-descriptions-item label="原币金额">{{ detail.amount }}</el-descriptions-item>
-          <el-descriptions-item label="本位币金额">{{ detail.base_amount }}</el-descriptions-item>
-          <el-descriptions-item label="已核销">{{ detail.allocated_amount }}</el-descriptions-item>
-          <el-descriptions-item label="本位币已核销">{{ detail.base_allocated_amount }}</el-descriptions-item>
-          <el-descriptions-item label="未核销">{{ detail.unallocated_amount }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            label="汇率"
+          >
+            {{ detail.exchange_rate }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            label="原币金额"
+          >
+            {{ detail.amount }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            label="本位币金额"
+          >
+            {{ detail.base_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            label="已核销"
+          >
+            {{ detail.allocated_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            label="本位币已核销"
+          >
+            {{ detail.base_allocated_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            label="未核销"
+          >
+            {{ detail.unallocated_amount }}
+          </el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag :type="paymentStatusType(detail.status)" size="small">
               {{ paymentStatusLabel(detail.status) }}
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="方式">{{ detail.method }}</el-descriptions-item>
-          <el-descriptions-item label="参考号">{{ detail.reference || '-' }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="authStore.canReadField('finance.payment', 'reference')"
+            label="参考号"
+          >
+            {{ detail.reference || '-' }}
+          </el-descriptions-item>
           <el-descriptions-item label="备注">{{ detail.remark || '-' }}</el-descriptions-item>
         </el-descriptions>
 
@@ -210,9 +282,27 @@
         <el-table :data="detail.allocations ?? []" border>
           <el-table-column prop="invoice_code" label="发票号" min-width="150" />
           <el-table-column prop="invoice_date" label="发票日期" width="110" />
-          <el-table-column prop="amount" label="核销金额" width="120" align="right" />
-          <el-table-column prop="base_amount" label="付款本位币" width="130" align="right" />
-          <el-table-column prop="invoice_base_amount" label="发票本位币" width="130" align="right" />
+          <el-table-column
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            prop="amount"
+            label="核销金额"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            prop="base_amount"
+            label="付款本位币"
+            width="130"
+            align="right"
+          />
+          <el-table-column
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            prop="invoice_base_amount"
+            label="发票本位币"
+            width="130"
+            align="right"
+          />
         </el-table>
         <el-empty
           v-if="(detail.allocations ?? []).length === 0"
@@ -224,9 +314,27 @@
         <el-table :data="detail.reversals ?? []" border>
           <el-table-column prop="invoice_code" label="发票号" min-width="150" />
           <el-table-column prop="reversal_date" label="反核销日期" width="110" />
-          <el-table-column prop="amount" label="反核销金额" width="120" align="right" />
-          <el-table-column prop="base_amount" label="付款本位币" width="130" align="right" />
-          <el-table-column prop="invoice_base_amount" label="发票本位币" width="130" align="right" />
+          <el-table-column
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            prop="amount"
+            label="反核销金额"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            prop="base_amount"
+            label="付款本位币"
+            width="130"
+            align="right"
+          />
+          <el-table-column
+            v-if="authStore.canReadField('finance.payment', 'amount')"
+            prop="invoice_base_amount"
+            label="发票本位币"
+            width="130"
+            align="right"
+          />
           <el-table-column prop="reason" label="原因" min-width="150" />
           <el-table-column label="汇兑反核销凭证" min-width="150">
             <template #default="{ row }">{{ reversalVoucherCodes(row) }}</template>
@@ -363,6 +471,12 @@ interface ReversalForm {
 
 const authStore = useAuthStore()
 const canWrite = computed(() => authStore.hasPermission('finance.payment.write'))
+const canCreatePayment = computed(
+  () =>
+    canWrite.value &&
+    authStore.canWriteField('finance.payment', 'amount') &&
+    authStore.canWriteField('finance.payment', 'reference')
+)
 const canReverse = computed(() => authStore.hasPermission('finance.payment.reverse'))
 
 const payments = ref<Payment[]>([])

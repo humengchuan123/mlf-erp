@@ -22,10 +22,11 @@ type Subject struct {
 
 // FieldAccess is the effective access for one protected field.
 type FieldAccess struct {
-	Resource     string `json:"resource"`
-	Field        string `json:"field"`
-	ReadMode     string `json:"read_mode"`
-	WriteAllowed bool   `json:"write_allowed"`
+	Resource       string `json:"resource"`
+	Field          string `json:"field"`
+	ReadMode       string `json:"read_mode"`
+	WriteAllowed   bool   `json:"write_allowed"`
+	WriteProtected bool   `json:"write_protected"`
 }
 
 // Access is an immutable snapshot of effective field access for a request.
@@ -135,10 +136,11 @@ func BuildAccess(policies []Policy, subject Subject) Access {
 			}
 		}
 		entries[key] = FieldAccess{
-			Resource:     item.Resource,
-			Field:        item.Field,
-			ReadMode:     mode,
-			WriteAllowed: writeAllowed,
+			Resource:       item.Resource,
+			Field:          item.Field,
+			ReadMode:       mode,
+			WriteAllowed:   writeAllowed,
+			WriteProtected: WritesProtectedField(item.Resource, item.Field),
 		}
 	}
 	return Access{entries: entries}
@@ -188,7 +190,13 @@ func (a Access) hasRestrictedRead(resource string) bool {
 func (a Access) List() []FieldAccess {
 	result := make([]FieldAccess, 0, len(catalogItems))
 	for _, item := range catalogItems {
-		entry := FieldAccess{Resource: item.Resource, Field: item.Field, ReadMode: ReadDeny, WriteAllowed: false}
+		entry := FieldAccess{
+			Resource:       item.Resource,
+			Field:          item.Field,
+			ReadMode:       ReadDeny,
+			WriteAllowed:   false,
+			WriteProtected: WritesProtectedField(item.Resource, item.Field),
+		}
 		if a.super {
 			entry.ReadMode = ReadAllow
 			entry.WriteAllowed = true

@@ -65,6 +65,9 @@ type DataScopeEffective struct {
 	Username                string
 	DisplayName             string
 	OrgID                   string
+	PrimaryOrgID            string
+	PrimaryOrg              *domain.Org
+	Roles                   []string
 	IsSuperAdmin            bool
 	EffectiveScope          string
 	EffectiveSource         string
@@ -79,10 +82,13 @@ func (s *DataScopeService) UpsertRule(
 	ctx context.Context, input UpsertDataScopeRuleInput,
 ) (*domain.DataScopeRule, *domain.DataScopeRule, error) {
 	subjectType := strings.TrimSpace(input.SubjectType)
-	subjectID := strings.TrimSpace(input.SubjectID)
 	dataScope := strings.TrimSpace(input.DataScope)
 	if !domain.ValidSubjectType(subjectType) || !domain.ValidDataScope(dataScope) {
 		return nil, nil, domain.ErrInvalidInput
+	}
+	subjectID, err := normalizeSubjectID(input.SubjectID)
+	if err != nil {
+		return nil, nil, err
 	}
 	if err := validateSubjectReference(ctx, input.TenantID, subjectType, subjectID, s.users, s.roles, s.orgs); err != nil {
 		return nil, nil, err
@@ -115,13 +121,14 @@ func (s *DataScopeService) DeleteRule(
 	ctx context.Context, tenantID, subjectType, subjectID string,
 ) (*domain.DataScopeRule, error) {
 	subjectType = strings.TrimSpace(subjectType)
-	subjectID = strings.TrimSpace(subjectID)
 	if !domain.ValidSubjectType(subjectType) {
 		return nil, domain.ErrInvalidInput
 	}
-	if err := validateSubjectID(subjectID); err != nil {
+	canonicalID, err := normalizeSubjectID(subjectID)
+	if err != nil {
 		return nil, err
 	}
+	subjectID = canonicalID
 	before, err := s.dataScopes.FindRule(ctx, tenantID, subjectType, subjectID)
 	if err != nil {
 		return nil, err
@@ -139,11 +146,15 @@ func (s *DataScopeService) Preview(
 	ctx context.Context, tenantID, subjectType, subjectID, dataScope string,
 ) (*DataScopePreview, error) {
 	subjectType = strings.TrimSpace(subjectType)
-	subjectID = strings.TrimSpace(subjectID)
 	dataScope = strings.TrimSpace(dataScope)
 	if !domain.ValidSubjectType(subjectType) || !domain.ValidDataScope(dataScope) {
 		return nil, domain.ErrInvalidInput
 	}
+	canonicalID, err := normalizeSubjectID(subjectID)
+	if err != nil {
+		return nil, err
+	}
+	subjectID = canonicalID
 	if err := validateSubjectReference(ctx, tenantID, subjectType, subjectID, s.users, s.roles, s.orgs); err != nil {
 		return nil, err
 	}
@@ -202,11 +213,19 @@ func (s *DataScopeService) Preview(
 }
 
 func (s *DataScopeService) EffectiveForUser(ctx context.Context, tenantID, userID string) (*DataScopeEffective, error) {
-	user, err := s.users.FindByID(ctx, tenantID, strings.TrimSpace(userID))
+	canonicalUserID, err := normalizeSubjectID(userID)
+	if err != nil {
+		return nil, err
+	}
+	user, err := s.users.FindByID(ctx, tenantID, canonicalUserID)
 	if err != nil {
 		return nil, err
 	}
 	roleIDs, err := s.users.GetRoleIDs(ctx, tenantID, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	roleCodes, err := s.roles.RoleCodesByUserID(ctx, tenantID, user.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -219,12 +238,22 @@ func (s *DataScopeService) EffectiveForUser(ctx context.Context, tenantID, userI
 	if err != nil {
 		return nil, err
 	}
+	var primaryOrg *domain.Org
+	for _, org := range orgs {
+		if org.ID == user.OrgID {
+			primaryOrg = org
+			break
+		}
+	}
 
 	return &DataScopeEffective{
 		UserID:                  user.ID,
 		Username:                user.Username,
 		DisplayName:             user.DisplayName,
 		OrgID:                   user.OrgID,
+		PrimaryOrgID:            user.OrgID,
+		PrimaryOrg:              primaryOrg,
+		Roles:                   roleCodes,
 		IsSuperAdmin:            user.IsSuperAdmin,
 		EffectiveScope:          resolved.DataScope,
 		EffectiveSource:         resolved.Source,

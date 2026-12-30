@@ -1,6 +1,7 @@
 package fieldperm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -13,7 +14,7 @@ func TestCatalogAndRouteMapping(t *testing.T) {
 		"masterdata.partner.phone", "masterdata.partner.email", "masterdata.partner.tax_no",
 		"masterdata.material.barcode",
 		"finance.invoice.net_amount", "finance.invoice.tax_amount", "finance.invoice.total_amount",
-		"finance.invoice.vat_invoice_no", "finance.invoice.buyer_tax_no",
+		"finance.invoice.vat_invoice_no", "finance.invoice.buyer_tax_no", "finance.invoice.seller_tax_no",
 		"finance.payment.amount", "finance.payment.reference",
 		"inventory.balance.avg_cost",
 		"inventory.transaction.unit_cost", "inventory.transaction.amount",
@@ -49,8 +50,11 @@ func TestCatalogAndRouteMapping(t *testing.T) {
 		{"/api/v1/finance/invoices/1/issue", "finance.invoice"},
 		{"/api/v1/finance/payments/1/allocate", "finance.payment"},
 		{"/api/v1/inventory/balances", "inventory.balance"},
+		{"/api/v1/inventory/valuation", "inventory.balance"},
 		{"/api/v1/inventory/transactions?page=1", "inventory.transaction"},
+		{"/api/v1/inventory/cogs", "inventory.transaction"},
 		{"/api/v1/inventory/cost-adjustments/1", "inventory.cost_adjustment"},
+		{"/api/v1/inventory/reconciliation", "inventory.cost_adjustment"},
 		{"/api/v1/system/users/1/roles", "system.user"},
 		{"/api/v1/masterdata/partners-extra", ""},
 		{"/api/v1/sales/orders", ""},
@@ -71,8 +75,12 @@ func TestCatalogAndRouteMapping(t *testing.T) {
 	if got := WriteRequirements("POST", "/api/v1/system/users/u1/roles"); len(got) != 0 {
 		t.Fatalf("user roles write requirements = %+v, want none", got)
 	}
-	if got := WriteRequirements("POST", "/api/v1/finance/invoices/inv-1/issue"); len(got) != 2 {
-		t.Fatalf("invoice issue write requirements = %d, want 2", len(got))
+	if got := WriteRequirements("POST", "/api/v1/finance/invoices/inv-1/issue"); len(got) != 3 {
+		t.Fatalf("invoice issue write requirements = %d, want 3", len(got))
+	}
+	paymentWrites := WriteRequirements("POST", "/api/v1/finance/payments")
+	if len(paymentWrites) != 2 || paymentWrites[0].Field != "amount" || paymentWrites[1].Field != "reference" {
+		t.Fatalf("payment POST write requirements = %+v, want amount + reference", paymentWrites)
 	}
 }
 
@@ -232,6 +240,116 @@ func TestFilterEnvelope(t *testing.T) {
 	}
 }
 
+func TestFilterDerivedFieldsAuditAndSearch(t *testing.T) {
+	access := BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "phone", ReadMode: ReadAllow, WriteAllowed: false},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "email", ReadMode: ReadMask, WriteAllowed: false},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadDeny, WriteAllowed: false},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "amount", ReadMode: ReadMask, WriteAllowed: false},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadAllow, WriteAllowed: false},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.cost_adjustment", Field: "total_amount", ReadMode: ReadDeny, WriteAllowed: false},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "inventory.balance", Field: "avg_cost", ReadMode: ReadMask, WriteAllowed: false},
+	}, Subject{UserID: "u1", OrgID: "org1", RoleIDs: []string{"r1"}})
+
+	invoiceBody := []byte(`{"code":"OK","message":"ok","data":{"items":[{"total_amount":"120.00","base_total_amount":"120.00","base_net_amount":"100.00","paid_amount":"20.00","outstanding_amount":"100.00","credited_amount":"0.00","exchange_rate":"1.00","status":"open","allocations":[{"amount":"20.00","base_amount":"20.00"}]}]}}`)
+	filtered, changed := FilterEnvelope(access, "/api/v1/finance/invoices", invoiceBody)
+	if !changed {
+		t.Fatal("invoice derived field filter did not change response")
+	}
+	for _, key := range []string{"total_amount", "base_total_amount", "base_net_amount", "paid_amount", "outstanding_amount", "credited_amount", "exchange_rate", "amount", "base_amount"} {
+		if strings.Contains(string(filtered), `"`+key+`"`) {
+			t.Fatalf("invoice derived key %s still present: %s", key, filtered)
+		}
+	}
+	if !strings.Contains(string(filtered), `"status":"open"`) {
+		t.Fatalf("invoice non-protected field missing: %s", filtered)
+	}
+
+	paymentBody := []byte(`{"code":"OK","message":"ok","data":{"amount":"50.00","base_amount":"50.00","allocated_amount":"10.00","unallocated_amount":"40.00","exchange_rate":"1.00","reference":"REF-1"}}`)
+	paymentFiltered, changed := FilterEnvelope(access, "/api/v1/finance/payments/p1", paymentBody)
+	if !changed {
+		t.Fatal("payment derived field filter did not change response")
+	}
+	for _, key := range []string{"amount", "base_amount", "allocated_amount", "unallocated_amount", "exchange_rate"} {
+		if !strings.Contains(string(paymentFiltered), `"`+key+`":"***"`) {
+			t.Fatalf("payment masked key %s missing: %s", key, paymentFiltered)
+		}
+	}
+	if !strings.Contains(string(paymentFiltered), `"reference":"REF-1"`) {
+		t.Fatalf("payment reference should remain allowed: %s", paymentFiltered)
+	}
+
+	costBody := []byte(`{"code":"OK","message":"ok","data":{"total_amount":"30.00","lines":[{"old_avg_cost":"10.00","new_avg_cost":"11.00","old_value":"100.00","new_value":"110.00","amount":"10.00","remark":"keep"}]}}`)
+	costFiltered, changed := FilterEnvelope(access, "/api/v1/inventory/cost-adjustments/c1", costBody)
+	if !changed {
+		t.Fatal("cost adjustment line filter did not change response")
+	}
+	for _, key := range []string{"total_amount", "old_avg_cost", "new_avg_cost", "old_value", "new_value", "amount"} {
+		if strings.Contains(string(costFiltered), `"`+key+`"`) {
+			t.Fatalf("cost adjustment derived key %s still present: %s", key, costFiltered)
+		}
+	}
+	if !strings.Contains(string(costFiltered), `"remark":"keep"`) {
+		t.Fatalf("cost adjustment remark missing: %s", costFiltered)
+	}
+
+	valuationBody := []byte(`{"code":"OK","message":"ok","data":{"items":[{"avg_cost":"10.00","value":"100.00","on_hand":"10.00"}],"total_value":"100.00"}}`)
+	valuationFiltered, changed := FilterEnvelope(access, "/api/v1/inventory/valuation", valuationBody)
+	if !changed || !strings.Contains(string(valuationFiltered), `"avg_cost":"***"`) ||
+		!strings.Contains(string(valuationFiltered), `"value":"***"`) ||
+		!strings.Contains(string(valuationFiltered), `"total_value":"***"`) {
+		t.Fatalf("valuation derived keys not masked: changed=%v body=%s", changed, valuationFiltered)
+	}
+	if strings.Contains(string(valuationFiltered), "100.00") {
+		t.Fatalf("valuation leaked original values: %s", valuationFiltered)
+	}
+
+	auditBody := []byte(`{"code":"OK","message":"ok","data":{"items":[` +
+		`{"resource_type":"partner","before_data":{"name":"Old","phone":"13800001111","email":"old@example.com","tax_no":"TAX-1"},"after_data":{"name":"New","phone":"13800002222","email":"new@example.com","tax_no":"TAX-2"}},` +
+		`{"resource_type":"finance_invoice","before_data":{"total_amount":"120.00","base_total_amount":"120.00","status":"paid","allocations":[{"amount":"20.00"}]},"after_data":{"total_amount":"100.00","status":"open"}},` +
+		`{"resource_type":"role","before_data":{"name":"viewer"},"after_data":{"name":"viewer"}}` +
+		`],"total":3}}`)
+	auditFiltered, changed := FilterEnvelope(access, "/api/v1/system/audit-logs", auditBody)
+	if !changed {
+		t.Fatal("audit log filter did not change response")
+	}
+	textBody := string(auditFiltered)
+	if !strings.Contains(textBody, `"phone":"13800001111"`) || !strings.Contains(textBody, `"email":"***"`) ||
+		strings.Contains(textBody, `"tax_no"`) {
+		t.Fatalf("partner audit snapshot not filtered correctly: %s", auditFiltered)
+	}
+	if strings.Contains(textBody, `"total_amount"`) || strings.Contains(textBody, `"base_total_amount"`) ||
+		strings.Contains(textBody, `"amount"`) {
+		t.Fatalf("invoice audit snapshot leaked protected amounts: %s", auditFiltered)
+	}
+	if !strings.Contains(textBody, `"status":"paid"`) || !strings.Contains(textBody, `"name":"viewer"`) {
+		t.Fatalf("audit non-protected fields missing: %s", auditFiltered)
+	}
+
+	ctxAllow := WithAccess(context.Background(), BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "phone", ReadMode: ReadAllow},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}}))
+	if !SearchColumnAllowed(ctxAllow, "masterdata.partner", "phone") {
+		t.Fatal("allow-mode phone should be searchable")
+	}
+	if !SearchColumnAllowed(ctxAllow, "masterdata.partner", "name") {
+		t.Fatal("non-protected search column should be searchable")
+	}
+	ctxMask := WithAccess(context.Background(), BuildAccess([]Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "phone", ReadMode: ReadMask},
+	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}}))
+	if SearchColumnAllowed(ctxMask, "masterdata.partner", "phone") {
+		t.Fatal("mask-mode phone must not be searchable")
+	}
+	columns := FilterSearchColumns(ctxMask, "masterdata.partner", []string{"code", "name", "contact", "phone"})
+	if len(columns) != 3 || columns[0] != "code" || columns[1] != "name" || columns[2] != "contact" {
+		t.Fatalf("FilterSearchColumns() = %v, want code/name/contact", columns)
+	}
+	if SearchColumnAllowed(context.Background(), "masterdata.partner", "phone") != true {
+		t.Fatal("trusted internal context without field access should preserve search")
+	}
+}
+
 func TestCheckWriteRequest(t *testing.T) {
 	access := BuildAccess([]Policy{
 		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "masterdata.partner", Field: "phone", ReadMode: ReadAllow, WriteAllowed: true},
@@ -258,9 +376,9 @@ func TestCheckWriteRequest(t *testing.T) {
 		t.Fatalf("user roles write check error = %v", err)
 	}
 	if err := CheckWriteRequest(access, "POST", "/api/v1/finance/payments"); err == nil {
-		t.Fatal("payment POST without reference write unexpectedly allowed")
-	} else if !strings.Contains(err.Error(), "finance.payment.reference") {
-		t.Fatalf("payment write error = %v, want reference", err)
+		t.Fatal("payment POST without amount write unexpectedly allowed")
+	} else if !strings.Contains(err.Error(), "finance.payment.amount") {
+		t.Fatalf("payment write error = %v, want amount", err)
 	}
 
 	// Once all partner write fields are allowed, updates pass.

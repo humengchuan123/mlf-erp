@@ -27,12 +27,12 @@ type RoleRepository interface {
 }
 
 type PermissionRepository interface {
-	List(ctx context.Context) ([]*Permission, error)
-	FindByCode(ctx context.Context, code string) (*Permission, error)
+	List(ctx context.Context, tenantID string) ([]*Permission, error)
+	FindByCode(ctx context.Context, tenantID, code string) (*Permission, error)
 	Create(ctx context.Context, permission *Permission) error
-	Update(ctx context.Context, permission *Permission) error
-	Delete(ctx context.Context, code string) error
-	AssignedRoleCount(ctx context.Context, code string) (int, error)
+	Update(ctx context.Context, tenantID string, permission *Permission) error
+	Delete(ctx context.Context, tenantID, code string) error
+	AssignedRoleCount(ctx context.Context, tenantID, code string) (int, error)
 	GetVersion(ctx context.Context, tenantID string) (int64, error)
 	BumpVersion(ctx context.Context, tenantID string) (int64, error)
 }

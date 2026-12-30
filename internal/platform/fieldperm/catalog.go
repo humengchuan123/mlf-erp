@@ -1,6 +1,7 @@
 package fieldperm
 
 import (
+	"context"
 	"regexp"
 	"sort"
 	"strings"
@@ -54,6 +55,10 @@ type ResourceDef struct {
 
 func route(method, pattern string) WriteRoute {
 	return WriteRoute{Method: method, Pattern: pattern, matcher: regexp.MustCompile(pattern)}
+}
+
+func issueRoutes() []WriteRoute {
+	return []WriteRoute{route("POST", `^/finance/invoices/[^/]+/issue$`)}
 }
 
 var resources = []ResourceDef{
@@ -113,29 +118,35 @@ var resources = []ResourceDef{
 		Fields: []FieldDef{
 			{
 				Resource: "finance.invoice", Field: "net_amount", Module: "finance", Label: "不含税金额",
-				ReadKeys: []string{"net_amount"},
+				ReadKeys: []string{"net_amount", "base_net_amount"},
 			},
 			{
 				Resource: "finance.invoice", Field: "tax_amount", Module: "finance", Label: "税额",
-				ReadKeys: []string{"tax_amount"},
+				ReadKeys: []string{"tax_amount", "base_tax_amount"},
 			},
 			{
-				Resource: "finance.invoice", Field: "total_amount", Module: "finance", Label: "含税总额",
-				ReadKeys: []string{"total_amount"},
+				Resource: "finance.invoice", Field: "total_amount", Module: "finance", Label: "含税及结算金额",
+				ReadKeys: []string{
+					"total_amount", "base_total_amount", "base_revalued_amount",
+					"paid_amount", "base_paid_amount", "outstanding_amount",
+					"credited_amount", "base_credited_amount", "exchange_rate",
+					"amount", "base_amount", "invoice_base_amount",
+				},
 			},
 			{
 				Resource: "finance.invoice", Field: "vat_invoice_no", Module: "finance", Label: "增值税发票号",
 				ReadKeys: []string{"vat_invoice_no"}, WriteKeys: []string{"vat_invoice_no"},
-				WriteRoutes: []WriteRoute{
-					route("POST", `^/finance/invoices/[^/]+/issue$`),
-				},
+				WriteRoutes: issueRoutes(),
 			},
 			{
 				Resource: "finance.invoice", Field: "buyer_tax_no", Module: "finance", Label: "购方税号",
 				ReadKeys: []string{"buyer_tax_no"}, WriteKeys: []string{"buyer_tax_no"},
-				WriteRoutes: []WriteRoute{
-					route("POST", `^/finance/invoices/[^/]+/issue$`),
-				},
+				WriteRoutes: issueRoutes(),
+			},
+			{
+				Resource: "finance.invoice", Field: "seller_tax_no", Module: "finance", Label: "销方税号",
+				ReadKeys: []string{"seller_tax_no"}, WriteKeys: []string{"seller_tax_no"},
+				WriteRoutes: issueRoutes(),
 			},
 		},
 	},
@@ -147,7 +158,14 @@ var resources = []ResourceDef{
 		Fields: []FieldDef{
 			{
 				Resource: "finance.payment", Field: "amount", Module: "finance", Label: "金额",
-				ReadKeys: []string{"amount"},
+				ReadKeys: []string{
+					"amount", "base_amount", "allocated_amount", "base_allocated_amount",
+					"unallocated_amount", "invoice_base_amount", "exchange_rate",
+				},
+				WriteKeys: []string{"amount"},
+				WriteRoutes: []WriteRoute{
+					route("POST", `^/finance/payments$`),
+				},
 			},
 			{
 				Resource: "finance.payment", Field: "reference", Module: "finance", Label: "参考号",
@@ -161,40 +179,46 @@ var resources = []ResourceDef{
 	{
 		Resource:     "inventory.balance",
 		Module:       "inventory",
-		Label:        "库存余额",
-		PathPrefixes: []string{"/inventory/balances"},
+		Label:        "库存余额与估值",
+		PathPrefixes: []string{"/inventory/balances", "/inventory/valuation"},
 		Fields: []FieldDef{
 			{
-				Resource: "inventory.balance", Field: "avg_cost", Module: "inventory", Label: "平均成本",
-				ReadKeys: []string{"avg_cost"},
+				Resource: "inventory.balance", Field: "avg_cost", Module: "inventory", Label: "平均成本与估值",
+				ReadKeys: []string{"avg_cost", "value", "total_value"},
 			},
 		},
 	},
 	{
 		Resource:     "inventory.transaction",
 		Module:       "inventory",
-		Label:        "库存流水",
-		PathPrefixes: []string{"/inventory/transactions"},
+		Label:        "库存流水、作业与出库成本",
+		PathPrefixes: []string{"/inventory/transactions", "/inventory/cogs", "/inventory/transfers", "/inventory/stocktakes"},
 		Fields: []FieldDef{
 			{
 				Resource: "inventory.transaction", Field: "unit_cost", Module: "inventory", Label: "单位成本",
 				ReadKeys: []string{"unit_cost"},
 			},
 			{
-				Resource: "inventory.transaction", Field: "amount", Module: "inventory", Label: "金额",
-				ReadKeys: []string{"amount"},
+				Resource: "inventory.transaction", Field: "amount", Module: "inventory", Label: "金额与出库成本",
+				ReadKeys: []string{"amount", "cost_amount", "total_cost", "diff_amount", "gain_amount", "loss_amount"},
 			},
 		},
 	},
 	{
 		Resource:     "inventory.cost_adjustment",
 		Module:       "inventory",
-		Label:        "库存成本调整",
-		PathPrefixes: []string{"/inventory/cost-adjustments"},
+		Label:        "库存成本调整、对账与期间",
+		PathPrefixes: []string{"/inventory/cost-adjustments", "/inventory/reconciliation", "/inventory/cost-periods"},
 		Fields: []FieldDef{
 			{
-				Resource: "inventory.cost_adjustment", Field: "total_amount", Module: "inventory", Label: "调整总额",
-				ReadKeys: []string{"total_amount"},
+				Resource: "inventory.cost_adjustment", Field: "total_amount", Module: "inventory", Label: "库存成本金额",
+				ReadKeys: []string{
+					"total_amount", "old_avg_cost", "new_avg_cost", "old_value", "new_value",
+					"amount", "inventory_value", "gl_balance", "difference",
+					"opening_value", "inbound_value", "outbound_value", "adjustment_value", "closing_value",
+					"cogs_amount", "gl_inventory_value", "gl_cogs_amount", "inventory_difference",
+					"cogs_difference", "variance_amount",
+				},
 			},
 		},
 	},
@@ -223,6 +247,15 @@ var (
 	// readKeyIndex maps resource -> JSON key -> field definition.
 	readKeyIndex map[string]map[string]FieldDef
 )
+
+// protectedSearchColumns maps resource -> SQL search column -> protected field.
+var protectedSearchColumns = map[string]map[string]string{
+	"masterdata.partner":  {"phone": "phone", "email": "email", "tax_no": "tax_no"},
+	"masterdata.material": {"barcode": "barcode"},
+	"finance.invoice":     {"vat_invoice_no": "vat_invoice_no"},
+	"finance.payment":     {"reference": "reference"},
+	"system.user":         {"email": "email"},
+}
 
 func init() {
 	catalogItems = make([]CatalogItem, 0)
@@ -268,19 +301,10 @@ func Lookup(resource, field string) (FieldDef, bool) {
 	return def, ok
 }
 
-// ResourceAllowsWrite reports whether the resource has any writable protected
-// field at all (used by management UIs and diagnostics).
-func ResourceAllowsWrite(resource string) bool {
-	def, ok := resourceByKey[resource]
-	if !ok {
-		return false
-	}
-	for _, field := range def.Fields {
-		if len(field.WriteKeys) > 0 {
-			return true
-		}
-	}
-	return false
+// WritesProtectedField reports whether the catalog field has write keys.
+func WritesProtectedField(resource, field string) bool {
+	def, ok := fieldByKey[FieldKey(resource, field)]
+	return ok && len(def.WriteKeys) > 0
 }
 
 func normalizePath(path string) string {
@@ -341,6 +365,39 @@ func WriteRequirements(method, path string) []FieldDef {
 			if matched {
 				result = append(result, field)
 			}
+		}
+	}
+	return result
+}
+
+// SearchColumnAllowed reports whether a list keyword search may reference a
+// protected SQL column for the current request. Only allow (never mask) field
+// access permits searching on protected columns, preventing match/no-match
+// oracles. Internal calls without field access context (seeds/tests) are
+// treated as trusted.
+func SearchColumnAllowed(ctx context.Context, resource, column string) bool {
+	columns, ok := protectedSearchColumns[resource]
+	if !ok {
+		return true
+	}
+	field, protected := columns[column]
+	if !protected {
+		return true
+	}
+	access, ok := AccessFrom(ctx)
+	if !ok {
+		return true
+	}
+	return access.ReadMode(resource, field) == ReadAllow
+}
+
+// FilterSearchColumns removes protected search columns unless the current
+// request may read them with allow mode.
+func FilterSearchColumns(ctx context.Context, resource string, columns []string) []string {
+	result := make([]string, 0, len(columns))
+	for _, column := range columns {
+		if SearchColumnAllowed(ctx, resource, column) {
+			result = append(result, column)
 		}
 	}
 	return result

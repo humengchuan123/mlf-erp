@@ -1,7 +1,7 @@
 <template>
   <div>
     <PageHeader title="用户管理" description="维护用户、状态与角色分配。">
-      <el-button v-if="canWrite" type="primary" @click="openCreate">新建用户</el-button>
+      <el-button v-if="canWriteProfile" type="primary" @click="openCreate">新建用户</el-button>
     </PageHeader>
 
     <el-card shadow="never">
@@ -45,7 +45,7 @@
         <el-table-column v-if="canWrite" label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button
-              v-if="!row.is_super_admin || authStore.isSuperAdmin"
+              v-if="canWriteProfile && (!row.is_super_admin || authStore.isSuperAdmin)"
               link
               type="primary"
               @click="openEdit(row)"
@@ -164,6 +164,9 @@ import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canWrite = computed(() => authStore.hasPermission('system.user.write'))
+const canWriteProfile = computed(
+  () => canWrite.value && authStore.canWriteField('system.user', 'email')
+)
 const canReadRoles = computed(() => authStore.hasPermission('system.role.read'))
 const canReadOrgs = computed(() => authStore.hasPermission('system.org.read'))
 
@@ -279,7 +282,7 @@ function openEdit(user: SystemUser) {
   Object.assign(form, {
     username: user.username,
     displayName: user.display_name,
-    email: user.email,
+    email: authStore.fieldMode('system.user', 'email') === 'allow' ? (user.email ?? '') : '',
     password: '',
     orgId: user.org_id,
     status: user.status,
@@ -304,7 +307,7 @@ async function submit() {
     if (editingUser.value) {
       await systemApi.users.update(editingUser.value.id, {
         display_name: form.displayName.trim(),
-        email: form.email.trim(),
+        email: (form.email ?? '').trim(),
         org_id: form.orgId,
         status: form.status,
         is_super_admin: form.isSuperAdmin,
@@ -315,7 +318,7 @@ async function submit() {
       await systemApi.users.create({
         username: form.username.trim(),
         display_name: form.displayName.trim(),
-        email: form.email.trim(),
+        email: (form.email ?? '').trim(),
         password: form.password,
         org_id: form.orgId,
         is_super_admin: form.isSuperAdmin,

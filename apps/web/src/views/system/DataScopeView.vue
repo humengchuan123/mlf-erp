@@ -74,6 +74,12 @@
         <el-descriptions-item label="超级管理员">
           {{ effective.is_super_admin ? '是' : '否' }}
         </el-descriptions-item>
+        <el-descriptions-item label="角色">
+          {{ effective.roles.length ? effective.roles.join('、') : '无' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="主组织">
+          {{ effective.primary_org ? `${effective.primary_org.name}（${effective.primary_org.code}）` : '未设置' }}
+        </el-descriptions-item>
         <el-descriptions-item label="生效范围">
           <el-tag :type="scopeTag(effective.effective_scope)" size="small">
             {{ scopeLabel(effective.effective_scope) }}（{{ effective.effective_scope }}）
@@ -167,10 +173,10 @@ import {
   type DataScopePreview,
   type DataScopeRule,
   type DataScopeUserEffective,
-  type Organization,
   type PermissionSubjectType,
-  type SystemRole,
-  type SystemUser
+  type SubjectOrgOption,
+  type SubjectRoleOption,
+  type SubjectUserOption
 } from '@mlf-erp/sdk'
 import { useAuthStore } from '@/stores/auth'
 
@@ -178,9 +184,9 @@ const authStore = useAuthStore()
 const canWrite = computed(() => authStore.hasPermission('system.data_scope.write'))
 
 const rules = ref<DataScopeRule[]>([])
-const roles = ref<SystemRole[]>([])
-const users = ref<SystemUser[]>([])
-const organizations = ref<Organization[]>([])
+const roles = ref<SubjectRoleOption[]>([])
+const users = ref<SubjectUserOption[]>([])
+const organizations = ref<SubjectOrgOption[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const previewLoading = ref(false)
@@ -209,16 +215,6 @@ const subjectOptions = computed(() => {
   }
   return organizations.value.map((org) => ({ id: org.id, label: `${org.name}（${org.code}）` }))
 })
-
-function flattenOrganizations(items: Organization[], result: Organization[] = []): Organization[] {
-  for (const item of items) {
-    result.push(item)
-    if (item.children?.length) {
-      flattenOrganizations(item.children, result)
-    }
-  }
-  return result
-}
 
 function subjectLabel(type: string): string {
   const labels: Record<string, string> = { role: '角色', user: '用户', org: '组织' }
@@ -273,14 +269,10 @@ async function loadRules() {
 
 async function loadOptions() {
   try {
-    const [roleList, userPage, orgList] = await Promise.all([
-      systemApi.roles.list(),
-      systemApi.users.list({ page_size: 200 }),
-      systemApi.orgs.list()
-    ])
-    roles.value = roleList
-    users.value = userPage.items
-    organizations.value = flattenOrganizations(orgList)
+    const subjects = await systemApi.permissionSubjects()
+    roles.value = subjects.roles
+    users.value = subjects.users
+    organizations.value = subjects.organizations
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '加载主体选项失败')
   }

@@ -20,7 +20,7 @@ func CORS(allowedOrigins []string) gin.HandlerFunc {
 				c.Header("Vary", "Origin")
 				c.Header("Access-Control-Allow-Credentials", "true")
 				c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-ID, Idempotency-Key")
-				c.Header("Access-Control-Expose-Headers", "Idempotency-Replayed")
+				c.Header("Access-Control-Expose-Headers", "Idempotency-Replayed, X-Permission-Version")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			}
 		}

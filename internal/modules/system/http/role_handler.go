@@ -137,7 +137,7 @@ func (h *RoleHandler) setPermissions(c *gin.Context) {
 }
 
 func (h *RoleHandler) listPermissions(c *gin.Context) {
-	permissions, err := h.permissions.List(c.Request.Context())
+	permissions, err := h.permissions.List(c.Request.Context(), tenantIDFrom(c))
 	if err != nil {
 		handleError(c, h.log, err)
 		return
@@ -156,7 +156,7 @@ func (h *RoleHandler) rolePermissionMatrix(c *gin.Context) {
 		handleError(c, h.log, err)
 		return
 	}
-	permissions, err := h.permissions.List(c.Request.Context())
+	permissions, err := h.permissions.List(c.Request.Context(), tenantIDFrom(c))
 	if err != nil {
 		handleError(c, h.log, err)
 		return

@@ -124,7 +124,7 @@ func (s *MaterialService) Update(ctx context.Context, id string, input MaterialI
 	material.Category = strings.TrimSpace(input.Category)
 	material.UnitID = nextUnitID
 	material.TaxRateID = nextTaxRateID
-	material.Barcode = strings.TrimSpace(input.Barcode)
+	material.Barcode = preserveProtectedInput(ctx, "masterdata.material", "barcode", input.Barcode, material.Barcode)
 	material.ShelfLifeDays = input.ShelfLifeDays
 	material.UpdatedBy = userID
 

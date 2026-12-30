@@ -27,8 +27,8 @@ type PermissionInput struct {
 	Description string
 }
 
-func (s *PermissionService) List(ctx context.Context) ([]*domain.Permission, error) {
-	return s.permissions.List(ctx)
+func (s *PermissionService) List(ctx context.Context, tenantID string) ([]*domain.Permission, error) {
+	return s.permissions.List(ctx, tenantID)
 }
 
 func (s *PermissionService) Create(ctx context.Context, tenantID string, input PermissionInput) (*domain.Permission, error) {
@@ -41,12 +41,13 @@ func (s *PermissionService) Create(ctx context.Context, tenantID string, input P
 		return nil, err
 	}
 	permission := &domain.Permission{
-		Code:        code,
-		Name:        name,
-		Module:      module,
-		Type:        permissionType,
-		Description: description,
-		IsSystem:    false,
+		Code:          code,
+		Name:          name,
+		Module:        module,
+		Type:          permissionType,
+		Description:   description,
+		IsSystem:      false,
+		OwnerTenantID: tenantID,
 	}
 	if err := s.permissions.Create(ctx, permission); err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func (s *PermissionService) Create(ctx context.Context, tenantID string, input P
 }
 
 func (s *PermissionService) Update(ctx context.Context, tenantID, code string, input PermissionInput) (*domain.Permission, *domain.Permission, error) {
-	existing, err := s.permissions.FindByCode(ctx, strings.TrimSpace(code))
+	existing, err := s.permissions.FindByCode(ctx, tenantID, strings.TrimSpace(code))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -75,7 +76,7 @@ func (s *PermissionService) Update(ctx context.Context, tenantID, code string, i
 	updated.Module = module
 	updated.Type = permissionType
 	updated.Description = description
-	if err := s.permissions.Update(ctx, &updated); err != nil {
+	if err := s.permissions.Update(ctx, tenantID, &updated); err != nil {
 		return nil, nil, err
 	}
 	if err := bumpPermissionVersion(ctx, s.permissions, tenantID); err != nil {
@@ -85,21 +86,21 @@ func (s *PermissionService) Update(ctx context.Context, tenantID, code string, i
 }
 
 func (s *PermissionService) Delete(ctx context.Context, tenantID, code string) (*domain.Permission, error) {
-	existing, err := s.permissions.FindByCode(ctx, strings.TrimSpace(code))
+	existing, err := s.permissions.FindByCode(ctx, tenantID, strings.TrimSpace(code))
 	if err != nil {
 		return nil, err
 	}
 	if existing.IsSystem {
 		return nil, domain.ErrSystemPermission
 	}
-	assigned, err := s.permissions.AssignedRoleCount(ctx, existing.Code)
+	assigned, err := s.permissions.AssignedRoleCount(ctx, tenantID, existing.Code)
 	if err != nil {
 		return nil, err
 	}
 	if assigned > 0 {
 		return nil, domain.ErrPermissionInUse
 	}
-	if err := s.permissions.Delete(ctx, existing.Code); err != nil {
+	if err := s.permissions.Delete(ctx, tenantID, existing.Code); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, domain.ErrNotFound
 		}

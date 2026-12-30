@@ -45,10 +45,12 @@ info:
     `SERIAL_EXISTS` (409), `SERIAL_UNAVAILABLE` (409), `INSUFFICIENT_BATCH_STOCK` (409),
     `TRACKED_MATERIAL_UNSUPPORTED` (409).
     Stage 4E adds fine-grained field permissions (read allow/mask/deny and write), data scope
-    rules with preview/audit, permission catalog CRUD, role-permission matrix, permission
-    versions and `X-Permission-Version` on authenticated responses. Protected fields are
-    filtered in server responses before serialization returns to clients (`deny` removes the
-    JSON key, `mask` returns `"***"`); protected-field write requests without grant return
+    rules with preview/audit, tenant-scoped custom permission catalog CRUD, role-permission
+    matrix, permission versions and `X-Permission-Version` on authenticated responses.
+    Protected fields and their derived amount fields are filtered in server responses before
+    serialization returns to clients (`deny` removes the JSON key, `mask` returns `"***"`);
+    audit snapshots are filtered by resource type and list `keyword` search ignores protected
+    columns unless read mode is `allow`. Protected-field write requests without grant return
     HTTP 403 `FIELD_WRITE_FORBIDDEN`. New error codes `SYSTEM_PERMISSION` (409) and
     `PERMISSION_IN_USE` (409). New permissions: `system.permission.read`,
     `system.permission.write`, `system.field_policy.read`, `system.field_policy.write`,
@@ -121,10 +123,13 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
   /auth/me:
     get:
-      summary: Get current user, roles and permissions
+      summary: Get current user, roles, permissions and effective field access
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4197,6 +4202,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RolePermissionMatrixResponse'
+  /system/permission-subjects:
+    get:
+      summary: List role/user/organization options for permission management screens
+      description: Requires `system.field_policy.read` or `system.data_scope.read`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionSubjectsResponse'
+        '403':
+          description: Missing field-policy or data-scope read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
   /system/field-policies/catalog:
     get:
       summary: List protected field catalog
@@ -4329,6 +4351,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
+        '400':
+          description: Invalid subject_type or subject_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '404':
           description: Rule not found
           content:
@@ -4389,6 +4417,12 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  headers:
+    PermissionVersion:
+      description: Tenant permission version for client cache invalidation; returned on authenticated API responses.
+      schema:
+        type: integer
+        minimum: 1
   parameters:
     Entity:
       in: path
@@ -8340,7 +8374,7 @@ components:
                   type: integer
     FieldAccess:
       type: object
-      required: [resource, field, read_mode, write_allowed]
+      required: [resource, field, read_mode, write_allowed, write_protected]
       properties:
         resource:
           type: string
@@ -8351,6 +8385,9 @@ components:
           enum: [allow, mask, deny]
         write_allowed:
           type: boolean
+        write_protected:
+          type: boolean
+          description: True when the field is writable through a protected field-write route.
     Permission:
       type: object
       required: [code, name, module, type, description, is_system]
@@ -8606,7 +8643,7 @@ components:
           type: string
         org_id:
           type: string
-          format: uuid
+          description: Primary organization ID; may be empty when the user has no primary organization.
         current_scope:
           type: string
           enum: [all, company, dept, self]
@@ -8670,7 +8707,19 @@ components:
           type: string
         org_id:
           type: string
-          format: uuid
+          description: Primary organization ID; may be empty when the user has no primary organization.
+        primary_org_id:
+          type: string
+          description: Same as org_id (primary organization); may be empty.
+        primary_org:
+          oneOf:
+            - $ref: '#/components/schemas/DataScopeOrganization'
+            - type: 'null'
+        roles:
+          type: array
+          items:
+            type: string
+          description: Role codes assigned to the user.
         is_super_admin:
           type: boolean
         effective_scope:
@@ -8690,3 +8739,67 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/DataScopeUserEffective'
+    SubjectRoleOption:
+      type: object
+      required: [id, code, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+    SubjectUserOption:
+      type: object
+      required: [id, username, display_name, org_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        display_name:
+          type: string
+        org_id:
+          type: string
+          description: Primary organization ID; may be empty.
+    SubjectOrgOption:
+      type: object
+      required: [id, parent_id, code, name, type]
+      properties:
+        id:
+          type: string
+          format: uuid
+        parent_id:
+          type: string
+          description: Parent organization ID; may be empty for root organizations.
+        code:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+    PermissionSubjects:
+      type: object
+      required: [roles, users, organizations]
+      properties:
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubjectRoleOption'
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubjectUserOption'
+        organizations:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubjectOrgOption'
+    PermissionSubjectsResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/PermissionSubjects'

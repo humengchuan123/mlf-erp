@@ -34,5 +34,6 @@ WHERE code IN (
 DROP TABLE IF EXISTS erp.field_permissions;
 DROP TABLE IF EXISTS erp.data_scope_rules;
 
+ALTER TABLE erp.permissions DROP COLUMN IF EXISTS owner_tenant_id;
 ALTER TABLE erp.permissions DROP COLUMN IF EXISTS is_system;
 ALTER TABLE erp.tenants DROP COLUMN IF EXISTS permission_version;

@@ -1299,9 +1299,16 @@ assertFile('apps/web/src/stores/auth.ts', [
   'fieldAccess',
   'canReadField',
   'canWriteField',
+  'canWriteAllFields',
   'setPermissionVersion',
   'field_access',
   'function canReadField'
+])
+
+assertFile('apps/web/src/components/MasterDataCrud.vue', [
+  'canWriteAllFields',
+  'fieldMode',
+  'fieldPlaceholder'
 ])
 
 assertFile('apps/web/src/main.ts', [
@@ -1334,6 +1341,7 @@ assertFile('apps/web/src/views/system/FieldPolicyView.vue', [
   'systemApi.fieldPolicies.list',
   'systemApi.fieldPolicies.upsert',
   'systemApi.fieldPolicies.remove',
+  'systemApi.permissionSubjects',
   'subject_type',
   'read_mode',
   'write_allowed',
@@ -1347,6 +1355,7 @@ assertFile('apps/web/src/views/system/DataScopeView.vue', [
   'systemApi.dataScope.removeRule',
   'systemApi.dataScope.preview',
   'systemApi.dataScope.userEffective',
+  'systemApi.permissionSubjects',
   '预览影响',
   '可访问组织'
 ])
@@ -1411,11 +1420,14 @@ assertFile('packages/sdk/src/client.ts', [
 assertFile('packages/sdk/src/auth.ts', [
   'permission_version',
   'field_access',
-  'FieldAccess'
+  'FieldAccess',
+  'write_protected'
 ])
 
 assertFile('packages/sdk/src/system.ts', [
   'rolePermissionMatrix',
+  'permissionSubjects',
+  'permission-subjects',
   'fieldPolicies',
   'dataScope',
   'FieldCatalogItem',
@@ -1427,12 +1439,20 @@ assertFile('packages/sdk/src/system.ts', [
   'system.data_scope.read'
 ])
 
+assertFile('scripts/test/check-sdk-permission-version.mjs', [
+  'X-Permission-Version',
+  'reentrant',
+  'transient failure',
+  'concurrent'
+])
+
 assertFile('api/openapi.yaml', [
   'version: 1.12.0',
   'Stage 4E adds fine-grained field permissions',
   '/system/permissions:',
   '/system/permissions/{code}:',
   '/system/role-permission-matrix:',
+  '/system/permission-subjects:',
   '/system/field-policies/catalog:',
   '/system/field-policies:',
   '/system/field-policies/{id}:',
@@ -1453,13 +1473,16 @@ assertFile('api/openapi.yaml', [
   'PERMISSION_IN_USE',
   'permission_version:',
   'field_access:',
+  'write_protected:',
+  'permission-subjects:',
+  'PermissionSubjects:',
   'system.field_policy.write',
   'system.data_scope.write'
 ])
 
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])
 
-assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:frontend'])
+assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:sdk:permission-version', 'test:frontend'])
 
 if (failures.length > 0) {
   console.error('Frontend completeness check failed:')

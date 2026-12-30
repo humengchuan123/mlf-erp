@@ -109,10 +109,10 @@ func (s *PartnerService) Update(ctx context.Context, id string, input PartnerInp
 	partner.Type = partnerType
 	partner.Category = strings.TrimSpace(input.Category)
 	partner.Contact = strings.TrimSpace(input.Contact)
-	partner.Phone = strings.TrimSpace(input.Phone)
-	partner.Email = strings.TrimSpace(input.Email)
+	partner.Phone = preserveProtectedInput(ctx, "masterdata.partner", "phone", input.Phone, partner.Phone)
+	partner.Email = preserveProtectedInput(ctx, "masterdata.partner", "email", input.Email, partner.Email)
 	partner.Address = strings.TrimSpace(input.Address)
-	partner.TaxNo = strings.TrimSpace(input.TaxNo)
+	partner.TaxNo = preserveProtectedInput(ctx, "masterdata.partner", "tax_no", input.TaxNo, partner.TaxNo)
 	partner.UpdatedBy = userID
 
 	if err := s.repo.Update(ctx, filter, partner); err != nil {

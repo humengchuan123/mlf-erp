@@ -245,14 +245,14 @@ func TestPermissionServiceCRUDAndGuards(t *testing.T) {
 		t.Fatalf("Update() before/after = %+v / %+v", before, after)
 	}
 
-	repo.assigned["custom.report.read"] = 1
+	repo.assigned["t1|custom.report.read"] = 1
 	if _, err := service.Delete(context.Background(), "t1", "custom.report.read"); !errors.Is(err, domain.ErrPermissionInUse) {
 		t.Fatalf("in-use delete error = %v, want ErrPermissionInUse", err)
 	}
 	if _, err := service.Delete(context.Background(), "t1", "system.role.read"); !errors.Is(err, domain.ErrSystemPermission) {
 		t.Fatalf("system delete error = %v, want ErrSystemPermission", err)
 	}
-	repo.assigned["custom.report.read"] = 0
+	repo.assigned["t1|custom.report.read"] = 0
 	removed, err := service.Delete(context.Background(), "t1", "custom.report.read")
 	if err != nil || removed.Code != "custom.report.read" {
 		t.Fatalf("Delete() = %+v, %v; want deleted permission", removed, err)
@@ -260,6 +260,43 @@ func TestPermissionServiceCRUDAndGuards(t *testing.T) {
 	if repo.bumpCount != 3 {
 		t.Fatalf("bumpCount = %d, want 3", repo.bumpCount)
 	}
+
+	// Custom permissions are visible and mutable only in their owner tenant.
+	if _, err := service.Create(context.Background(), "t1", PermissionInput{
+		Code: "custom.tenant.only", Name: "Tenant only", Module: "custom",
+	}); err != nil {
+		t.Fatalf("Create() tenant permission error = %v", err)
+	}
+	t1List, err := service.List(context.Background(), "t1")
+	if err != nil || findPermission(t1List, "custom.tenant.only") == nil {
+		t.Fatalf("List(t1) = %v, %v; want tenant permission", t1List, err)
+	}
+	t2List, err := service.List(context.Background(), "t2")
+	if err != nil || findPermission(t2List, "custom.tenant.only") != nil {
+		t.Fatalf("List(t2) = %v, %v; want tenant permission hidden", t2List, err)
+	}
+	if _, _, err := service.Update(context.Background(), "t2", "custom.tenant.only", PermissionInput{
+		Name: "Hijack", Module: "custom",
+	}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-tenant Update() error = %v, want ErrNotFound", err)
+	}
+	if _, err := service.Delete(context.Background(), "t2", "custom.tenant.only"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-tenant Delete() error = %v, want ErrNotFound", err)
+	}
+	if _, err := service.Create(context.Background(), "t2", PermissionInput{
+		Code: "custom.tenant.only", Name: "Duplicate", Module: "custom",
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("cross-tenant duplicate Create() error = %v, want ErrConflict", err)
+	}
+}
+
+func findPermission(items []*domain.Permission, code string) *domain.Permission {
+	for _, item := range items {
+		if item.Code == code {
+			return item
+		}
+	}
+	return nil
 }
 
 func TestFieldPolicyServiceValidationAndUpsert(t *testing.T) {
@@ -359,22 +396,22 @@ func TestDataScopeServicePreviewAndEffective(t *testing.T) {
 		userID = "22222222-2222-2222-2222-222222222222"
 	)
 	users := newFakeUserRepo()
-	users.users[testKey("t1", "u1")] = &domain.User{
-		ID: "u1", TenantID: "t1", OrgID: "dept", Username: "alice", DisplayName: "Alice", Status: domain.UserStatusActive,
+	users.users[testKey("t1", userID)] = &domain.User{
+		ID: userID, TenantID: "t1", OrgID: "dept", Username: "alice", DisplayName: "Alice", Status: domain.UserStatusActive,
 	}
-	users.userRoles[testKey("t1", "u1")] = []string{roleID}
+	users.userRoles[testKey("t1", userID)] = []string{roleID}
 	roles := newFakeRoleRepo()
 	roles.roles[roleID] = &domain.Role{ID: roleID, TenantID: "t1", Code: "viewer", Name: "Viewer"}
+	roles.userRoles[testKey("t1", userID)] = []string{roleID}
 	orgs := newFakeOrgRepo()
 	orgs.orgs["hq"] = &domain.Org{ID: "hq", TenantID: "t1", Type: domain.OrgTypeCompany, Code: "HQ", Name: "HQ", Path: "/hq"}
 	orgs.orgs["dept"] = &domain.Org{ID: "dept", TenantID: "t1", ParentID: "hq", Type: domain.OrgTypeDept, Code: "EAST", Name: "East", Path: "/hq/east"}
 	orgs.orgs["south"] = &domain.Org{ID: "south", TenantID: "t1", ParentID: "hq", Type: domain.OrgTypeDept, Code: "SOUTH", Name: "South", Path: "/hq/south"}
 	repo := newFakeDataScopeRepo()
-	repo.inputs["u1"] = domain.DataScopeInputs{RoleRules: map[string]string{}}
-	repo.users[ruleKey("t1", domain.SubjectTypeRole, roleID)] = []*domain.User{users.users[testKey("t1", "u1")]}
+	repo.inputs[userID] = domain.DataScopeInputs{RoleRules: map[string]string{}}
+	repo.users[ruleKey("t1", domain.SubjectTypeRole, roleID)] = []*domain.User{users.users[testKey("t1", userID)]}
 	permissions := newFakePermissionRepo()
 	service := NewDataScopeService(repo, users, roles, orgs, permissions)
-	_ = userID
 
 	preview, err := service.Preview(context.Background(), "t1", domain.SubjectTypeRole, roleID, domain.DataScopeCompany)
 	if err != nil {
@@ -397,19 +434,22 @@ func TestDataScopeServicePreviewAndEffective(t *testing.T) {
 	if permissions.bumpCount != 1 {
 		t.Fatalf("bumpCount = %d, want 1", permissions.bumpCount)
 	}
-	repo.inputs["u1"] = domain.DataScopeInputs{RoleRules: map[string]string{roleID: domain.DataScopeDept}}
+	repo.inputs[userID] = domain.DataScopeInputs{RoleRules: map[string]string{roleID: domain.DataScopeDept}}
 	if _, _, err := service.UpsertRule(context.Background(), UpsertDataScopeRuleInput{
 		TenantID: "t1", SubjectType: domain.SubjectTypeRole, SubjectID: roleID, DataScope: "team",
 	}); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("invalid scope error = %v, want ErrInvalidInput", err)
 	}
 
-	effective, err := service.EffectiveForUser(context.Background(), "t1", "u1")
+	effective, err := service.EffectiveForUser(context.Background(), "t1", userID)
 	if err != nil {
 		t.Fatalf("EffectiveForUser() error = %v", err)
 	}
 	if effective.EffectiveScope != domain.DataScopeDept || effective.EffectiveSource != domain.DataScopeSourceRole {
 		t.Fatalf("effective = %+v, want dept/role", effective)
+	}
+	if len(effective.Roles) != 1 || effective.Roles[0] != "viewer" || effective.PrimaryOrgID != "dept" || effective.PrimaryOrg == nil {
+		t.Fatalf("effective metadata = roles=%v primaryOrgID=%q primaryOrg=%+v", effective.Roles, effective.PrimaryOrgID, effective.PrimaryOrg)
 	}
 	if len(effective.AccessibleOrganizations) != 1 || effective.AccessibleOrganizations[0].ID != "dept" {
 		t.Fatalf("dept accessible orgs = %+v, want dept only", effective.AccessibleOrganizations)
@@ -418,9 +458,12 @@ func TestDataScopeServicePreviewAndEffective(t *testing.T) {
 	if _, err := service.DeleteRule(context.Background(), "t1", domain.SubjectTypeRole, roleID); err != nil {
 		t.Fatalf("DeleteRule() error = %v", err)
 	}
-	repo.inputs["u1"] = domain.DataScopeInputs{RoleRules: map[string]string{}}
+	repo.inputs[userID] = domain.DataScopeInputs{RoleRules: map[string]string{}}
 	if permissions.bumpCount != 2 {
 		t.Fatalf("bumpCount = %d, want 2", permissions.bumpCount)
+	}
+	if _, err := service.EffectiveForUser(context.Background(), "t1", "not-a-uuid"); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("malformed user ID error = %v, want ErrInvalidInput", err)
 	}
 }
 

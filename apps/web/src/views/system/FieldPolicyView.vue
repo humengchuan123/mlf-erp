@@ -143,10 +143,10 @@ import {
   type FieldCatalogItem,
   type FieldPolicy,
   type FieldPolicyReadMode,
-  type Organization,
   type PermissionSubjectType,
-  type SystemRole,
-  type SystemUser
+  type SubjectOrgOption,
+  type SubjectRoleOption,
+  type SubjectUserOption
 } from '@mlf-erp/sdk'
 import { useAuthStore } from '@/stores/auth'
 
@@ -155,9 +155,9 @@ const canWrite = computed(() => authStore.hasPermission('system.field_policy.wri
 
 const catalog = ref<FieldCatalogItem[]>([])
 const policies = ref<FieldPolicy[]>([])
-const roles = ref<SystemRole[]>([])
-const users = ref<SystemUser[]>([])
-const organizations = ref<Organization[]>([])
+const roles = ref<SubjectRoleOption[]>([])
+const users = ref<SubjectUserOption[]>([])
+const organizations = ref<SubjectOrgOption[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const dialogVisible = ref(false)
@@ -186,16 +186,6 @@ const subjectOptions = computed(() => {
   }
   return organizations.value.map((org) => ({ id: org.id, label: `${org.name}（${org.code}）` }))
 })
-
-function flattenOrganizations(items: Organization[], result: Organization[] = []): Organization[] {
-  for (const item of items) {
-    result.push(item)
-    if (item.children?.length) {
-      flattenOrganizations(item.children, result)
-    }
-  }
-  return result
-}
 
 function subjectLabel(type: string): string {
   const labels: Record<string, string> = { role: '角色', user: '用户', org: '组织' }
@@ -227,18 +217,16 @@ function formatDate(value: string): string {
 async function loadData() {
   loading.value = true
   try {
-    const [catalogList, policyList, roleList, userPage, orgList] = await Promise.all([
+    const [catalogList, policyList, subjects] = await Promise.all([
       systemApi.fieldPolicies.catalog(),
       systemApi.fieldPolicies.list(),
-      systemApi.roles.list(),
-      systemApi.users.list({ page_size: 200 }),
-      systemApi.orgs.list()
+      systemApi.permissionSubjects()
     ])
     catalog.value = catalogList
     policies.value = policyList
-    roles.value = roleList
-    users.value = userPage.items
-    organizations.value = flattenOrganizations(orgList)
+    roles.value = subjects.roles
+    users.value = subjects.users
+    organizations.value = subjects.organizations
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '加载字段策略失败')
   } finally {

@@ -104,19 +104,44 @@
             <el-table-column label="数量" width="120" align="right">
               <template #default="{ row }">{{ formatQty(row.on_hand) }}</template>
             </el-table-column>
-            <el-table-column label="原均价" width="130" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+              label="原均价"
+              width="130"
+              align="right"
+            >
               <template #default="{ row }">{{ formatQty(row.old_avg_cost) }}</template>
             </el-table-column>
-            <el-table-column label="新均价" width="130" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+              label="新均价"
+              width="130"
+              align="right"
+            >
               <template #default="{ row }">{{ formatQty(row.new_avg_cost) }}</template>
             </el-table-column>
-            <el-table-column label="原价值" width="140" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+              label="原价值"
+              width="140"
+              align="right"
+            >
               <template #default="{ row }">{{ formatMoney(row.old_value) }}</template>
             </el-table-column>
-            <el-table-column label="新价值" width="140" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+              label="新价值"
+              width="140"
+              align="right"
+            >
               <template #default="{ row }">{{ formatMoney(row.new_value) }}</template>
             </el-table-column>
-            <el-table-column label="调整额" width="140" align="right">
+            <el-table-column
+              v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+              label="调整额"
+              width="140"
+              align="right"
+            >
               <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
             </el-table-column>
             <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip />
@@ -181,7 +206,10 @@
       <div class="lines-header">
         <span>调整明细</span>
         <div class="lines-actions">
-          <span class="net-total">调整合计（预估）：{{ formatMoney(netTotal) }}</span>
+          <span
+            v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+            class="net-total"
+          >调整合计（预估）：{{ formatMoney(netTotal) }}</span>
           <el-button type="primary" plain size="small" :disabled="saving" @click="addLine">
             添加行
           </el-button>
@@ -236,14 +264,24 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="当前均价" width="125" align="right">
+        <el-table-column
+          v-if="authStore.canReadField('inventory.balance', 'avg_cost')"
+          label="当前均价"
+          width="125"
+          align="right"
+        >
           <template #default="{ row }">
             <span v-if="row.loading">加载中…</span>
             <span v-else-if="row.loaded">{{ formatQty(row.avg_cost) }}</span>
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="当前价值" width="130" align="right">
+        <el-table-column
+          v-if="authStore.canReadField('inventory.balance', 'avg_cost')"
+          label="当前价值"
+          width="130"
+          align="right"
+        >
           <template #default="{ row }">
             <span v-if="row.loading">加载中…</span>
             <span v-else-if="row.loaded">{{ formatMoney(row.value) }}</span>
@@ -255,7 +293,12 @@
             <el-input v-model="row.new_avg_cost" placeholder="0.000000" :disabled="saving" />
           </template>
         </el-table-column>
-        <el-table-column label="调整额" width="140" align="right">
+        <el-table-column
+          v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+          label="调整额"
+          width="140"
+          align="right"
+        >
           <template #default="{ row }">{{ lineAmountText(row) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="180">

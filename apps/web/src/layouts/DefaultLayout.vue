@@ -153,7 +153,7 @@
             <el-icon><Key /></el-icon>
             <span>权限目录</span>
           </el-menu-item>
-          <el-menu-item v-if="authStore.hasPermission('system.role.read')" index="/system/permission-matrix">
+          <el-menu-item v-if="canViewPermissionMatrix" index="/system/permission-matrix">
             <el-icon><Collection /></el-icon>
             <span>权限矩阵</span>
           </el-menu-item>
@@ -295,6 +295,11 @@ const canFinance = computed(
     authStore.hasPermission('finance.report.read') ||
     authStore.hasPermission('finance.exchange_rate.read') ||
     authStore.hasPermission('finance.read')
+)
+const canViewPermissionMatrix = computed(
+  () =>
+    authStore.hasPermission('system.role.read') ||
+    authStore.hasPermission('system.permission.read')
 )
 const canSystem = computed(
   () =>
