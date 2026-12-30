@@ -22,13 +22,16 @@ type partnerRequest struct {
 }
 
 type materialRequest struct {
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	Spec      string `json:"spec"`
-	Category  string `json:"category"`
-	UnitID    string `json:"unit_id"`
-	TaxRateID string `json:"tax_rate_id"`
-	Barcode   string `json:"barcode"`
+	Code          string `json:"code"`
+	Name          string `json:"name"`
+	Spec          string `json:"spec"`
+	Category      string `json:"category"`
+	UnitID        string `json:"unit_id"`
+	TaxRateID     string `json:"tax_rate_id"`
+	Barcode       string `json:"barcode"`
+	BatchManaged  bool   `json:"batch_managed"`
+	SerialManaged bool   `json:"serial_managed"`
+	ShelfLifeDays int    `json:"shelf_life_days"`
 }
 
 type warehouseRequest struct {
@@ -120,6 +123,8 @@ func decodeMaterial(c *gin.Context) (app.MaterialInput, error) {
 	return app.MaterialInput{
 		Code: request.Code, Name: request.Name, Spec: request.Spec, Category: request.Category,
 		UnitID: request.UnitID, TaxRateID: request.TaxRateID, Barcode: request.Barcode,
+		BatchManaged: request.BatchManaged, SerialManaged: request.SerialManaged,
+		ShelfLifeDays: request.ShelfLifeDays,
 	}, nil
 }
 

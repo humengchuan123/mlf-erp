@@ -26,13 +26,16 @@ func NewMaterialService(
 }
 
 type MaterialInput struct {
-	Code      string
-	Name      string
-	Spec      string
-	Category  string
-	UnitID    string
-	TaxRateID string
-	Barcode   string
+	Code          string
+	Name          string
+	Spec          string
+	Category      string
+	UnitID        string
+	TaxRateID     string
+	Barcode       string
+	BatchManaged  bool
+	SerialManaged bool
+	ShelfLifeDays int
 }
 
 func (s *MaterialService) List(ctx context.Context, keyword string, page, pageSize int) ([]domain.Material, int, error) {
@@ -52,6 +55,9 @@ func (s *MaterialService) Create(ctx context.Context, input MaterialInput) (doma
 	if name == "" {
 		return domain.Material{}, domain.ErrInvalidInput
 	}
+	if input.ShelfLifeDays < 0 || (input.ShelfLifeDays > 0 && !input.BatchManaged) {
+		return domain.Material{}, domain.ErrInvalidInput
+	}
 	if err := s.validateReferences(ctx, tenantID, input.UnitID, input.TaxRateID); err != nil {
 		return domain.Material{}, err
 	}
@@ -62,19 +68,22 @@ func (s *MaterialService) Create(ctx context.Context, input MaterialInput) (doma
 	}
 
 	material := domain.Material{
-		ID:        uuid.NewString(),
-		TenantID:  tenantID,
-		OrgID:     orgID,
-		Code:      code,
-		Name:      name,
-		Spec:      strings.TrimSpace(input.Spec),
-		Category:  strings.TrimSpace(input.Category),
-		UnitID:    strings.TrimSpace(input.UnitID),
-		TaxRateID: strings.TrimSpace(input.TaxRateID),
-		Barcode:   strings.TrimSpace(input.Barcode),
-		Status:    domain.StatusActive,
-		CreatedBy: userID,
-		UpdatedBy: userID,
+		ID:            uuid.NewString(),
+		TenantID:      tenantID,
+		OrgID:         orgID,
+		Code:          code,
+		Name:          name,
+		Spec:          strings.TrimSpace(input.Spec),
+		Category:      strings.TrimSpace(input.Category),
+		UnitID:        strings.TrimSpace(input.UnitID),
+		TaxRateID:     strings.TrimSpace(input.TaxRateID),
+		Barcode:       strings.TrimSpace(input.Barcode),
+		BatchManaged:  input.BatchManaged,
+		SerialManaged: input.SerialManaged,
+		ShelfLifeDays: input.ShelfLifeDays,
+		Status:        domain.StatusActive,
+		CreatedBy:     userID,
+		UpdatedBy:     userID,
 	}
 	if err := s.repo.Create(ctx, material); err != nil {
 		return domain.Material{}, err
@@ -94,6 +103,12 @@ func (s *MaterialService) Update(ctx context.Context, id string, input MaterialI
 	if name == "" {
 		return domain.Material{}, domain.ErrInvalidInput
 	}
+	if input.BatchManaged != material.BatchManaged || input.SerialManaged != material.SerialManaged {
+		return domain.Material{}, domain.ErrInvalidInput
+	}
+	if input.ShelfLifeDays < 0 || (input.ShelfLifeDays > 0 && !material.BatchManaged) {
+		return domain.Material{}, domain.ErrInvalidInput
+	}
 	nextUnitID := strings.TrimSpace(input.UnitID)
 	nextTaxRateID := strings.TrimSpace(input.TaxRateID)
 	if nextUnitID != material.UnitID || nextTaxRateID != material.TaxRateID {
@@ -110,6 +125,7 @@ func (s *MaterialService) Update(ctx context.Context, id string, input MaterialI
 	material.UnitID = nextUnitID
 	material.TaxRateID = nextTaxRateID
 	material.Barcode = strings.TrimSpace(input.Barcode)
+	material.ShelfLifeDays = input.ShelfLifeDays
 	material.UpdatedBy = userID
 
 	if err := s.repo.Update(ctx, filter, material); err != nil {
