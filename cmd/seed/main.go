@@ -81,6 +81,7 @@ var permissions = []struct {
 	{"inventory.reservation.write", "管理库存预留", "inventory", "api"},
 	{"inventory.alert.read", "查看库存预警", "inventory", "api"},
 	{"inventory.alert.write", "管理库存预警", "inventory", "api"},
+	{"inventory.batch.read", "查看批次与序列号", "inventory", "api"},
 	{"sales.order.read", "查看销售订单", "sales", "api"},
 	{"sales.order.write", "管理销售订单", "sales", "api"},
 	{"sales.order.approve", "审批销售订单", "sales", "api"},
