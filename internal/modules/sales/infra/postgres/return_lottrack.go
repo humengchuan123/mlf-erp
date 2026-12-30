@@ -161,13 +161,14 @@ func loadShipmentLineBatchRemaining(
 	tx pgx.Tx,
 	tenantID, shipmentLineID string,
 ) ([]returnableBatch, error) {
+	// Expiry/batch_no are taken from the original shipment transaction snapshot
+	// and allocation_seq preserves the original FEFO/FIFO allocation order.
 	rows, err := tx.Query(ctx, `
 		SELECT t.batch_id::text, t.batch_no, t.expiry_date, t.quantity::text
 		FROM erp.inventory_batch_transactions t
-		JOIN erp.inventory_batches b ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
 		WHERE t.tenant_id = $1 AND t.original_line_id = $2
 		  AND t.biz_type = 'sales_shipment' AND t.direction = 'out'
-		ORDER BY b.expiry_date ASC NULLS LAST, b.created_at ASC, b.id ASC`,
+		ORDER BY t.allocation_seq ASC, t.occurred_at ASC, t.id ASC`,
 		tenantID, shipmentLineID,
 	)
 	if err != nil {

@@ -621,7 +621,7 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 			return fmt.Errorf("insert inventory transaction: %w", err)
 		}
 
-		for _, allocation := range line.BatchAllocations {
+		for allocationSeq, allocation := range line.BatchAllocations {
 			tag, batchErr := tx.Exec(ctx, `
 				UPDATE erp.inventory_batch_balances
 				SET on_hand = on_hand - $5, updated_at = now()
@@ -640,19 +640,20 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 				INSERT INTO erp.inventory_batch_transactions (
 					id, tenant_id, org_id, warehouse_id, material_id, batch_id, batch_no, expiry_date,
 					direction, biz_type, biz_id, biz_code, biz_date, line_id, original_line_id,
-					quantity, occurred_at, created_by
-				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'out','sales_shipment',$9,$10,$11,$12,$12,$13,
+					allocation_seq, quantity, occurred_at, created_by
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'out','sales_shipment',$9,$10,$11,$12,$12,$15,$13,
 				          ($11::date + time '12:00'),$14)`,
 				uuid.NewString(), shipment.TenantID, shipment.OrgID, shipment.WarehouseID,
 				line.MaterialID, allocation.BatchID, allocation.BatchNo,
 				nullableLotDate(allocation.ExpiryDate), shipment.ID, shipment.Code,
 				shipment.ShipmentDate, line.ID, allocation.Quantity.String(), shipment.CreatedBy,
+				allocationSeq,
 			); batchErr != nil {
 				return fmt.Errorf("insert inventory batch transaction: %w", batchErr)
 			}
 		}
 		if plan := lotPlans[line.ID]; plan != nil {
-			for _, serial := range plan.serials {
+			for serialSeq, serial := range plan.serials {
 				tag, serialErr := tx.Exec(ctx, `
 					UPDATE erp.inventory_serials
 					SET status = 'shipped', warehouse_id = NULL, updated_at = now()
@@ -669,12 +670,13 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 					INSERT INTO erp.inventory_serial_events (
 						id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
 						event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
-						occurred_at, created_by
+						serial_seq, occurred_at, created_by
 					) VALUES ($1,$2,$3,$4,$5,$6,$7,'sales_shipment',$8,$9,$10,$11,$11,
-					          ($10::date + time '12:00'),$12)`,
+					          $13,($10::date + time '12:00'),$12)`,
 					uuid.NewString(), shipment.TenantID, serial.ID, serial.SerialNo,
 					line.MaterialID, nullableUUID(serial.BatchID), shipment.WarehouseID,
 					shipment.ID, shipment.Code, shipment.ShipmentDate, line.ID, shipment.CreatedBy,
+					serialSeq,
 				); serialErr != nil {
 					return fmt.Errorf("insert inventory serial event: %w", serialErr)
 				}
@@ -973,10 +975,9 @@ func loadShipmentLineLots(
 	batchRows, err := q.Query(ctx, `
 		SELECT t.line_id::text, t.batch_id::text, t.batch_no, t.expiry_date, t.quantity::text
 		FROM erp.inventory_batch_transactions t
-		JOIN erp.inventory_batches b ON b.tenant_id = t.tenant_id AND b.id = t.batch_id
 		WHERE t.tenant_id = $1 AND t.biz_id = $2
 		  AND t.biz_type = 'sales_shipment' AND t.direction = 'out'
-		ORDER BY b.expiry_date ASC NULLS LAST, b.created_at ASC, b.id ASC`,
+		ORDER BY t.line_id, t.allocation_seq, t.occurred_at, t.id`,
 		tenantID, shipmentID)
 	if err != nil {
 		return fmt.Errorf("list shipment batch allocations: %w", err)
@@ -1008,9 +1009,8 @@ func loadShipmentLineLots(
 	serialRows, err := q.Query(ctx, `
 		SELECT e.line_id::text, e.serial_no
 		FROM erp.inventory_serial_events e
-		LEFT JOIN erp.inventory_batches b ON b.tenant_id = e.tenant_id AND b.id = e.batch_id
 		WHERE e.tenant_id = $1 AND e.biz_id = $2 AND e.event_type = 'sales_shipment'
-		ORDER BY b.expiry_date ASC NULLS LAST, b.created_at ASC NULLS FIRST, e.serial_no ASC`,
+		ORDER BY e.line_id, e.serial_seq, e.id`,
 		tenantID, shipmentID)
 	if err != nil {
 		return fmt.Errorf("list shipment line serials: %w", err)

@@ -56,6 +56,7 @@
 - `id`, `tenant_id`, `org_id`, `warehouse_id`, `material_id`, `batch_id`, `batch_no`（快照）, `expiry_date`（快照，可空）；
 - `direction in ('in','out')`；`biz_type in ('purchase_receipt','sales_shipment','sales_return','purchase_return')`；
 - `biz_id`, `biz_code`, `biz_date date`；`line_id`（本业务行 ID：收货行/发货行/退货行）；`original_line_id`（原始收货行或发货行 ID，便于退货按原批次分摊与追溯）；
+- `allocation_seq integer NOT NULL DEFAULT 0`（同一业务行内批次分配顺序；销售发货按 FEFO/FIFO 分配顺序写入，销售退货按此顺序恢复原批次）；
 - `quantity numeric(19,6) > 0`, `occurred_at`（单据日期 12:00）, `created_by`, `created_at`。
 - FK `(tenant_id, batch_id)` -> batches；索引 `(tenant_id, batch_id, occurred_at)`、`(tenant_id, line_id)`、`(tenant_id, original_line_id)`、`(tenant_id, biz_id)`。
 
@@ -68,7 +69,7 @@
 
 `erp.inventory_serial_events`（序列号生命周期流水）：
 
-- `id`, `tenant_id`, `serial_id`, `serial_no`, `material_id`, `batch_id NULL`, `warehouse_id`, `event_type in ('purchase_receipt','sales_shipment','sales_return','purchase_return')`, `biz_id`, `biz_code`, `biz_date`, `line_id`, `original_line_id`, `occurred_at`, `created_by`, `created_at`。
+- `id`, `tenant_id`, `serial_id`, `serial_no`, `material_id`, `batch_id NULL`, `warehouse_id`, `event_type in ('purchase_receipt','sales_shipment','sales_return','purchase_return')`, `biz_id`, `biz_code`, `biz_date`, `line_id`, `original_line_id`, `serial_seq integer NOT NULL DEFAULT 0`（同一业务行内序列号顺序，用于列表/详情回放请求或选择顺序）, `occurred_at`, `created_by`, `created_at`。
 - FK `(tenant_id, serial_id)` -> serials ON DELETE CASCADE；索引 `(tenant_id, serial_id, occurred_at)`、`(tenant_id, line_id)`、`(tenant_id, biz_id)`。
 
 ### 3.4 收货行扩展与权限
@@ -173,7 +174,7 @@
 
 ### 6.3 `GET /api/v1/inventory/traceability`
 
-- 权限同上。查询参数：`batch_id` 或 `serial_no`（必须且只能提供一个，否则 400 `BAD_REQUEST`）；不存在 404 `NOT_FOUND`。
+- 权限同上。查询参数：`batch_id` 或 `serial_no`（必须且只能提供一个，否则 400 `BAD_REQUEST`）；可选 `material_id`（仅用于 `serial_no` 查询消歧：序列号按物料唯一，未提供且多个物料存在相同序列号时返回 400 `BAD_REQUEST`）；不存在 404 `NOT_FOUND`。
 - 返回：
   - `batch`: 批次信息（`batch_id`,`material_id`,`material_code`,`material_name`,`batch_no`,`production_date`,`expiry_date`,`status`,`created_at`）或 `null`；
   - `serial`: 序列号信息（`id`,`material_id`,`material_code`,`material_name`,`batch_id`,`batch_no`,`serial_no`,`status`,`warehouse_id`,`warehouse_name`,`created_at`,`updated_at`）或 `null`；

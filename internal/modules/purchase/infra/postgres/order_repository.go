@@ -418,7 +418,7 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 				return fmt.Errorf("insert inventory batch transaction: %w", err)
 			}
 		}
-		for _, serialNo := range line.Serials {
+		for serialSeq, serialNo := range line.Serials {
 			serialID := uuid.NewString()
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO erp.inventory_serials (
@@ -436,12 +436,13 @@ func (r *Repository) Receive(ctx context.Context, filter scope.Filter, receipt *
 				INSERT INTO erp.inventory_serial_events (
 					id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
 					event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
-					occurred_at, created_by
+					serial_seq, occurred_at, created_by
 				) VALUES ($1,$2,$3,$4,$5,$6,$7,'purchase_receipt',$8,$9,$10,$11,$11,
-				          ($10::date + time '12:00'),$12)`,
+				          $13,($10::date + time '12:00'),$12)`,
 				uuid.NewString(), receipt.TenantID, serialID, serialNo, line.MaterialID,
 				nullableUUID(line.BatchID), receipt.WarehouseID,
 				receipt.ID, receipt.Code, receipt.ReceiptDate, line.ID, receipt.CreatedBy,
+				serialSeq,
 			); err != nil {
 				return fmt.Errorf("insert inventory serial event: %w", err)
 			}
@@ -728,7 +729,7 @@ func loadReceiptLineSerials(
 		SELECT line_id::text, serial_no
 		FROM erp.inventory_serial_events
 		WHERE tenant_id = $1 AND biz_id = $2 AND event_type = 'purchase_receipt'
-		ORDER BY occurred_at, id`, tenantID, receiptID)
+		ORDER BY line_id, serial_seq, id`, tenantID, receiptID)
 	if err != nil {
 		return fmt.Errorf("list receipt line serials: %w", err)
 	}

@@ -692,6 +692,7 @@ assertFile('apps/web/src/views/inventory/BatchTraceView.vue', [
   'traceMode',
   'traceBatchID',
   'traceSerialNo',
+  'traceMaterialID',
   'traceResult',
   'movements',
   'eventTypeLabel',

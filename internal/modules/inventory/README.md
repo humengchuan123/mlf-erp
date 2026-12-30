@@ -294,7 +294,7 @@
 |---|---|---|---|
 | GET | `/api/v1/inventory/batches` | `inventory.batch.read` | 批次库存余额；筛选 `material_id`、`warehouse_id`、`keyword`、`expired`（true/false）、`expiry_before`（YYYY-MM-DD，`expiry_date <=`）；按 `expiry_date ASC NULLS LAST, batch_no, warehouse code` 排序；返回 `batch_id/tenant_id/material_id/material_code/material_name/batch_no/production_date/expiry_date/status/warehouse_id/warehouse_name/on_hand(6位)/expired/created_at/updated_at`；按仓库组织数据范围过滤 |
 | GET | `/api/v1/inventory/serials` | `inventory.batch.read` | 序列号列表；筛选 `material_id`、`warehouse_id`、`batch_id`、`status`（`in_stock/shipped/returned_to_supplier`）、`keyword`；按 `serial_no` 排序；`batch_id/batch_no/warehouse_id` 可为 `null`，`warehouse_name` 空串；按物料组织数据范围过滤 |
-| GET | `/api/v1/inventory/traceability` | `inventory.batch.read` | `batch_id` 与 `serial_no` 必须且只能提供一个（否则 400 `BAD_REQUEST`，不存在 404 `NOT_FOUND`）；返回 `batch`/`serial` 信息与按 `occurred_at ASC, id ASC` 排序的 `movements`（`source`、`event_type`、`direction`、仓库、数量 6 位、批次/到期日、序列号、`biz_id/biz_code/biz_date`、`line_id/original_line_id`、`occurred_at`） |
+| GET | `/api/v1/inventory/traceability` | `inventory.batch.read` | `batch_id` 与 `serial_no` 必须且只能提供一个（否则 400 `BAD_REQUEST`，不存在 404 `NOT_FOUND`）；`serial_no` 查询可选 `material_id` 消歧（序列号按物料唯一；未提供且多物料命中同一序列号时返回 400 `BAD_REQUEST`）；返回 `batch`/`serial` 信息与按 `occurred_at ASC, id ASC` 排序的 `movements`（`source`、`event_type`、`direction`、仓库、数量 6 位、批次/到期日、序列号、`biz_id/biz_code/biz_date`、`line_id/original_line_id`、`occurred_at`） |
 
 - `expired` 以当前 UTC 日期计算：`expiry_date < 今天`；`expired=false` 包含空到期日。
 - 错误码：`BATCH_INVALID`/`SERIAL_INVALID` 400；`BATCH_CONFLICT`、`BATCH_EXPIRED`、`SERIAL_EXISTS`、`SERIAL_UNAVAILABLE`、`INSUFFICIENT_BATCH_STOCK`、`TRACKED_MATERIAL_UNSUPPORTED` 409。

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,8 @@ func prepareShipmentLots(
 ) (map[string]*shipmentLotPlan, error) {
 	shipmentDate := shipment.ShipmentDate.Format("2006-01-02")
 	plans := make(map[string]*shipmentLotPlan, len(shipment.Lines))
+	plannedSerialIDs := make(map[string]struct{}, len(shipment.Lines))
+	plannedBatches := make(map[string]map[string]decimal.Decimal)
 
 	for _, line := range shipment.Lines {
 		tracking := trackingByMaterial[line.MaterialID]
@@ -45,6 +48,11 @@ func prepareShipmentLots(
 				return nil, lottrack.ErrSerialInvalid
 			}
 			line.Serials = nil
+		}
+		materialPlanned := plannedBatches[line.MaterialID]
+		if materialPlanned == nil {
+			materialPlanned = make(map[string]decimal.Decimal)
+			plannedBatches[line.MaterialID] = materialPlanned
 		}
 
 		var selected []shipmentSerial
@@ -60,7 +68,13 @@ func prepareShipmentLots(
 				if !lottrack.QuantityMatchesSerialCount(line.Quantity, len(normalized)) {
 					return nil, lottrack.ErrSerialInvalid
 				}
-				for _, serialNo := range normalized {
+				// Lock explicit serials in a deterministic order to avoid
+				// deadlocks between concurrent shipments, then keep the
+				// caller-provided order for the response and events.
+				lockOrder := append([]string(nil), normalized...)
+				sort.Strings(lockOrder)
+				lockedByNo := make(map[string]shipmentSerial, len(lockOrder))
+				for _, serialNo := range lockOrder {
 					item, lockErr := lockShipmentSerialByNo(
 						ctx, tx, shipment.TenantID, line.MaterialID, serialNo,
 					)
@@ -78,12 +92,21 @@ func prepareShipmentLots(
 							return nil, lottrack.ErrBatchExpired
 						}
 					}
-					selected = append(selected, item.serial)
+					if _, planned := plannedSerialIDs[item.serial.ID]; planned {
+						return nil, lottrack.ErrSerialUnavailable
+					}
+					lockedByNo[serialNo] = item.serial
+				}
+				selected = make([]shipmentSerial, 0, len(normalized))
+				for _, serialNo := range normalized {
+					item := lockedByNo[serialNo]
+					plannedSerialIDs[item.ID] = struct{}{}
+					selected = append(selected, item)
 				}
 				line.Serials = normalized
 			} else {
 				auto, err := selectAutoShipmentSerials(
-					ctx, tx, shipment, line, tracking, shipmentDate,
+					ctx, tx, shipment, line, tracking, shipmentDate, plannedSerialIDs,
 				)
 				if err != nil {
 					return nil, err
@@ -91,6 +114,7 @@ func prepareShipmentLots(
 				selected = auto
 				names := make([]string, 0, len(selected))
 				for _, item := range selected {
+					plannedSerialIDs[item.ID] = struct{}{}
 					names = append(names, item.SerialNo)
 				}
 				line.Serials = names
@@ -100,14 +124,14 @@ func prepareShipmentLots(
 		plan := &shipmentLotPlan{serials: selected}
 		if tracking.BatchManaged {
 			if tracking.SerialManaged {
-				allocations, err := allocateSerialBatches(ctx, tx, shipment, line, selected)
+				allocations, err := allocateSerialBatches(ctx, tx, shipment, line, selected, materialPlanned)
 				if err != nil {
 					return nil, err
 				}
 				plan.allocations = allocations
 			} else {
 				allocations, err := allocateAutoBatches(
-					ctx, tx, shipment, line.MaterialID, line.Quantity, shipmentDate,
+					ctx, tx, shipment, line.MaterialID, line.Quantity, shipmentDate, materialPlanned,
 				)
 				if err != nil {
 					return nil, err
@@ -164,8 +188,12 @@ func selectAutoShipmentSerials(
 	line *domain.ShipmentLine,
 	tracking materialTracking,
 	shipmentDate string,
+	excluded map[string]struct{},
 ) ([]shipmentSerial, error) {
 	need := int(line.Quantity.IntPart())
+	// Excluded rows may appear before the needed rows in FEFO order; fetching
+	// need+len(excluded) rows guarantees enough candidates when available.
+	limit := need + len(excluded)
 	rows, err := tx.Query(ctx, `
 		SELECT s.id::text, s.serial_no, COALESCE(s.batch_id::text, ''),
 		       COALESCE(b.batch_no, ''), b.expiry_date
@@ -178,7 +206,7 @@ func selectAutoShipmentSerials(
 		         b.id ASC NULLS FIRST, s.created_at ASC, s.id ASC
 		LIMIT $5
 		FOR UPDATE OF s`,
-		shipment.TenantID, line.MaterialID, shipment.WarehouseID, shipmentDate, need,
+		shipment.TenantID, line.MaterialID, shipment.WarehouseID, shipmentDate, limit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("select available serials: %w", err)
@@ -195,7 +223,12 @@ func selectAutoShipmentSerials(
 			return nil, fmt.Errorf("scan available serial: %w", scanErr)
 		}
 		item.ExpiryDate = nullableTime(expiry)
-		selected = append(selected, item)
+		if _, planned := excluded[item.ID]; planned {
+			continue
+		}
+		if len(selected) < need {
+			selected = append(selected, item)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate available serials: %w", err)
@@ -229,6 +262,7 @@ func allocateSerialBatches(
 	shipment *domain.Shipment,
 	line *domain.ShipmentLine,
 	serials []shipmentSerial,
+	planned map[string]decimal.Decimal,
 ) ([]domain.BatchAllocation, error) {
 	if len(serials) == 0 {
 		return nil, nil
@@ -263,9 +297,11 @@ func allocateSerialBatches(
 		if err != nil {
 			return nil, fmt.Errorf("lock inventory batch balance: %w", err)
 		}
-		if decimal.RequireFromString(onHandRaw).LessThan(quantity) {
+		available := decimal.RequireFromString(onHandRaw).Sub(planned[batchID])
+		if available.LessThan(quantity) {
 			return nil, lottrack.ErrInsufficientBatchStock
 		}
+		planned[batchID] = planned[batchID].Add(quantity)
 		batch := info[batchID]
 		allocations = append(allocations, domain.BatchAllocation{
 			BatchID:    batchID,
@@ -286,6 +322,7 @@ func allocateAutoBatches(
 	materialID string,
 	quantity decimal.Decimal,
 	shipmentDate string,
+	planned map[string]decimal.Decimal,
 ) ([]domain.BatchAllocation, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT bb.batch_id::text, b.batch_no, b.expiry_date, bb.on_hand::text
@@ -314,7 +351,7 @@ func allocateAutoBatches(
 		if !remaining.IsPositive() {
 			continue
 		}
-		onHand := decimal.RequireFromString(onHandRaw)
+		onHand := decimal.RequireFromString(onHandRaw).Sub(planned[batchID])
 		if !onHand.IsPositive() {
 			continue
 		}
@@ -343,10 +380,17 @@ func allocateAutoBatches(
 		).Scan(&totalRaw); totalErr != nil {
 			return nil, fmt.Errorf("sum inventory batch balances: %w", totalErr)
 		}
-		if decimal.RequireFromString(totalRaw).GreaterThanOrEqual(quantity) {
+		plannedTotal := decimal.Zero
+		for _, value := range planned {
+			plannedTotal = plannedTotal.Add(value)
+		}
+		if decimal.RequireFromString(totalRaw).Sub(plannedTotal).GreaterThanOrEqual(quantity) {
 			return nil, lottrack.ErrBatchExpired
 		}
 		return nil, lottrack.ErrInsufficientBatchStock
+	}
+	for _, allocation := range allocations {
+		planned[allocation.BatchID] = planned[allocation.BatchID].Add(allocation.Quantity)
 	}
 	return allocations, nil
 }

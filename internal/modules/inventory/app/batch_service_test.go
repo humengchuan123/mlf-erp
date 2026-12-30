@@ -17,6 +17,7 @@ type stubBatchRepo struct {
 	traceSerialCalls int
 	lastBatchID      string
 	lastSerialNo     string
+	lastMaterialID   string
 }
 
 func (r *stubBatchRepo) ListBatches(
@@ -42,10 +43,11 @@ func (r *stubBatchRepo) TraceBatch(
 }
 
 func (r *stubBatchRepo) TraceSerial(
-	_ context.Context, _ scope.Filter, _ string, serialNo string,
+	_ context.Context, _ scope.Filter, _ string, serialNo, materialID string,
 ) (*domain.Traceability, error) {
 	r.traceSerialCalls++
 	r.lastSerialNo = serialNo
+	r.lastMaterialID = materialID
 	return &domain.Traceability{}, nil
 }
 
@@ -54,34 +56,36 @@ func TestBatchServiceTraceabilitySelectorValidation(t *testing.T) {
 	svc := NewBatchService(repo)
 	ctx := inventoryOpsTestContext()
 	batchID := "11111111-1111-1111-1111-111111111111"
+	materialID := "22222222-2222-2222-2222-222222222222"
 
 	invalid := []struct {
-		batchID, serialNo string
+		batchID, serialNo, materialID string
 	}{
-		{"", ""},
-		{"not-a-uuid", ""},
-		{batchID, "SN-1"},
+		{"", "", ""},
+		{"not-a-uuid", "", ""},
+		{batchID, "SN-1", ""},
+		{"", "SN-1", "bad-material"},
 	}
 	for _, tt := range invalid {
-		if _, err := svc.Traceability(ctx, tt.batchID, tt.serialNo); !errors.Is(err, domain.ErrInvalidInput) {
-			t.Fatalf("Traceability(%q, %q) error = %v, want ErrInvalidInput", tt.batchID, tt.serialNo, err)
+		if _, err := svc.Traceability(ctx, tt.batchID, tt.serialNo, tt.materialID); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("Traceability(%q, %q, %q) error = %v, want ErrInvalidInput", tt.batchID, tt.serialNo, tt.materialID, err)
 		}
 	}
 	if repo.traceBatchCalls != 0 || repo.traceSerialCalls != 0 {
 		t.Fatalf("repo called on invalid selector: batch=%d serial=%d", repo.traceBatchCalls, repo.traceSerialCalls)
 	}
 
-	if _, err := svc.Traceability(ctx, " "+batchID+" ", ""); err != nil {
+	if _, err := svc.Traceability(ctx, " "+batchID+" ", "", ""); err != nil {
 		t.Fatalf("TraceBatch error = %v", err)
 	}
 	if repo.traceBatchCalls != 1 || repo.lastBatchID != batchID {
 		t.Fatalf("TraceBatch calls=%d id=%q", repo.traceBatchCalls, repo.lastBatchID)
 	}
-	if _, err := svc.Traceability(ctx, "", " SN-1 "); err != nil {
+	if _, err := svc.Traceability(ctx, "", " SN-1 ", materialID); err != nil {
 		t.Fatalf("TraceSerial error = %v", err)
 	}
-	if repo.traceSerialCalls != 1 || repo.lastSerialNo != "SN-1" {
-		t.Fatalf("TraceSerial calls=%d serial=%q", repo.traceSerialCalls, repo.lastSerialNo)
+	if repo.traceSerialCalls != 1 || repo.lastSerialNo != "SN-1" || repo.lastMaterialID != materialID {
+		t.Fatalf("TraceSerial calls=%d serial=%q material=%q", repo.traceSerialCalls, repo.lastSerialNo, repo.lastMaterialID)
 	}
 }
 

@@ -153,7 +153,7 @@ tax      = gross - net
 - 采购退货行可选 `serials`：序列号管理必填且数量等于整数退货数量；序列号须在库、当前仓、物料匹配且最近事件为原收货行 `purchase_receipt`，否则 409 `SERIAL_UNAVAILABLE`；批次管理按原收货行 `batch_id` 锁定批次余额并扣减（`on_hand >= qty` 否则 409 `INSUFFICIENT_BATCH_STOCK`，过期批次允许退回），写 `out/purchase_return` 批次流水（`line_id=退货行`、`original_line_id=原收货行`）；序列号置 `returned_to_supplier` 并写 `purchase_return` 事件。退货响应行返回 `serials`。
 - 退货事务先按物料排序锁定聚合库存余额，再锁定序列号/批次余额，与发货事务锁顺序一致；跟踪物料仍受盘点冻结与成本期间关闭约束，失败整体回滚。
 - 审批载荷 `receiptApprovalLine`/`purchaseReturnApprovalLine` 增加 `batch_no/production_date/expiry_date/serials`（`omitempty` 兼容旧载荷），审批执行复用同一仓储逻辑。
-- 采购退货仍先校验 `OVER_RETURN`（原收货行可退数量）与聚合库存/成本，再校验批次可扣减量；成本计算、凭证和贷项规则不变。接口测试见 `pnpm test:api:stage4d2`。
+- 校验顺序：`BuildReturnLines` 先校验原收货行与 `OVER_RETURN`；事务内按物料排序锁定聚合库存余额后执行批次/序列号校验（含 `INSUFFICIENT_BATCH_STOCK`/`SERIAL_UNAVAILABLE`），随后写退货单/行与 `returned_qty`，再校验聚合 `INSUFFICIENT_STOCK` 与成本（`COST_VALUATION_NEGATIVE`/`COST_VARIANCE_RESIDUAL`）；因此批次不足可能先于聚合库存/成本错误返回。成本计算、凭证和贷项规则不变。接口测试见 `pnpm test:api:stage4d2`。
 
 ## 状态机
 

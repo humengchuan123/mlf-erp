@@ -483,7 +483,7 @@ export const inventoryApi = {
   serials(params: { material_id?: string; warehouse_id?: string; batch_id?: string; status?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventorySerial>> {
     return api.get<Paged<InventorySerial>>(`/inventory/serials${queryString(params)}`)
   },
-  traceability(params: { batch_id?: string; serial_no?: string }): Promise<InventoryTraceability> {
+  traceability(params: { batch_id?: string; serial_no?: string; material_id?: string }): Promise<InventoryTraceability> {
     return api.get<InventoryTraceability>(`/inventory/traceability${queryString(params)}`)
   },
   costAdjustments(params: { date_from?: string; date_to?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<CostAdjustment>> {

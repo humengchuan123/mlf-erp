@@ -210,15 +210,17 @@ func (r *BatchRepository) TraceBatch(
 func (r *BatchRepository) TraceSerial(
 	ctx context.Context,
 	filter scope.Filter,
-	tenantID, serialNo string,
+	tenantID, serialNo, materialID string,
 ) (*domain.Traceability, error) {
 	args := []any{tenantID, serialNo}
 	where := "s.tenant_id = $1 AND s.serial_no = $2"
+	if materialID != "" {
+		args = append(args, materialID)
+		where += fmt.Sprintf(" AND s.material_id = $%d", len(args))
+	}
 	where, args = appendOrgScope(where, args, "m", filter)
 
-	serial := &domain.TraceSerialInfo{}
-	var batchID, batchNo, warehouseID sql.NullString
-	err := r.db.QueryRow(ctx, `
+	rows, err := r.db.Query(ctx, `
 		SELECT s.id::text, s.material_id::text, m.code, m.name,
 		       s.batch_id::text, b.batch_no, s.serial_no, s.status,
 		       s.warehouse_id::text, COALESCE(w.name, ''), s.created_at, s.updated_at
@@ -226,21 +228,42 @@ func (r *BatchRepository) TraceSerial(
 		JOIN erp.materials m ON m.tenant_id = s.tenant_id AND m.id = s.material_id
 		LEFT JOIN erp.inventory_batches b ON b.tenant_id = s.tenant_id AND b.id = s.batch_id
 		LEFT JOIN erp.warehouses w ON w.tenant_id = s.tenant_id AND w.id = s.warehouse_id
-		WHERE `+where, args...,
-	).Scan(
-		&serial.ID, &serial.MaterialID, &serial.MaterialCode, &serial.MaterialName,
-		&batchID, &batchNo, &serial.SerialNo, &serial.Status,
-		&warehouseID, &serial.WarehouseName, &serial.CreatedAt, &serial.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, domain.ErrNotFound
-	}
+		WHERE `+where+`
+		ORDER BY s.material_id, s.id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load inventory serial: %w", err)
 	}
-	serial.BatchID = nullableStringPtr(batchID)
-	serial.BatchNo = nullableStringPtr(batchNo)
-	serial.WarehouseID = nullableStringPtr(warehouseID)
+	candidates := make([]domain.TraceSerialInfo, 0, 2)
+	for rows.Next() {
+		var item domain.TraceSerialInfo
+		var batchID, batchNo, warehouseID sql.NullString
+		if scanErr := rows.Scan(
+			&item.ID, &item.MaterialID, &item.MaterialCode, &item.MaterialName,
+			&batchID, &batchNo, &item.SerialNo, &item.Status,
+			&warehouseID, &item.WarehouseName, &item.CreatedAt, &item.UpdatedAt,
+		); scanErr != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan inventory serial: %w", scanErr)
+		}
+		item.BatchID = nullableStringPtr(batchID)
+		item.BatchNo = nullableStringPtr(batchNo)
+		item.WarehouseID = nullableStringPtr(warehouseID)
+		candidates = append(candidates, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate inventory serials: %w", err)
+	}
+	rows.Close()
+	if len(candidates) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	if len(candidates) > 1 {
+		// Serial numbers are unique per material; without material_id the
+		// selector is ambiguous when multiple materials share the same serial.
+		return nil, domain.ErrInvalidInput
+	}
+	serial := &candidates[0]
 
 	var batch *domain.TraceBatchInfo
 	if serial.BatchID != nil {

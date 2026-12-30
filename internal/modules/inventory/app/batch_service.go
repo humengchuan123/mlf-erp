@@ -85,11 +85,17 @@ func (s *BatchService) ListSerials(
 	})
 }
 
-func (s *BatchService) Traceability(ctx context.Context, batchID, serialNo string) (*domain.Traceability, error) {
+func (s *BatchService) Traceability(ctx context.Context, batchID, serialNo, materialID string) (*domain.Traceability, error) {
 	batchID = strings.TrimSpace(batchID)
 	serialNo = strings.TrimSpace(serialNo)
+	materialID = strings.TrimSpace(materialID)
 	if (batchID == "" && serialNo == "") || (batchID != "" && serialNo != "") {
 		return nil, domain.ErrInvalidInput
+	}
+	if materialID != "" {
+		if _, err := uuid.Parse(materialID); err != nil {
+			return nil, domain.ErrInvalidInput
+		}
 	}
 	tenantID := tenantIDFrom(ctx)
 	filter := scope.FromActor(ctx, tenantID)
@@ -99,5 +105,5 @@ func (s *BatchService) Traceability(ctx context.Context, batchID, serialNo strin
 		}
 		return s.repo.TraceBatch(ctx, filter, tenantID, batchID)
 	}
-	return s.repo.TraceSerial(ctx, filter, tenantID, serialNo)
+	return s.repo.TraceSerial(ctx, filter, tenantID, serialNo, materialID)
 }

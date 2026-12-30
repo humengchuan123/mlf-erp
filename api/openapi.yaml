@@ -1752,7 +1752,7 @@ paths:
   /inventory/traceability:
     get:
       summary: Trace a batch or serial number from receipt through shipment and returns
-      description: Requires inventory.batch.read. Provide exactly one of batch_id or serial_no.
+      description: Requires inventory.batch.read. Provide exactly one of batch_id or serial_no. Optional material_id disambiguates serial_no values shared by multiple materials; an ambiguous serial_no without it returns 400 BAD_REQUEST.
       parameters:
         - in: query
           name: batch_id
@@ -1763,6 +1763,11 @@ paths:
           name: serial_no
           schema:
             type: string
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
           description: OK

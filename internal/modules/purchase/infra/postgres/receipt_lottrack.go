@@ -147,23 +147,26 @@ func resolveReceiptBatch(
 		).Scan(&batchID, &productionDate, &expiryDate, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			batchID = uuid.NewString()
-			_, insertErr := tx.Exec(ctx, `
+			tag, insertErr := tx.Exec(ctx, `
 				INSERT INTO erp.inventory_batches (
 					id, tenant_id, material_id, batch_no, production_date, expiry_date,
 					status, created_by
-				) VALUES ($1,$2,$3,$4,$5,$6,'active',$7)`,
+				) VALUES ($1,$2,$3,$4,$5,$6,'active',$7)
+				ON CONFLICT (tenant_id, material_id, batch_no) DO NOTHING`,
 				batchID, receipt.TenantID, group.materialID, group.batchNo,
 				nullableDate(group.productionDate), nullableDate(group.expiryDate),
 				receipt.CreatedBy,
 			)
-			if insertErr == nil {
+			if insertErr != nil {
+				return fmt.Errorf("insert inventory batch: %w", mapDBError(insertErr))
+			}
+			if tag.RowsAffected() == 1 {
 				group.batchID = batchID
 				return nil
 			}
-			if isUniqueViolation(insertErr) {
-				continue
-			}
-			return fmt.Errorf("insert inventory batch: %w", mapDBError(insertErr))
+			// Another transaction created the batch first; retry the locked
+			// lookup in a fresh statement without aborting this transaction.
+			continue
 		}
 		if err != nil {
 			return fmt.Errorf("lock inventory batch: %w", err)

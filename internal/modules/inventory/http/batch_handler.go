@@ -188,6 +188,7 @@ func (h *BatchHandler) traceability(c *gin.Context) {
 		c.Request.Context(),
 		c.Query("batch_id"),
 		c.Query("serial_no"),
+		c.Query("material_id"),
 	)
 	if err != nil {
 		h.handleError(c, err)

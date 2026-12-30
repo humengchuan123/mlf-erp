@@ -135,6 +135,6 @@ type BatchRepository interface {
 	TraceSerial(
 		ctx context.Context,
 		filter scope.Filter,
-		tenantID, serialNo string,
+		tenantID, serialNo, materialID string,
 	) (*Traceability, error)
 }

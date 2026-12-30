@@ -47,7 +47,11 @@ func TestStage4D2(t *testing.T) {
 	vat0ID := text(vat0, "id")
 
 	t.Run("material tracking flags validation and legacy flow", func(t *testing.T) {
-		plain := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-PL", false, false, 0)
+		// Omitting tracking fields on creation must default to false/false/0.
+		plain := admin.mustPost("/masterdata/materials", map[string]any{
+			"code": stage4BUnique("4D2-PL"), "name": "Stage 4D2 4D2-PL",
+			"unit_id": unitID, "tax_rate_id": vat0ID,
+		}, http.StatusCreated)
 		stage4D2ExpectMaterialFlags(t, plain, false, false, 0)
 		plainID := text(plain, "id")
 
@@ -340,6 +344,15 @@ func TestStage4D2(t *testing.T) {
 			t.Fatalf("early batch trace movements missing receipt/shipment: %v", movements)
 		}
 
+		// Another shipment exhausts the later batch and falls through to the
+		// no-expiry batch, which must sort last in FEFO order.
+		so2ID, so2LineID := stage4D2SalesOrder(t, admin, customerID, whID, matID, vat0ID, "6", "20", "4d2 fefo null expiry last")
+		shipment2 := stage4D2ShipOK(t, admin, so2ID, so2LineID, "6", nil)
+		stage4D2AssertAllocations(t, "FEFO null-last allocations", stage4D2Lines(t, shipment2)[0], map[string]float64{lateBatch: 4, noExpBatch: 2})
+		stage4D1ExpectBalance(t, admin, whID, matID, 0, 0, 0)
+		stage4D2AssertBatchOnHand(t, admin, matID, lateBatch, 0)
+		stage4D2AssertBatchOnHand(t, admin, matID, noExpBatch, 0)
+
 		// Expired batches are never auto-allocated; if only expired stock covers
 		// the quantity the request fails with BATCH_EXPIRED.
 		expWh, _ := stage4D1Warehouse(t, admin, "4D2-EXP")
@@ -475,6 +488,28 @@ func TestStage4D2(t *testing.T) {
 			t.Fatalf("unavailable serial order shipped_qty = %v, want 0", got)
 		}
 		stage4D1ExpectBalance(t, admin, whID, matID, 1, 0, 1)
+
+		// A serial in another warehouse is in stock but unavailable for this shipment.
+		wwWh1, _ := stage4D1Warehouse(t, admin, "4D2-WW-A")
+		wwWh2, _ := stage4D1Warehouse(t, admin, "4D2-WW-B")
+		wwMat := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-WW-M", true, true, 0)
+		wwMatID := text(wwMat, "id")
+		wwSerial1 := stage4BUnique("4D2WW1")
+		wwSerial2 := stage4BUnique("4D2WW2")
+		stage4D2CreateSerialStock(t, admin, supplierID, wwWh1, wwMatID, vat0ID, stage4BUnique("B-WW1"), []string{wwSerial1})
+		stage4D2CreateSerialStock(t, admin, supplierID, wwWh2, wwMatID, vat0ID, stage4BUnique("B-WW2"), []string{wwSerial2})
+		wwOrder, wwLine := stage4D2SalesOrder(t, admin, customerID, wwWh1, wwMatID, vat0ID, "1", "20", "4d2 wrong warehouse serial")
+		admin.expectError(http.MethodPost, "/sales/orders/"+wwOrder+"/ship",
+			stage4D2ShipBody(wwLine, "1", []string{wwSerial2}), http.StatusConflict, "SERIAL_UNAVAILABLE")
+		stage4D1ExpectBalance(t, admin, wwWh1, wwMatID, 1, 0, 1)
+		stage4D1ExpectBalance(t, admin, wwWh2, wwMatID, 1, 0, 1)
+		wwDetail := admin.mustGet("/sales/orders/"+wwOrder, http.StatusOK)
+		if got := number(t, stage4D2Lines(t, wwDetail)[0], "shipped_qty"); got != 0 {
+			t.Fatalf("wrong warehouse serial order shipped_qty = %v, want 0", got)
+		}
+		if row := stage4D2FindSerialRow(t, admin, wwMatID, wwSerial2); text(row, "status") != "in_stock" || text(row, "warehouse_id") != wwWh2 {
+			t.Fatalf("wrong warehouse serial changed state: %v", row)
+		}
 
 		// Sales return restores serials and original batch.
 		autoShipmentID := text(autoShipment, "id")
@@ -635,6 +670,156 @@ func TestStage4D2(t *testing.T) {
 				t.Fatalf("serial-only movement = %v", movement)
 			}
 		}
+		// Serial-only returns restore the serial and then mark it returned to supplier.
+		soReturn := stage4D2SalesReturnOK(t, admin, text(soShipment, "id"), text(soShipLine, "id"), "1", []string{soSerial})
+		stage4D2AssertSet(t, "serial-only sales return serials", stage4D2StringList(t, stage4D2Lines(t, soReturn)[0], "serials"), soSerial)
+		stage4D1ExpectBalance(t, admin, soWh, soMatID, 1, 0, 1)
+		soReturnedRow := stage4D2FindSerialRow(t, admin, soMatID, soSerial)
+		if text(soReturnedRow, "status") != "in_stock" || text(soReturnedRow, "warehouse_id") != soWh || soReturnedRow["batch_id"] != nil {
+			t.Fatalf("serial-only after sales return = %v", soReturnedRow)
+		}
+		soFinalRow := stage4D2FindSerialRow(t, admin, soMatID, soSerial)
+		if text(soFinalRow, "status") != "in_stock" || text(soFinalRow, "warehouse_id") != soWh || soFinalRow["batch_id"] != nil {
+			t.Fatalf("serial-only after sales return = %v", soFinalRow)
+		}
+		soFinalTrace := stage4D2TraceSerial(t, admin, soSerial)
+		if soFinalTrace["batch"] != nil {
+			t.Fatalf("serial-only final trace batch = %v, want null", soFinalTrace["batch"])
+		}
+		soFinalMovements := stage4D2TraceMovements(t, soFinalTrace)
+		if len(soFinalMovements) != 3 {
+			t.Fatalf("serial-only final movements = %d, want 3: %v", len(soFinalMovements), soFinalMovements)
+		}
+		soFinalCounts := map[string]int{}
+		for _, movement := range soFinalMovements {
+			if movement["batch_id"] != nil || movement["batch_no"] != nil || movement["expiry_date"] != nil ||
+				text(movement, "serial_no") != soSerial || text(movement, "quantity") != "1.000000" {
+				t.Fatalf("serial-only final movement = %v", movement)
+			}
+			soFinalCounts[text(movement, "event_type")+":"+text(movement, "direction")]++
+		}
+		if soFinalCounts["purchase_receipt:in"] != 1 || soFinalCounts["sales_shipment:out"] != 1 || soFinalCounts["sales_return:in"] != 1 {
+			t.Fatalf("serial-only final movement counts = %v", soFinalCounts)
+		}
+		// A second untouched serial-only unit can be returned to the supplier.
+		soSerial2 := stage4BUnique("4D2SO2")
+		soPO2, soPOLine2 := stage4D2PurchaseOrder(t, admin, supplierID, soWh, soMatID, vat0ID, "1", "5", "4d2 serial only purchase return")
+		soReceipt2 := stage4D2ReceiveOK(t, admin, soPO2, soPOLine2, "1", "", "", "", []string{soSerial2})
+		stage4D1ExpectBalance(t, admin, soWh, soMatID, 2, 0, 2)
+		soPR := stage4D2PurchaseReturnOK(t, admin, text(soReceipt2, "id"), text(stage4D2Lines(t, soReceipt2)[0], "id"), "1", []string{soSerial2})
+		stage4D2AssertSet(t, "serial-only purchase return serials", stage4D2StringList(t, stage4D2Lines(t, soPR)[0], "serials"), soSerial2)
+		stage4D1ExpectBalance(t, admin, soWh, soMatID, 1, 0, 1)
+		soSerial2Row := stage4D2FindSerialRow(t, admin, soMatID, soSerial2)
+		if text(soSerial2Row, "status") != "returned_to_supplier" || soSerial2Row["warehouse_id"] != nil || soSerial2Row["batch_id"] != nil {
+			t.Fatalf("serial-only second serial after purchase return = %v", soSerial2Row)
+		}
+		soSerial2Trace := stage4D2TraceSerial(t, admin, soSerial2)
+		if soSerial2Trace["batch"] != nil {
+			t.Fatalf("serial-only second serial trace batch = %v, want null", soSerial2Trace["batch"])
+		}
+		soSerial2Movements := stage4D2TraceMovements(t, soSerial2Trace)
+		if len(soSerial2Movements) != 2 {
+			t.Fatalf("serial-only second serial movements = %d, want 2: %v", len(soSerial2Movements), soSerial2Movements)
+		}
+		soSerial2Counts := map[string]int{}
+		for _, movement := range soSerial2Movements {
+			if movement["batch_id"] != nil || movement["batch_no"] != nil || movement["expiry_date"] != nil ||
+				text(movement, "serial_no") != soSerial2 || text(movement, "quantity") != "1.000000" {
+				t.Fatalf("serial-only second serial movement = %v", movement)
+			}
+			soSerial2Counts[text(movement, "event_type")+":"+text(movement, "direction")]++
+		}
+		if soSerial2Counts["purchase_receipt:in"] != 1 || soSerial2Counts["purchase_return:out"] != 1 {
+			t.Fatalf("serial-only second serial movement counts = %v", soSerial2Counts)
+		}
+
+		// Multi-line same-material shipments must not re-plan stock already
+		// allocated by an earlier line in the same request.
+		mlWh, _ := stage4D1Warehouse(t, admin, "4D2-ML")
+		mlMat := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-ML-M", true, false, 0)
+		mlMatID := text(mlMat, "id")
+		mlTag := stage4BUnique("4D2ML")
+		mlBatch1 := mlTag + "-1"
+		mlBatch2 := mlTag + "-2"
+		stage4D2CreateBatchStock(t, admin, supplierID, mlWh, mlMatID, vat0ID, "2", "10", mlBatch1, "", stage4D2DateOffset(10))
+		stage4D2CreateBatchStock(t, admin, supplierID, mlWh, mlMatID, vat0ID, "3", "10", mlBatch2, "", stage4D2DateOffset(30))
+		mlOrderID, mlLineIDs := stage4D2SalesOrderMulti(t, admin, customerID, mlWh, []map[string]any{
+			{"material_id": mlMatID, "quantity": "2", "unit_price": "20", "tax_rate_id": vat0ID},
+			{"material_id": mlMatID, "quantity": "2", "unit_price": "20", "tax_rate_id": vat0ID},
+		}, "4d2 multi-line batch")
+		mlShip := admin.mustPost("/sales/orders/"+mlOrderID+"/ship", map[string]any{
+			"shipment_date": todayUTC(), "remark": "4d2 multi-line batch",
+			"lines": []map[string]any{
+				{"order_line_id": mlLineIDs[0], "quantity": "2"},
+				{"order_line_id": mlLineIDs[1], "quantity": "2"},
+			},
+		}, http.StatusCreated)
+		mlAllocations := map[string]float64{}
+		mlLines := stage4D2Lines(t, mlShip)
+		if len(mlLines) != 2 {
+			t.Fatalf("multi-line batch shipment lines = %d, want 2", len(mlLines))
+		}
+		for _, shipLine := range mlLines {
+			lineAllocs := stage4D2Allocations(t, "multi-line batch", shipLine)
+			lineQty := 0.0
+			for batchNo, qty := range lineAllocs {
+				mlAllocations[batchNo] += qty
+				lineQty += qty
+			}
+			if !nearlyEqual(lineQty, 2) {
+				t.Fatalf("multi-line batch line allocations = %v, want 2 total", lineAllocs)
+			}
+		}
+		if !nearlyEqual(mlAllocations[mlBatch1], 2) || !nearlyEqual(mlAllocations[mlBatch2], 2) {
+			t.Fatalf("multi-line batch combined allocations = %v, want %s=2 %s=2", mlAllocations, mlBatch1, mlBatch2)
+		}
+		stage4D1ExpectBalance(t, admin, mlWh, mlMatID, 1, 0, 1)
+		stage4D2AssertBatchOnHand(t, admin, mlMatID, mlBatch1, 0)
+		stage4D2AssertBatchOnHand(t, admin, mlMatID, mlBatch2, 1)
+
+		mlsWh, _ := stage4D1Warehouse(t, admin, "4D2-MLS")
+		mlsMat := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-MLS-M", true, true, 0)
+		mlsMatID := text(mlsMat, "id")
+		mlsTag := stage4BUnique("4D2MLS")
+		mlsBatch1 := mlsTag + "-1"
+		mlsBatch2 := mlsTag + "-2"
+		mlsSerialA, mlsSerialB, mlsSerialC := mlsTag+"-A", mlsTag+"-B", mlsTag+"-C"
+		stage4D2CreateSerialStock(t, admin, supplierID, mlsWh, mlsMatID, vat0ID, mlsBatch1, []string{mlsSerialA, mlsSerialB})
+		stage4D2CreateSerialStock(t, admin, supplierID, mlsWh, mlsMatID, vat0ID, mlsBatch2, []string{mlsSerialC})
+		mlsOrderID, mlsLineIDs := stage4D2SalesOrderMulti(t, admin, customerID, mlsWh, []map[string]any{
+			{"material_id": mlsMatID, "quantity": "2", "unit_price": "20", "tax_rate_id": vat0ID},
+			{"material_id": mlsMatID, "quantity": "1", "unit_price": "20", "tax_rate_id": vat0ID},
+		}, "4d2 multi-line serial")
+		mlsShip := admin.mustPost("/sales/orders/"+mlsOrderID+"/ship", map[string]any{
+			"shipment_date": todayUTC(), "remark": "4d2 multi-line serial",
+			"lines": []map[string]any{
+				{"order_line_id": mlsLineIDs[0], "quantity": "2"},
+				{"order_line_id": mlsLineIDs[1], "quantity": "1"},
+			},
+		}, http.StatusCreated)
+		mlsLines := stage4D2Lines(t, mlsShip)
+		if len(mlsLines) != 2 {
+			t.Fatalf("multi-line serial shipment lines = %d, want 2", len(mlsLines))
+		}
+		mlsSerials := []string{}
+		mlsAllocations := map[string]float64{}
+		for _, shipLine := range mlsLines {
+			lineSerials := stage4D2StringList(t, shipLine, "serials")
+			if len(lineSerials) != int(number(t, shipLine, "quantity")) {
+				t.Fatalf("multi-line serial line %s serials = %v, want count %v", text(shipLine, "id"), lineSerials, shipLine["quantity"])
+			}
+			mlsSerials = append(mlsSerials, lineSerials...)
+			for batchNo, qty := range stage4D2Allocations(t, "multi-line serial", shipLine) {
+				mlsAllocations[batchNo] += qty
+			}
+		}
+		stage4D2AssertSet(t, "multi-line serial serials", mlsSerials, mlsSerialA, mlsSerialB, mlsSerialC)
+		if !nearlyEqual(mlsAllocations[mlsBatch1], 2) || !nearlyEqual(mlsAllocations[mlsBatch2], 1) {
+			t.Fatalf("multi-line serial allocations = %v, want %s=2 %s=1", mlsAllocations, mlsBatch1, mlsBatch2)
+		}
+		stage4D1ExpectBalance(t, admin, mlsWh, mlsMatID, 0, 0, 0)
+		stage4D2AssertBatchOnHand(t, admin, mlsMatID, mlsBatch1, 0)
+		stage4D2AssertBatchOnHand(t, admin, mlsMatID, mlsBatch2, 0)
 	})
 
 	t.Run("batch sales return and purchase return restoration", func(t *testing.T) {
@@ -756,6 +941,31 @@ func TestStage4D2(t *testing.T) {
 		admin.expectError(http.MethodGet, "/inventory/traceability?batch_id=bad", nil, http.StatusBadRequest, "BAD_REQUEST")
 		admin.expectError(http.MethodGet, "/inventory/traceability?batch_id=11111111-1111-4111-8111-111111111111", nil, http.StatusNotFound, "NOT_FOUND")
 		admin.expectError(http.MethodGet, "/inventory/traceability?serial_no="+url.QueryEscape("NO-SUCH-"+batchNo), nil, http.StatusNotFound, "NOT_FOUND")
+
+		// Serial numbers are unique per material; trace without material_id is
+		// rejected as ambiguous when two materials share the same serial_no.
+		dupSerial := stage4BUnique("4D2DUP")
+		dupMat1 := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-DUP-A", false, true, 0)
+		dupMat2 := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-DUP-B", false, true, 0)
+		dupMat1ID := text(dupMat1, "id")
+		dupMat2ID := text(dupMat2, "id")
+		stage4D2CreateSerialStockNoBatch(t, admin, supplierID, whID, dupMat1ID, vat0ID, dupSerial)
+		stage4D2CreateSerialStockNoBatch(t, admin, supplierID, whID, dupMat2ID, vat0ID, dupSerial)
+		admin.expectError(http.MethodGet, "/inventory/traceability?serial_no="+url.QueryEscape(dupSerial),
+			nil, http.StatusBadRequest, "BAD_REQUEST")
+		traceMat1 := admin.mustGet("/inventory/traceability?serial_no="+url.QueryEscape(dupSerial)+"&material_id="+dupMat1ID, http.StatusOK)
+		if traceMat1["serial"] == nil || text(traceMat1["serial"].(map[string]any), "material_id") != dupMat1ID {
+			t.Fatalf("disambiguated serial trace material 1 = %v", traceMat1)
+		}
+		if movements := stage4D2TraceMovements(t, traceMat1); len(movements) != 1 || text(movements[0], "serial_no") != dupSerial {
+			t.Fatalf("disambiguated serial trace movements 1 = %v", movements)
+		}
+		traceMat2 := admin.mustGet("/inventory/traceability?serial_no="+url.QueryEscape(dupSerial)+"&material_id="+dupMat2ID, http.StatusOK)
+		if traceMat2["serial"] == nil || text(traceMat2["serial"].(map[string]any), "material_id") != dupMat2ID {
+			t.Fatalf("disambiguated serial trace material 2 = %v", traceMat2)
+		}
+		admin.expectError(http.MethodGet, "/inventory/traceability?serial_no="+url.QueryEscape(dupSerial)+"&material_id=11111111-1111-4111-8111-111111111111",
+			nil, http.StatusNotFound, "NOT_FOUND")
 
 		admin.expectError(http.MethodGet, "/inventory/batches?material_id=bad", nil, http.StatusBadRequest, "BAD_REQUEST")
 		admin.expectError(http.MethodGet, "/inventory/batches?expired=maybe", nil, http.StatusBadRequest, "BAD_REQUEST")
@@ -945,11 +1155,20 @@ func TestStage4D2(t *testing.T) {
 		stage4D2ReceiveOK(t, admin, po2, line2, "1", newBatch, "", stage4D2DateOffset(30), nil)
 		stage4D1ExpectBalance(t, admin, freezeWh, freezeMatID, 4, 0, 4)
 
-		// Closed cost period blocks batch receipt until reopened.
+		// Closed cost period blocks batch receipt, shipment and returns until reopened.
 		periodWh, _ := stage4D1Warehouse(t, admin, "4D2-PER")
 		periodMat := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-PER-M", true, false, 0)
 		periodMatID := text(periodMat, "id")
+		periodBatch := stage4BUnique("B-PER")
+		periodBatch2 := stage4BUnique("B-PER2")
+		periodPO1, periodLine1 := stage4D2PurchaseOrder(t, admin, supplierID, periodWh, periodMatID, vat0ID, "2", "10", "4d2 period stock")
+		periodReceipt := stage4D2ReceiveOK(t, admin, periodPO1, periodLine1, "2", periodBatch, "", stage4D2DateOffset(30), nil)
+		periodSO1, periodSOLine1 := stage4D2SalesOrder(t, admin, customerID, periodWh, periodMatID, vat0ID, "1", "20", "4d2 period shipment")
+		periodShipment := stage4D2ShipOK(t, admin, periodSO1, periodSOLine1, "1", nil)
 		periodPO, periodLine := stage4D2PurchaseOrder(t, admin, supplierID, periodWh, periodMatID, vat0ID, "2", "10", "4d2 period order")
+		periodSO2, periodSOLine2 := stage4D2SalesOrder(t, admin, customerID, periodWh, periodMatID, vat0ID, "1", "20", "4d2 period blocked shipment")
+		stage4D1ExpectBalance(t, admin, periodWh, periodMatID, 1, 0, 1)
+
 		period := stage4C2Close(t, admin, year, month)
 		periodID := text(period, "id")
 		if text(period, "status") != "closed" {
@@ -960,14 +1179,26 @@ func TestStage4D2(t *testing.T) {
 			stage4D2ReceiveBody(periodLine, "1", closedBatch, "", stage4D2DateOffset(30), nil),
 			http.StatusConflict, "COST_PERIOD_CLOSED")
 		stage4D2AssertNoBatch(t, admin, periodMatID, closedBatch)
-		if row := stage4D1BalanceMaybe(t, admin, periodWh, periodMatID); row != nil {
-			t.Fatalf("closed period receipt changed balance: %v", row)
+		admin.expectError(http.MethodPost, "/sales/orders/"+periodSO2+"/ship",
+			stage4D2ShipBody(periodSOLine2, "1", nil), http.StatusConflict, "COST_PERIOD_CLOSED")
+		admin.expectError(http.MethodPost, "/sales/shipments/"+text(periodShipment, "id")+"/returns",
+			stage4D2SalesReturnBody(text(stage4D2Lines(t, periodShipment)[0], "id"), "1", nil),
+			http.StatusConflict, "COST_PERIOD_CLOSED")
+		admin.expectError(http.MethodPost, "/purchase/receipts/"+text(periodReceipt, "id")+"/returns",
+			stage4D2PurchaseReturnBody(text(stage4D2Lines(t, periodReceipt)[0], "id"), "1", nil),
+			http.StatusConflict, "COST_PERIOD_CLOSED")
+		stage4D1ExpectBalance(t, admin, periodWh, periodMatID, 1, 0, 1)
+		stage4D2AssertBatchOnHand(t, admin, periodMatID, periodBatch, 1)
+		if detail := admin.mustGet("/sales/orders/"+periodSO2, http.StatusOK); number(t, stage4D2Lines(t, detail)[0], "shipped_qty") != 0 {
+			t.Fatalf("closed period shipment changed order shipped_qty")
 		}
 		reopened := stage4C2Reopen(t, admin, periodID, "stage4d2 period test cleanup")
 		if text(reopened, "status") != "open" {
 			t.Fatalf("cost period reopen = %v", reopened)
 		}
-		stage4D2ReceiveOK(t, admin, periodPO, periodLine, "2", closedBatch, "", stage4D2DateOffset(30), nil)
+		stage4D2ReceiveOK(t, admin, periodPO, periodLine, "2", periodBatch2, "", stage4D2DateOffset(20), nil)
+		stage4D1ExpectBalance(t, admin, periodWh, periodMatID, 3, 0, 3)
+		stage4D2ShipOK(t, admin, periodSO2, periodSOLine2, "1", nil)
 		stage4D1ExpectBalance(t, admin, periodWh, periodMatID, 2, 0, 2)
 
 		// Idempotent receipt/shipment replays do not duplicate batches, ledger or serial events.
@@ -1097,6 +1328,42 @@ func TestStage4D2(t *testing.T) {
 		}
 		if movements := stage4D2TraceMovements(t, stage4D2TraceSerial(t, admin, csSerial)); len(movements) != 2 {
 			t.Fatalf("concurrent serial events = %d, want 2", len(movements))
+		}
+
+		// Concurrent first-time receipts of the same new batch both succeed:
+		// the loser must wait/retry the batch lookup without aborting the tx.
+		crWh, _ := stage4D1Warehouse(t, admin, "4D2-CC-R")
+		crMat := stage4D2CreateMaterial(t, admin, unitID, vat0ID, "4D2-CC-R-M", true, false, 0)
+		crMatID := text(crMat, "id")
+		crBatch := stage4BUnique("B-CCR")
+		crPO1, crLine1 := stage4D2PurchaseOrder(t, admin, supplierID, crWh, crMatID, vat0ID, "1", "10", "4d2 cc receipt 1")
+		crPO2, crLine2 := stage4D2PurchaseOrder(t, admin, supplierID, crWh, crMatID, vat0ID, "1", "10", "4d2 cc receipt 2")
+		receiptResults := stage4D2ConcurrentPosts(t, admin, []stage4D2ShipTask{
+			{
+				path: "/purchase/orders/" + crPO1 + "/receive",
+				body: stage4D2ReceiveBody(crLine1, "1", crBatch, "", stage4D2DateOffset(20), nil),
+				key:  stage4BUnique("4d2-cc-r1"),
+			},
+			{
+				path: "/purchase/orders/" + crPO2 + "/receive",
+				body: stage4D2ReceiveBody(crLine2, "1", crBatch, "", stage4D2DateOffset(20), nil),
+				key:  stage4BUnique("4d2-cc-r2"),
+			},
+		})
+		for _, result := range receiptResults {
+			if result.status != http.StatusCreated || text(result.payload.Data, "id") == "" {
+				t.Fatalf("concurrent first-time batch receipts = %d/%v, want both 201", result.status, result.payload)
+			}
+		}
+		stage4D1ExpectBalance(t, admin, crWh, crMatID, 2, 0, 2)
+		stage4D2AssertBatchOnHand(t, admin, crMatID, crBatch, 2)
+		if rows := listItems(admin, "/inventory/batches?material_id="+crMatID+"&keyword="+url.QueryEscape(crBatch)+"&page_size=50", http.StatusOK); len(rows) != 1 {
+			t.Fatalf("concurrent first-time batch rows = %d, want 1", len(rows))
+		}
+		crTrace := stage4D2TraceBatch(t, admin, text(stage4D2FindBatchRow(t, admin, crMatID, crBatch), "batch_id"))
+		crMovements := stage4D2TraceMovements(t, crTrace)
+		if len(crMovements) != 2 {
+			t.Fatalf("concurrent first-time batch movements = %d, want 2", len(crMovements))
 		}
 	})
 }
@@ -1262,6 +1529,69 @@ func stage4D2CreateBatchStock(t *testing.T, c *client, supplierID, warehouseID, 
 	t.Helper()
 	orderID, lineID := stage4D2PurchaseOrder(t, c, supplierID, warehouseID, materialID, taxID, qty, price, "stage4d2 batch stock "+batchNo)
 	return stage4D2ReceiveOK(t, c, orderID, lineID, qty, batchNo, productionDate, expiryDate, nil)
+}
+
+func stage4D2CreateSerialStock(t *testing.T, c *client, supplierID, warehouseID, materialID, taxID, batchNo string, serials []string) map[string]any {
+	t.Helper()
+	qty := strconv.Itoa(len(serials))
+	orderID, lineID := stage4D2PurchaseOrder(t, c, supplierID, warehouseID, materialID, taxID, qty, "10", "stage4d2 serial stock "+batchNo)
+	return stage4D2ReceiveOK(t, c, orderID, lineID, qty, batchNo, "", stage4D2DateOffset(20), serials)
+}
+
+func stage4D2CreateSerialStockNoBatch(t *testing.T, c *client, supplierID, warehouseID, materialID, taxID, serial string) map[string]any {
+	t.Helper()
+	orderID, lineID := stage4D2PurchaseOrder(t, c, supplierID, warehouseID, materialID, taxID, "1", "10", "stage4d2 serial stock")
+	return stage4D2ReceiveOK(t, c, orderID, lineID, "1", "", "", "", []string{serial})
+}
+
+func stage4D2SalesOrderMulti(t *testing.T, c *client, customerID, warehouseID string, lines []map[string]any, remark string) (string, []string) {
+	t.Helper()
+	order := c.mustPost("/sales/orders", map[string]any{
+		"customer_id":  customerID,
+		"warehouse_id": warehouseID,
+		"order_date":   todayUTC(),
+		"currency":     "CNY",
+		"remark":       remark,
+		"lines":        lines,
+	}, http.StatusCreated)
+	orderID := text(order, "id")
+	c.mustPost("/sales/orders/"+orderID+"/submit", nil, http.StatusOK)
+	c.mustPost("/sales/orders/"+orderID+"/approve", nil, http.StatusOK)
+	detail := c.mustGet("/sales/orders/"+orderID, http.StatusOK)
+	orderLines := stage4D2Lines(t, detail)
+	if len(orderLines) != len(lines) {
+		t.Fatalf("sales order %s lines = %d, want %d", orderID, len(orderLines), len(lines))
+	}
+	ids := make([]string, 0, len(orderLines))
+	for _, line := range orderLines {
+		ids = append(ids, text(line, "id"))
+	}
+	return orderID, ids
+}
+
+func stage4D2Allocations(t *testing.T, label string, line map[string]any) map[string]float64 {
+	t.Helper()
+	raw, ok := line["batches"]
+	if !ok || raw == nil {
+		return map[string]float64{}
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("%s batches = %v is not array", label, raw)
+	}
+	got := map[string]float64{}
+	for _, item := range items {
+		allocation, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("%s allocation = %v", label, item)
+		}
+		quantity, err := strconv.ParseFloat(text(allocation, "quantity"), 64)
+		if err != nil {
+			t.Fatalf("%s allocation quantity = %v: %v", label, allocation["quantity"], err)
+		}
+		got[text(allocation, "batch_no")] += quantity
+	}
+	return got
 }
 
 func stage4D2ShipBody(orderLineID, qty string, serials []string) map[string]any {
@@ -1484,6 +1814,11 @@ type stage4D2ShipTask struct {
 }
 
 func stage4D2ConcurrentShip(t *testing.T, c *client, tasks []stage4D2ShipTask) []stage4D1Result {
+	t.Helper()
+	return stage4D2ConcurrentPosts(t, c, tasks)
+}
+
+func stage4D2ConcurrentPosts(t *testing.T, c *client, tasks []stage4D2ShipTask) []stage4D1Result {
 	t.Helper()
 	results := make(chan stage4D1Result, len(tasks))
 	var wg sync.WaitGroup

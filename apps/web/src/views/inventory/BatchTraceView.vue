@@ -174,14 +174,29 @@
               class="toolbar__search"
               @keyup.enter="loadTrace"
             />
-            <el-input
-              v-else
-              v-model="traceSerialNo"
-              placeholder="序列号"
-              clearable
-              class="toolbar__search"
-              @keyup.enter="loadTrace"
-            />
+            <template v-else>
+              <el-select
+                v-model="traceMaterialID"
+                filterable
+                clearable
+                placeholder="物料（消歧，可选）"
+                class="toolbar__select"
+              >
+                <el-option
+                  v-for="material in materials"
+                  :key="material.id"
+                  :label="`${material.name}（${material.code}）`"
+                  :value="material.id"
+                />
+              </el-select>
+              <el-input
+                v-model="traceSerialNo"
+                placeholder="序列号"
+                clearable
+                class="toolbar__search"
+                @keyup.enter="loadTrace"
+              />
+            </template>
             <el-button type="primary" :loading="traceLoading" @click="loadTrace">查询追溯</el-button>
           </div>
 
@@ -286,6 +301,7 @@ const serialFilters = reactive({
 const traceMode = ref<'batch' | 'serial'>('batch')
 const traceBatchID = ref('')
 const traceSerialNo = ref('')
+const traceMaterialID = ref('')
 const traceLoading = ref(false)
 const traceResult = ref<InventoryTraceability | null>(null)
 
@@ -385,6 +401,7 @@ function handleSerialSizeChange() {
 function traceBatch(row: InventoryBatchBalance) {
   traceMode.value = 'batch'
   traceBatchID.value = row.batch_id
+  traceMaterialID.value = ''
   activeTab.value = 'trace'
   loadTrace()
 }
@@ -392,6 +409,7 @@ function traceBatch(row: InventoryBatchBalance) {
 function traceSerial(row: InventorySerial) {
   traceMode.value = 'serial'
   traceSerialNo.value = row.serial_no
+  traceMaterialID.value = row.material_id
   activeTab.value = 'trace'
   loadTrace()
 }
@@ -410,7 +428,9 @@ async function loadTrace() {
   traceLoading.value = true
   try {
     traceResult.value = await inventoryApi.traceability(
-      traceMode.value === 'batch' ? { batch_id: batchID } : { serial_no: serialNo }
+      traceMode.value === 'batch'
+        ? { batch_id: batchID }
+        : { serial_no: serialNo, material_id: traceMaterialID.value || undefined }
     )
   } catch (error) {
     traceResult.value = null

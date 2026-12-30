@@ -355,7 +355,7 @@ func (r *ReturnRepository) Create(
 					return nil, fmt.Errorf("insert inventory batch transaction: %w", err)
 				}
 			}
-			for _, serial := range plan.serials {
+			for serialSeq, serial := range plan.serials {
 				tag, updateErr := tx.Exec(ctx, `
 					UPDATE erp.inventory_serials
 					SET status = 'in_stock', warehouse_id = $3, updated_at = now()
@@ -372,12 +372,13 @@ func (r *ReturnRepository) Create(
 					INSERT INTO erp.inventory_serial_events (
 						id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
 						event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
-						occurred_at, created_by
+						serial_seq, occurred_at, created_by
 					) VALUES ($1,$2,$3,$4,$5,$6,$7,'sales_return',$8,$9,$10,$11,$12,
-					          ($10::date + time '12:00'),$13)`,
+					          $14,($10::date + time '12:00'),$13)`,
 					uuid.NewString(), tenantID, serial.ID, serial.SerialNo, line.MaterialID,
 					nullableUUID(serial.BatchID), ret.WarehouseID,
 					ret.ID, ret.Code, ret.ReturnDate, line.ID, line.ShipmentLineID, userID,
+					serialSeq,
 				); err != nil {
 					return nil, fmt.Errorf("insert inventory serial event: %w", err)
 				}
@@ -869,7 +870,7 @@ func loadReturnLineSerials(
 		SELECT line_id::text, serial_no
 		FROM erp.inventory_serial_events
 		WHERE tenant_id = $1 AND biz_id = ANY($2::uuid[]) AND event_type = 'sales_return'
-		ORDER BY serial_no`, tenantID, returnIDs)
+		ORDER BY line_id, serial_seq, id`, tenantID, returnIDs)
 	if err != nil {
 		return fmt.Errorf("list sales return line serials: %w", err)
 	}
