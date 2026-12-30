@@ -171,7 +171,7 @@ draft → submitted → approved → partially_shipped → shipped
 - 销售发货事务在锁定订单行后锁定本方 `active` 预留（`inventory_reservations` / `inventory_reservation_lines`），每条发货行先消耗预留 `reservedConsume = min(quantity, remaining_qty)`：库存余额更新 `on_hand -= quantity, reserved -= reservedConsume, available -= (quantity - reservedConsume)` 并守卫各列非负；预留行同步 `remaining_qty -= reservedConsume, consumed_qty += reservedConsume`，预留全部行剩余为 0 时头状态置 `consumed`。无 active 预留时 `reservedConsume = 0`，行为与旧版一致；超额发货/可用不足仍返回 409 `INSUFFICIENT_STOCK`，整单回滚。
 - 订单取消 `POST /sales/orders/:id/cancel` 改为单事务：锁定订单与订单行 → 校验状态与未发货 → 如有 active 预留则冻结检查、按物料排序释放剩余预留（`reserved -= remaining, available += remaining`）、标记预留 `released` 并评估预警 → 更新订单为 `cancelled`。带剩余预留且仓库处于盘点冻结时返回 409 `WAREHOUSE_FROZEN`；无预留订单取消不受冻结影响；错误语义保持 `NOT_FOUND`/`INVALID_STATUS`/`CONFLICT`。
 - 销售发货与销售退货在库存写入前调用 `stockfreeze.EnsureUnfrozen`，冻结时返回 409 `WAREHOUSE_FROZEN` 且无单据/库存/发票/凭证副作用；成功写入后在同一事务内调用 `stockalert.Evaluate` 评估库存预警/Outbox 事件。
-- 前端发货弹窗加载订单 active 预留，将本方剩余预留计入可发数量校验（`available + 本方预留`），避免误拦截本方预留库存；后端仍为权威校验。
+- 前端发货弹窗先按订单查询 active 预留头，再调用预留详情接口读取明细行，将本方剩余预留计入可发数量校验（`available + 本方预留`），避免误拦截本方预留库存；缺少 `inventory.reservation.read` 权限时容忍读取失败并按未含本方预留的可用量展示，不阻断发货弹窗；后端仍为权威校验。
 
 ## 后续
 

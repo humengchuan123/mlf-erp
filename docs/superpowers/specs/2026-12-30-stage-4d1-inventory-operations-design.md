@@ -103,6 +103,8 @@
   - 条件成立且已有 active：仅更新 `available_qty/updated_at`，不重复写事件（去重抑制）。
   - 条件不成立且存在 active：标记 `resolved` + `resolved_at`，追加 `inventory.stock_alert.resolved` 事件。
 - 规则停用（`active=false`）同样解决其 active 预警。
+- 并发控制：`Evaluate` 在读取/改写预警前对每个 `(tenant_id, warehouse_id, material_id)` 获取事务级 advisory lock（按物料排序获取）；规则保存事务在 upsert 前获取同一锁，避免规则保存与在途库存写事务相互看不到对方未提交状态而漏判/永久留存过期预警。交易写事务中的 `stockfreeze.EnsureUnfrozen` 持有仓库共享事务 advisory lock，盘点创建持有仓库排他事务 advisory lock，关闭“检查冻结-写入余额”与“快照-提交盘点单”之间的竞态窗口。
+- 若规则更新清除了 active `high` 预警对应的 `max_qty`，解决事件 payload 的 `threshold` 为 `null`（原阈值未持久化）。
 - 调用点（余额/可用量变化事务提交前）：销售发货、销售退货、采购收货、采购退货、库存调拨（源仓+目标仓）、盘点提交、预留创建/释放、订单取消释放预留、预警规则 upsert（针对该规则）。
 - Outbox 表复用 `erp.outbox_events`；本阶段只写入，不实现投递 worker（已知限制）。
 
@@ -111,7 +113,7 @@
 ### 5.1 调拨（`inventory` 模块）
 端点（权限 `inventory.transfer.*`）：
 - `POST /api/v1/inventory/transfers`：body `{transfer_date, from_warehouse_id, to_warehouse_id, reason, remark?, lines:[{material_id, quantity, remark?}]}`；成功 201；受 `Idempotency-Key` 保护。
-- `GET /api/v1/inventory/transfers`（filters `warehouse_id`(源或目标)、`material_id`、`keyword`、`start_date`、`end_date`、分页）；`GET /api/v1/inventory/transfers/:id`。
+- `GET /api/v1/inventory/transfers`（filters `warehouse_id`(源或目标)、`material_id`、`keyword`、`date_from`、`date_to`、分页）；`GET /api/v1/inventory/transfers/:id`。
 
 服务/仓库事务：
 1. 校验日期（不晚于当前 UTC 日期）、原因必填/≤500、行 1..100、物料/数量（>0、6 位小数）、无重复物料、源/目标仓库不同；生成 `TR` 编号。
@@ -125,14 +127,14 @@
 - `POST /api/v1/inventory/stocktakes/:id/post`：body `{lines:[{material_id, counted_qty}]}`（行可省略；只允许盘点单内物料、数量 ≥0、6 位小数、无重复；未提交行按 `system_qty`）；受 `Idempotency-Key` 保护；成功 200。
 - `POST /api/v1/inventory/stocktakes/:id/cancel`：仅 `counting` 可取消，成功 200；释放冻结且不产生库存/GL 变动。
 
-创建事务：`costperiod.EnsureOpen(stocktake_date)`（盘点日期用于后续过账/成本期间锁；也校验日期不晚于当前）→ 校验仓库存在/数据范围 → 插入头（唯一 pending 冲突/已有 counting 仓库 → 409 `STOCKTAKE_IN_PROGRESS`）→ 读取并复制该仓库余额到行（`system_qty=on_hand`, `counted_qty=system_qty`, `unit_cost=avg_cost`, `diff=0`, `diff_amount=0`）→ 提交；审计 `inventory.stocktake.create`。
+创建事务：`costperiod.EnsureOpen(stocktake_date)`（盘点日期用于后续过账/成本期间锁；也校验日期不晚于当前）→ 校验仓库存在/数据范围 → `stockfreeze.LockWarehouseForStocktake` 获取仓库排他事务 advisory lock（所有库存写事务在 `stockfreeze.EnsureUnfrozen` 中持有同仓库共享锁直到提交，二者串行化，保证快照不被并发写入穿插）→ 读取该仓库 `on_hand > 0 OR reserved > 0` 余额行（无可用余额行返回 400 `STOCKTAKE_INVALID`）→ 插入头（唯一 counting 冲突/已有 counting 仓库 → 409 `STOCKTAKE_IN_PROGRESS`）→ 复制余额到行（`system_qty=on_hand`, `counted_qty=system_qty`, `unit_cost=avg_cost`, `diff=0`, `diff_amount=0`）→ 提交；审计 `inventory.stocktake.create`。
 
 提交事务：
 1. 锁定盘点单 `FOR UPDATE`（租户/数据范围）；仅 `counting` 可提交，否则 409 `INVALID_STATUS`；校验已提交行（未知物料/重复/负数量 → 400 `STOCKTAKE_INVALID`）。
-2. `costperiod.EnsureOpen(stocktake_date)`；按物料排序锁定余额行 `FOR UPDATE`；校验当前 `on_hand == system_qty`（不一致返回 409 `STOCKTAKE_STALE` 回滚，仍 counting）。
-3. 计算每行 `diff = counted - system`：
-   - 盘盈 `diff > 0`：`diff_amount = round(diff * unit_cost,4)`（`unit_cost` 为快照 avg_cost；当前余额 avg_cost 应一致）；更新 `on_hand += diff, available += diff`（avg_cost 不变）；流水 `direction='in'`, `biz_type='stocktake_gain'`, `quantity=diff`, `unit_cost`, `amount=diff_amount`。
-   - 盘亏 `diff < 0`：`lossQty = -diff`；若余额 `available < lossQty`（含预留保护）或 `on_hand < lossQty` 返回 409 `INSUFFICIENT_STOCK` 整体回滚（盘点单仍 counting）；`diff_amount = -round(lossQty*unit_cost,4)`；更新 `on_hand -= lossQty, available -= lossQty`；流水 `direction='out'`, `biz_type='stocktake_loss'`, `quantity=lossQty`, `unit_cost`, `amount=abs(diff_amount)`。
+2. `costperiod.EnsureOpen(stocktake_date)`；按物料排序锁定余额行 `FOR UPDATE`；校验当前 `on_hand == system_qty` 且 `avg_cost == unit_cost`（任一不一致返回 409 `STOCKTAKE_STALE` 回滚，仍 counting）。
+3. 计算每行 `diff = counted - system`，差异金额统一按 `diff_amount = round(counted * unit_cost,4) - round(system_qty * unit_cost,4)` 计算（`unit_cost` 为快照 avg_cost），保证每行库存估值变动与流水/凭证金额完全一致：
+   - 盘盈 `diff > 0`：更新 `on_hand += diff, available += diff`（avg_cost 不变）；流水 `direction='in'`, `biz_type='stocktake_gain'`, `quantity=diff`, `unit_cost`, `amount=diff_amount`。
+   - 盘亏 `diff < 0`：`lossQty = -diff`；若余额 `available < lossQty`（含预留保护）或 `on_hand < lossQty` 返回 409 `INSUFFICIENT_STOCK` 整体回滚（盘点单仍 counting）；更新 `on_hand -= lossQty, available -= lossQty`；流水 `direction='out'`, `biz_type='stocktake_loss'`, `quantity=lossQty`, `unit_cost`, `amount=abs(diff_amount)`。
    - 零差异不写流水。
 4. `gain_amount = Σ正 diff_amount`、`loss_amount = Σ|负 diff_amount|`；更新行 `counted_qty/diff_qty/diff_amount`、头 `gain_amount/loss_amount/status='posted'/posted_at/posted_by`。
 5. GL：`gain+loss > 0` 时新增 `glpost.PostStocktake`（`voucher_type/source_type='stocktake'`, `source_id=stocktake.ID`, `source_code=stocktake.Code`, `voucher_date=stocktake_date`）；行：盘盈 Dr `inventory`(1405) gain / Cr `inventory_gain_loss`(6402) gain；盘亏 Dr `inventory_gain_loss`(6402) loss / Cr `inventory`(1405) loss；合计借=贷=gain+loss；回写 `voucher_code`。总额为 0 时调用 `glpost.CheckPeriodOpen` 但不生成凭证。
