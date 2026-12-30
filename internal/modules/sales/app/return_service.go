@@ -152,10 +152,14 @@ func (s *ReturnService) PrepareReturnApproval(ctx context.Context, shipmentID st
 
 	payloadLines := make([]returnApprovalLinePayload, 0, len(lines))
 	for _, line := range lines {
-		payloadLines = append(payloadLines, returnApprovalLinePayload{
+		payloadLine := returnApprovalLinePayload{
 			ShipmentLineID: line.ShipmentLineID,
 			Quantity:       line.Quantity.String(),
-		})
+		}
+		if len(line.Serials) > 0 {
+			payloadLine.Serials = append([]string(nil), line.Serials...)
+		}
+		payloadLines = append(payloadLines, payloadLine)
 	}
 	payload, err := json.Marshal(returnApprovalPayload{
 		ShipmentID: source.Shipment.ID,

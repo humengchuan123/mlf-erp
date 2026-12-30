@@ -102,8 +102,9 @@ type shipRequest struct {
 }
 
 type returnLineRequest struct {
-	ShipmentLineID string `json:"shipment_line_id"`
-	Quantity       string `json:"quantity"`
+	ShipmentLineID string   `json:"shipment_line_id"`
+	Quantity       string   `json:"quantity"`
+	Serials        []string `json:"serials"`
 }
 
 type returnRequest struct {
@@ -216,24 +217,25 @@ type shipmentResponse struct {
 }
 
 type salesReturnLineResponse struct {
-	ID              string `json:"id"`
-	LineNo          int    `json:"line_no"`
-	ShipmentLineID  string `json:"shipment_line_id"`
-	OrderLineID     string `json:"order_line_id"`
-	MaterialID      string `json:"material_id"`
-	MaterialName    string `json:"material_name"`
-	Quantity        string `json:"quantity"`
-	UnitPrice       string `json:"unit_price"`
-	TaxRateID       string `json:"tax_rate_id"`
-	TaxRate         string `json:"tax_rate"`
-	Amount          string `json:"amount"`
-	TaxAmount       string `json:"tax_amount"`
-	GrossAmount     string `json:"gross_amount"`
-	BaseAmount      string `json:"base_amount"`
-	BaseTaxAmount   string `json:"base_tax_amount"`
-	BaseGrossAmount string `json:"base_gross_amount"`
-	UnitCost        string `json:"unit_cost"`
-	CostAmount      string `json:"cost_amount"`
+	ID              string   `json:"id"`
+	LineNo          int      `json:"line_no"`
+	ShipmentLineID  string   `json:"shipment_line_id"`
+	OrderLineID     string   `json:"order_line_id"`
+	MaterialID      string   `json:"material_id"`
+	MaterialName    string   `json:"material_name"`
+	Quantity        string   `json:"quantity"`
+	UnitPrice       string   `json:"unit_price"`
+	TaxRateID       string   `json:"tax_rate_id"`
+	TaxRate         string   `json:"tax_rate"`
+	Amount          string   `json:"amount"`
+	TaxAmount       string   `json:"tax_amount"`
+	GrossAmount     string   `json:"gross_amount"`
+	BaseAmount      string   `json:"base_amount"`
+	BaseTaxAmount   string   `json:"base_tax_amount"`
+	BaseGrossAmount string   `json:"base_gross_amount"`
+	UnitCost        string   `json:"unit_cost"`
+	CostAmount      string   `json:"cost_amount"`
+	Serials         []string `json:"serials,omitempty"`
 }
 
 type salesReturnResponse struct {
@@ -824,6 +826,7 @@ func parseReturnInput(request returnRequest) (app.ReturnInput, error) {
 		lines = append(lines, domain.ReturnLineInput{
 			ShipmentLineID: strings.TrimSpace(line.ShipmentLineID),
 			Quantity:       quantity,
+			Serials:        line.Serials,
 		})
 	}
 	return app.ReturnInput{ReturnDate: returnDate, Reason: request.Reason, Remark: request.Remark, Lines: lines}, nil
@@ -1051,6 +1054,7 @@ func toReturnResponse(item *domain.SalesReturn) salesReturnResponse {
 			BaseAmount:  line.BaseAmount.StringFixed(4), BaseTaxAmount: line.BaseTaxAmount.StringFixed(4),
 			BaseGrossAmount: line.BaseGrossAmount.StringFixed(4),
 			UnitCost:        line.UnitCost.String(), CostAmount: line.CostAmount.StringFixed(4),
+			Serials: line.Serials,
 		})
 	}
 	return salesReturnResponse{

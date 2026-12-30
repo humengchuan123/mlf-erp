@@ -16,6 +16,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/sales/domain"
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
+	"github.com/mlf-erp/mlf-erp/internal/platform/lottrack"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
 	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
@@ -171,6 +172,28 @@ func (r *ReturnRepository) Create(
 		return nil, err
 	}
 
+	// Process inventory rows in a stable order to reduce deadlock risk for
+	// multi-material concurrent returns.
+	sortedLines := append([]*domain.SalesReturnLine(nil), ret.Lines...)
+	sort.Slice(sortedLines, func(i, j int) bool {
+		if sortedLines[i].MaterialID == sortedLines[j].MaterialID {
+			return sortedLines[i].ShipmentLineID < sortedLines[j].ShipmentLineID
+		}
+		return sortedLines[i].MaterialID < sortedLines[j].MaterialID
+	})
+	returnMaterialIDs := make([]string, 0, len(sortedLines))
+	for _, line := range sortedLines {
+		returnMaterialIDs = append(returnMaterialIDs, line.MaterialID)
+	}
+	trackingByMaterial, err := loadMaterialTracking(ctx, tx, tenantID, returnMaterialIDs)
+	if err != nil {
+		return nil, err
+	}
+	lotPlans, err := prepareSalesReturnLots(ctx, tx, ret, sortedLines, trackingByMaterial)
+	if err != nil {
+		return nil, err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO erp.sales_returns (
 			id, tenant_id, org_id, code, shipment_id, shipment_code, order_id, order_code,
@@ -225,16 +248,6 @@ func (r *ReturnRepository) Create(
 		}
 	}
 
-	// Process inventory rows in a stable order to reduce deadlock risk for
-	// multi-material concurrent returns.
-	sortedLines := append([]*domain.SalesReturnLine(nil), ret.Lines...)
-	sort.Slice(sortedLines, func(i, j int) bool {
-		if sortedLines[i].MaterialID == sortedLines[j].MaterialID {
-			return sortedLines[i].ShipmentLineID < sortedLines[j].ShipmentLineID
-		}
-		return sortedLines[i].MaterialID < sortedLines[j].MaterialID
-	})
-
 	for _, line := range sortedLines {
 		var onHandRaw, avgCostRaw string
 		balanceErr := tx.QueryRow(ctx, `
@@ -286,12 +299,66 @@ func (r *ReturnRepository) Create(
 		); err != nil {
 			return nil, fmt.Errorf("insert inventory transaction: %w", err)
 		}
+
+		if plan := lotPlans[line.ID]; plan != nil {
+			for _, allocation := range plan.batches {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO erp.inventory_batch_balances (
+						tenant_id, org_id, warehouse_id, material_id, batch_id, on_hand, updated_at
+					) VALUES ($1,$2,$3,$4,$5,$6,now())
+					ON CONFLICT (tenant_id, warehouse_id, material_id, batch_id) DO UPDATE
+					SET on_hand = erp.inventory_batch_balances.on_hand + EXCLUDED.on_hand,
+					    updated_at = now()`,
+					tenantID, ret.OrgID, ret.WarehouseID, line.MaterialID,
+					allocation.BatchID, allocation.Quantity.String(),
+				); err != nil {
+					return nil, fmt.Errorf("restore inventory batch balance: %w", err)
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO erp.inventory_batch_transactions (
+						id, tenant_id, org_id, warehouse_id, material_id, batch_id, batch_no, expiry_date,
+						direction, biz_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+						quantity, occurred_at, created_by
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'in','sales_return',$9,$10,$11,$12,$13,$14,
+					          ($11::date + time '12:00'),$15)`,
+					uuid.NewString(), tenantID, ret.OrgID, ret.WarehouseID, line.MaterialID,
+					allocation.BatchID, allocation.BatchNo, nullableLotDate(allocation.ExpiryDate),
+					ret.ID, ret.Code, ret.ReturnDate, line.ID, line.ShipmentLineID,
+					allocation.Quantity.String(), userID,
+				); err != nil {
+					return nil, fmt.Errorf("insert inventory batch transaction: %w", err)
+				}
+			}
+			for _, serial := range plan.serials {
+				tag, updateErr := tx.Exec(ctx, `
+					UPDATE erp.inventory_serials
+					SET status = 'in_stock', warehouse_id = $3, updated_at = now()
+					WHERE tenant_id = $1 AND id = $2 AND status = 'shipped'`,
+					tenantID, serial.ID, ret.WarehouseID,
+				)
+				if updateErr != nil {
+					return nil, fmt.Errorf("restore inventory serial: %w", updateErr)
+				}
+				if tag.RowsAffected() != 1 {
+					return nil, lottrack.ErrSerialUnavailable
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO erp.inventory_serial_events (
+						id, tenant_id, serial_id, serial_no, material_id, batch_id, warehouse_id,
+						event_type, biz_id, biz_code, biz_date, line_id, original_line_id,
+						occurred_at, created_by
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,'sales_return',$8,$9,$10,$11,$12,
+					          ($10::date + time '12:00'),$13)`,
+					uuid.NewString(), tenantID, serial.ID, serial.SerialNo, line.MaterialID,
+					nullableUUID(serial.BatchID), ret.WarehouseID,
+					ret.ID, ret.Code, ret.ReturnDate, line.ID, line.ShipmentLineID, userID,
+				); err != nil {
+					return nil, fmt.Errorf("insert inventory serial event: %w", err)
+				}
+			}
+		}
 	}
 
-	returnMaterialIDs := make([]string, 0, len(sortedLines))
-	for _, line := range sortedLines {
-		returnMaterialIDs = append(returnMaterialIDs, line.MaterialID)
-	}
 	if err := stockalert.Evaluate(ctx, tx, tenantID, ret.WarehouseID, returnMaterialIDs); err != nil {
 		return nil, err
 	}
@@ -746,7 +813,51 @@ func loadReturnLinesForReturns(
 		}
 		linesByReturn[line.ReturnID] = append(linesByReturn[line.ReturnID], line)
 	}
-	return linesByReturn, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := loadReturnLineSerials(ctx, q, tenantID, ids, linesByReturn); err != nil {
+		return nil, err
+	}
+	return linesByReturn, nil
+}
+
+func loadReturnLineSerials(
+	ctx context.Context,
+	q querier,
+	tenantID string,
+	returnIDs []pgtype.UUID,
+	linesByReturn map[string][]*domain.SalesReturnLine,
+) error {
+	byLine := make(map[string]*domain.SalesReturnLine)
+	for _, lines := range linesByReturn {
+		for _, line := range lines {
+			byLine[line.ID] = line
+		}
+	}
+	if len(byLine) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		SELECT line_id::text, serial_no
+		FROM erp.inventory_serial_events
+		WHERE tenant_id = $1 AND biz_id = ANY($2::uuid[]) AND event_type = 'sales_return'
+		ORDER BY serial_no`, tenantID, returnIDs)
+	if err != nil {
+		return fmt.Errorf("list sales return line serials: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lineID, serialNo string
+		if scanErr := rows.Scan(&lineID, &serialNo); scanErr != nil {
+			return fmt.Errorf("scan sales return line serial: %w", scanErr)
+		}
+		if line := byLine[lineID]; line != nil {
+			line.Serials = append(line.Serials, serialNo)
+		}
+	}
+	return rows.Err()
 }
 
 func scanReturnLine(row rowScanner) (*domain.SalesReturnLine, error) {

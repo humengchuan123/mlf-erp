@@ -49,8 +49,9 @@ type returnApprovalPayload struct {
 }
 
 type returnApprovalLinePayload struct {
-	ShipmentLineID string `json:"shipment_line_id"`
-	Quantity       string `json:"quantity"`
+	ShipmentLineID string   `json:"shipment_line_id"`
+	Quantity       string   `json:"quantity"`
+	Serials        []string `json:"serials,omitempty"`
 }
 
 // ExecuteShipment replays a pending sales shipment intent through the normal
@@ -169,6 +170,7 @@ func decodeReturnApprovalPayload(raw []byte) (string, ReturnInput, error) {
 		lines = append(lines, domain.ReturnLineInput{
 			ShipmentLineID: line.ShipmentLineID,
 			Quantity:       quantity,
+			Serials:        line.Serials,
 		})
 	}
 	return shipmentID, ReturnInput{
