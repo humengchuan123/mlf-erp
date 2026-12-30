@@ -211,6 +211,15 @@ func main() {
 		approvalRequestService, approvalIntentService, inventoryCostPeriodOperationService, auditService, log,
 	)
 
+	inventoryTransferService := inventoryapp.NewTransferService(inventorypostgres.NewTransferRepository(db), codeRuleService)
+	inventoryStocktakeService := inventoryapp.NewStocktakeService(inventorypostgres.NewStocktakeRepository(db), codeRuleService)
+	inventoryReservationService := inventoryapp.NewReservationService(inventorypostgres.NewReservationRepository(db), codeRuleService)
+	inventoryAlertService := inventoryapp.NewAlertService(inventorypostgres.NewAlertRepository(db))
+	inventoryhttp.RegisterOperations(
+		protected, inventoryTransferService, inventoryStocktakeService,
+		inventoryReservationService, inventoryAlertService, auditService, log,
+	)
+
 	salesRepository := salespostgres.NewRepository(db)
 	salesOrderService := salesapp.NewOrderService(
 		salesRepository,
