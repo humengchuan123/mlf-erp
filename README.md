@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开 + Stage 4D-1 库存作业（调拨/盘点冻结与盘盈亏/订单预留/库存预警）+ Stage 4D-2 批次/序列号/保质期（FEFO/FIFO 分配、销售/采购退货恢复、批次/序列号/追溯查询、跟踪物料调拨与盘点拦截）。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开 + Stage 4D-1 库存作业（调拨/盘点冻结与盘盈亏/订单预留/库存预警）+ Stage 4D-2 批次/序列号/保质期（FEFO/FIFO 分配、销售/采购退货恢复、批次/序列号/追溯查询、跟踪物料调拨与盘点拦截）+ Stage 4E 权限精细化（字段级读/写/脱敏、数据范围规则与预览、权限版本与前端自动刷新、权限目录 CRUD、角色-权限矩阵、字段策略管理）。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -331,6 +331,10 @@ pnpm test:api:stage4d1
 # Resets its dedicated mlf_erp_stage4d2_test database; full clean regression uses a separate clean database.
 pnpm test:api:stage4d2
 
+# Stage 4E API integration test (field permissions, data scope rules, permission versions, permission CRUD/matrix)
+# Resets its dedicated mlf_erp_stage4e_test database; full clean regression uses a separate clean database.
+pnpm test:api:stage4e
+
 # Docker
 docker build -f deploy/docker/api.Dockerfile -t mlf-erp/api:dev .
 docker build -f deploy/docker/worker.Dockerfile -t mlf-erp/worker:dev .
@@ -631,12 +635,25 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 接口测试：`TestStage4C2B` 7 个子测试覆盖负/正差异方向、重开冲回、再次关闭、幂等、零差异、权限和错误请求；脚本继续使用 `pnpm test:api:stage4c2`。
 - 已知限制：COGS 差异仍只报告、不自动调整；差异凭证为租户级汇总，GL 库存科目仍为组织级；重开只冲回最近一次差异，历史差异/冲回凭证保留但不提供版本对比；历史 `now()` 库存流水不修复。
 
+### Stage 4E 权限精细化
+
+- 迁移 37：`tenants.permission_version`、`permissions.is_system`、字段策略表 `field_permissions` 与数据范围规则表 `data_scope_rules`；新增 `system.permission.read/write`、`system.field_policy.read/write`、`system.data_scope.read/write` 六个系统权限并授予 admin；回填 admin 全字段读写和已有模块权限角色的只读字段策略。Down 在存在自定义权限、字段策略或数据范围规则时拒绝回滚。
+- 字段级权限：`internal/platform/fieldperm` 内置 16 个受保护字段（客商电话/邮箱/税号、物料条码、发票金额/税额/增值税号/购方税号、收付款金额/参考号、库存余额平均成本、库存流水单位成本/金额、成本调整总额、用户邮箱）；默认拒绝，优先级为超级管理员 > 用户策略 > 角色策略（多角色取最宽 allow > mask > deny，写任一允许）> 组织策略 > 默认隐藏。
+- 服务端执行 `internal/platform/fieldmw`：受保护 API 的 2xx JSON 响应在写出前过滤（`deny` 删除字段、`mask` 返回 `"***"`），幂等重放同样过滤；受保护字段写路由在进入 handler 前校验 `write_allowed`，未授权返回 403 `FIELD_WRITE_FORBIDDEN`（整单替换接口要求该资源全部受保护可写字段授权，避免省略清空敏感字段）。
+- 数据范围：`data_scope_rules` 支持按角色/用户/组织配置 `all/company/dept/self`，优先级为超级管理员 > 用户规则 > 角色规则（取最宽）> 主组织规则 > 成员关系回退 > 默认 self；认证中间件每请求实时解析，变更下一次请求即生效（无需重新登录）。`POST /system/data-scope/preview` 返回受影响用户当前/预览范围，`GET /system/data-scope/users/:id` 返回生效范围来源与可访问组织；规则 upsert/delete 写审计日志（before/after）并提升权限版本。
+- 权限版本与前端同步：角色/用户/权限/字段策略/数据范围变更后递增租户 `permission_version`；受保护响应返回 `X-Permission-Version`，登录/刷新/`/auth/me` 返回 `permission_version` 与 `field_access`。SDK 检测到版本变化自动调用 `/auth/me` 刷新权限、菜单与字段访问并提示“权限已更新”，无需重新登录；当前路由权限失效时跳转 403。
+- 权限目录 CRUD 与角色-权限矩阵：`POST/PUT/DELETE /system/permissions`（系统权限受保护返回 409 `SYSTEM_PERMISSION`，被引用删除返回 409 `PERMISSION_IN_USE`），`GET /system/role-permission-matrix`；角色设置权限校验权限码存在并事务回滚，重复码去重。
+- 管理页面：权限目录、权限矩阵、字段策略、数据范围（规则 CRUD + 预览影响 + 用户生效范围）；客商/物料/发票/库存余额/库存流水/成本调整/用户页按 `field_access` 隐藏列与表单项。
+- 新增错误码：403 `FIELD_WRITE_FORBIDDEN`、409 `SYSTEM_PERMISSION`、409 `PERMISSION_IN_USE`；SDK/OpenAPI 1.12.0 同步。
+- 接口测试：`pnpm test:api:stage4e`（专用库 `mlf_erp_stage4e_test`、端口 18105）；覆盖字段目录/策略校验、默认隐藏与 allow/mask/deny、用户/组织覆盖、写拒绝与授权、权限 CRUD/系统与引用保护/矩阵、权限变更同 token 立即生效、数据范围预览/生效/回退/审计/版本，及财务/库存/主数据字段级断言。
+- 已知限制：字段目录为代码内置而非可视化自定义；受保护字段写校验针对整资源写路由，整单替换接口需授予全部受保护可写字段；数据范围规则与字段策略每请求查询数据库（无缓存）；仅覆盖已登记资源的 API 响应，未涵盖的报表/导出路径（Stage 4F）需后续接入；非目标仍不含 ABAC/策略引擎、临时授权/委托、SSO/SCIM。
+
 ### 工程与交付
 
 - Monorepo 工作区与共享包。
 - PostgreSQL 迁移、seed、Docker Compose。
 - Dockerfile、GitHub Actions CI、SaaS/私有化发布模板。
-- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4B-2B/4B-2C/4C/4C2/4C2B 真实 PostgreSQL API 集成测试。
+- CI 包含单元测试、构建、Stage 3B/3C/3D/3E/3F/3G/3H/3I/3J/3K/4A/4B/4B-2A/4B-2B/4B-2C/4C/4C2/4C2B/4D1/4D2/4E 真实 PostgreSQL API 集成测试。
 - OpenAPI 契约与模块文档。
 
 ## 下一步
@@ -645,8 +662,7 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - 价格协议、客户信用。
 - 反核销的反向恢复、红字发票、账龄分析。
 - 审批流扩展（并行审批、会签/或签、委托、超时提醒）、导入导出、附件。
-- 数据范围管理 API/UI。
-- 登录限流、token version、httpOnly Cookie 评估。
+- 登录限流、httpOnly Cookie 评估。
 - Redis、MinIO、RabbitMQ 适配器。
 - Outbox Worker、MRP/COGS 重算服务。
 - 报表引擎、离线 License/安装器。
