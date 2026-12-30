@@ -17,6 +17,8 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/approvalintent"
 	"github.com/mlf-erp/mlf-erp/internal/platform/costperiod"
 	"github.com/mlf-erp/mlf-erp/internal/platform/scope"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockalert"
+	"github.com/mlf-erp/mlf-erp/internal/platform/stockfreeze"
 	"github.com/shopspring/decimal"
 )
 
@@ -198,6 +200,139 @@ func (r *Repository) UpdateStatus(
 	return tag.RowsAffected() > 0, nil
 }
 
+func (r *Repository) CancelOrder(ctx context.Context, filter scope.Filter, tenantID, userID, id string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin cancel sales order: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	args := []any{tenantID, id}
+	where := "o.tenant_id = $1 AND o.id = $2"
+	appendScope(&where, &args, "o", filter)
+	order, err := scanOrderHeader(tx.QueryRow(ctx, orderSelectSQL+` WHERE `+where+` FOR UPDATE OF o`, args...))
+	if err != nil {
+		return err
+	}
+	if !order.Status.CanCancel() {
+		return domain.ErrInvalidStatus
+	}
+	lines, err := loadOrderLinesForUpdate(ctx, tx, tenantID, id)
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if line.ShippedQty.IsPositive() {
+			return domain.ErrInvalidStatus
+		}
+	}
+
+	var reservationID string
+	err = tx.QueryRow(ctx, `
+		SELECT id::text FROM erp.inventory_reservations
+		WHERE tenant_id = $1 AND order_id = $2 AND status = 'active'
+		FOR UPDATE`, tenantID, id).Scan(&reservationID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock order reservation: %w", err)
+	}
+	if reservationID != "" {
+		resRows, err := tx.Query(ctx, `
+			SELECT id::text, material_id::text, remaining_qty::text
+			FROM erp.inventory_reservation_lines
+			WHERE tenant_id = $1 AND reservation_id = $2 AND remaining_qty > 0
+			ORDER BY material_id, order_line_id
+			FOR UPDATE`, tenantID, reservationID)
+		if err != nil {
+			return fmt.Errorf("load order reservation lines: %w", err)
+		}
+		type cancelReleaseLine struct {
+			id, materialID string
+			remaining      decimal.Decimal
+		}
+		releaseLines := make([]cancelReleaseLine, 0)
+		demand := make(map[string]decimal.Decimal)
+		for resRows.Next() {
+			var line cancelReleaseLine
+			var remainingRaw string
+			if err := resRows.Scan(&line.id, &line.materialID, &remainingRaw); err != nil {
+				resRows.Close()
+				return fmt.Errorf("scan order reservation line: %w", err)
+			}
+			line.remaining = decimal.RequireFromString(remainingRaw)
+			releaseLines = append(releaseLines, line)
+			demand[line.materialID] = demand[line.materialID].Add(line.remaining)
+		}
+		if err := resRows.Err(); err != nil {
+			resRows.Close()
+			return fmt.Errorf("iterate order reservation lines: %w", err)
+		}
+		resRows.Close()
+
+		if len(releaseLines) > 0 {
+			if err := stockfreeze.EnsureUnfrozen(ctx, tx, tenantID, order.WarehouseID); err != nil {
+				return err
+			}
+			materialIDs := make([]string, 0, len(demand))
+			for materialID := range demand {
+				materialIDs = append(materialIDs, materialID)
+			}
+			sort.Strings(materialIDs)
+			for _, materialID := range materialIDs {
+				tag, err := tx.Exec(ctx, `
+					UPDATE erp.inventory_balances
+					SET reserved = reserved - $4,
+					    available = available + $4,
+					    updated_at = now()
+					WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
+					  AND reserved >= $4`,
+					tenantID, order.WarehouseID, materialID, demand[materialID].String(),
+				)
+				if err != nil {
+					return fmt.Errorf("release reserved balance on cancel: %w", err)
+				}
+				if tag.RowsAffected() != 1 {
+					return domain.ErrConflict
+				}
+			}
+			for _, line := range releaseLines {
+				if _, err := tx.Exec(ctx, `
+					UPDATE erp.inventory_reservation_lines
+					SET released_qty = released_qty + remaining_qty,
+					    remaining_qty = 0
+					WHERE tenant_id = $1 AND id = $2`, tenantID, line.id); err != nil {
+					return fmt.Errorf("release reservation line on cancel: %w", err)
+				}
+			}
+			if err := stockalert.Evaluate(ctx, tx, tenantID, order.WarehouseID, materialIDs); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE erp.inventory_reservations
+			SET status = 'released', released_at = now(), released_by = $3
+			WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
+			tenantID, reservationID, userID); err != nil {
+			return fmt.Errorf("mark reservation released on cancel: %w", err)
+		}
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE erp.sales_orders
+		SET status = 'cancelled', updated_by = $4, updated_at = now()
+		WHERE tenant_id = $1 AND id = $2 AND status = $3`,
+		tenantID, id, string(order.Status), userID)
+	if err != nil {
+		return fmt.Errorf("cancel sales order: %w", mapDBError(err))
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.ErrConflict
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit cancel sales order: %w", err)
+	}
+	return nil
+}
+
 func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *domain.Shipment) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -271,6 +406,10 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		newShipped[orderLine.ID] = newShipped[orderLine.ID].Add(line.Quantity)
 	}
 
+	if err := stockfreeze.EnsureUnfrozen(ctx, tx, shipment.TenantID, shipment.WarehouseID); err != nil {
+		return err
+	}
+
 	// Process inventory rows in a stable order to reduce deadlock risk for
 	// multi-material concurrent shipments.
 	sort.Slice(shipment.Lines, func(i, j int) bool {
@@ -279,6 +418,47 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		}
 		return shipment.Lines[i].MaterialID < shipment.Lines[j].MaterialID
 	})
+
+	type reservedLineState struct {
+		id        string
+		remaining decimal.Decimal
+	}
+	reservedByOrderLine := make(map[string]*reservedLineState)
+	var reservationID string
+	err = tx.QueryRow(ctx, `
+		SELECT id::text FROM erp.inventory_reservations
+		WHERE tenant_id = $1 AND order_id = $2 AND status = 'active'
+		FOR UPDATE`, shipment.TenantID, shipment.OrderID).Scan(&reservationID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock order reservation: %w", err)
+	}
+	if reservationID != "" {
+		resRows, queryErr := tx.Query(ctx, `
+			SELECT id::text, order_line_id::text, remaining_qty::text
+			FROM erp.inventory_reservation_lines
+			WHERE tenant_id = $1 AND reservation_id = $2
+			ORDER BY order_line_id
+			FOR UPDATE`, shipment.TenantID, reservationID)
+		if queryErr != nil {
+			return fmt.Errorf("load order reservation lines: %w", queryErr)
+		}
+		for resRows.Next() {
+			var lineID, orderLineID, remainingRaw string
+			if scanErr := resRows.Scan(&lineID, &orderLineID, &remainingRaw); scanErr != nil {
+				resRows.Close()
+				return fmt.Errorf("scan order reservation line: %w", scanErr)
+			}
+			reservedByOrderLine[orderLineID] = &reservedLineState{
+				id:        lineID,
+				remaining: decimal.RequireFromString(remainingRaw),
+			}
+		}
+		if rowsErr := resRows.Err(); rowsErr != nil {
+			resRows.Close()
+			return fmt.Errorf("iterate order reservation lines: %w", rowsErr)
+		}
+		resRows.Close()
+	}
 
 	type balanceKey struct {
 		warehouseID string
@@ -290,23 +470,19 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		if _, loaded := balances[key]; loaded {
 			continue
 		}
-		var onHandRaw, reservedRaw, availableRaw, avgCostRaw string
+		var avgCostRaw string
 		err := tx.QueryRow(ctx, `
-			SELECT on_hand::text, reserved::text, available::text, avg_cost::text
+			SELECT avg_cost::text
 			FROM erp.inventory_balances
 			WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
 			FOR UPDATE`,
 			shipment.TenantID, shipment.WarehouseID, line.MaterialID,
-		).Scan(&onHandRaw, &reservedRaw, &availableRaw, &avgCostRaw)
+		).Scan(&avgCostRaw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrInsufficientStock
 		}
 		if err != nil {
 			return fmt.Errorf("lock inventory balance: %w", err)
-		}
-		available := decimal.RequireFromString(availableRaw)
-		if available.LessThan(line.Quantity) {
-			return domain.ErrInsufficientStock
 		}
 		balances[key] = decimal.RequireFromString(avgCostRaw)
 	}
@@ -370,20 +546,52 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 			return domain.ErrOverShipment
 		}
 
+		reservedConsume := decimal.Zero
+		var resState *reservedLineState
+		if reservationID != "" {
+			if state, ok := reservedByOrderLine[line.OrderLineID]; ok && state != nil && state.remaining.IsPositive() {
+				resState = state
+				if line.Quantity.GreaterThan(state.remaining) {
+					reservedConsume = state.remaining
+				} else {
+					reservedConsume = line.Quantity
+				}
+			}
+		}
+		unreserved := line.Quantity.Sub(reservedConsume)
+
 		tag, updateErr = tx.Exec(ctx, `
 			UPDATE erp.inventory_balances
 			SET on_hand = on_hand - $4,
-			    available = available - $4,
+			    reserved = reserved - $5,
+			    available = available - $6,
 			    updated_at = now()
 			WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
-			  AND on_hand >= $4 AND available >= $4`,
-			shipment.TenantID, shipment.WarehouseID, line.MaterialID, line.Quantity.String(),
+			  AND on_hand >= $4 AND reserved >= $5 AND available >= $6`,
+			shipment.TenantID, shipment.WarehouseID, line.MaterialID,
+			line.Quantity.String(), reservedConsume.String(), unreserved.String(),
 		)
 		if updateErr != nil {
 			return fmt.Errorf("deduct inventory balance: %w", updateErr)
 		}
 		if tag.RowsAffected() != 1 {
 			return domain.ErrInsufficientStock
+		}
+		if reservedConsume.IsPositive() && resState != nil {
+			tag, updateErr = tx.Exec(ctx, `
+				UPDATE erp.inventory_reservation_lines
+				SET remaining_qty = remaining_qty - $3,
+				    consumed_qty = consumed_qty + $3
+				WHERE tenant_id = $1 AND id = $2 AND remaining_qty >= $3`,
+				shipment.TenantID, resState.id, reservedConsume.String(),
+			)
+			if updateErr != nil {
+				return fmt.Errorf("consume reservation line: %w", updateErr)
+			}
+			if tag.RowsAffected() != 1 {
+				return domain.ErrInsufficientStock
+			}
+			resState.remaining = resState.remaining.Sub(reservedConsume)
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -398,6 +606,33 @@ func (r *Repository) Ship(ctx context.Context, filter scope.Filter, shipment *do
 		); err != nil {
 			return fmt.Errorf("insert inventory transaction: %w", err)
 		}
+	}
+
+	if reservationID != "" {
+		allConsumed := true
+		for _, state := range reservedByOrderLine {
+			if state.remaining.IsPositive() {
+				allConsumed = false
+				break
+			}
+		}
+		if allConsumed {
+			if _, err := tx.Exec(ctx, `
+				UPDATE erp.inventory_reservations
+				SET status = 'consumed'
+				WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
+				shipment.TenantID, reservationID); err != nil {
+				return fmt.Errorf("mark reservation consumed: %w", err)
+			}
+		}
+	}
+
+	shippedMaterialIDs := make([]string, 0, len(shipment.Lines))
+	for _, line := range shipment.Lines {
+		shippedMaterialIDs = append(shippedMaterialIDs, line.MaterialID)
+	}
+	if err := stockalert.Evaluate(ctx, tx, shipment.TenantID, shipment.WarehouseID, shippedMaterialIDs); err != nil {
+		return err
 	}
 
 	invoiceTotal = invoiceTotal.Round(4)

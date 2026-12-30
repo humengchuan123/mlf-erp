@@ -13,6 +13,7 @@ type OrderRepository interface {
 	Get(ctx context.Context, filter scope.Filter, tenantID, id string) (*Order, error)
 	List(ctx context.Context, filter scope.Filter, tenantID, status, keyword string, offset, limit int) ([]*Order, int, error)
 	UpdateStatus(ctx context.Context, filter scope.Filter, tenantID, id string, from, to Status, userID string) (bool, error)
+	CancelOrder(ctx context.Context, filter scope.Filter, tenantID, userID, id string) error
 	Ship(ctx context.Context, filter scope.Filter, shipment *Shipment) error
 	ListShipments(ctx context.Context, filter scope.Filter, tenantID, orderID string, offset, limit int) ([]*Shipment, int, error)
 }

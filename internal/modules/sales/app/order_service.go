@@ -222,26 +222,10 @@ func (s *OrderService) transitionByApproval(ctx context.Context, id string, from
 
 func (s *OrderService) Cancel(ctx context.Context, id string) error {
 	tenantID, _, userID := tenantActor(ctx)
-	order, err := s.orders.Get(ctx, scope.FromActor(ctx, tenantID), tenantID, id)
-	if err != nil {
-		return err
+	if tenantID == "" || userID == "" {
+		return domain.ErrInvalidInput
 	}
-	if !order.Status.CanCancel() {
-		return domain.ErrInvalidStatus
-	}
-	for _, line := range order.Lines {
-		if line.ShippedQty.IsPositive() {
-			return domain.ErrInvalidStatus
-		}
-	}
-	ok, err := s.orders.UpdateStatus(ctx, scope.FromActor(ctx, tenantID), tenantID, id, order.Status, domain.StatusCancelled, userID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return domain.ErrConflict
-	}
-	return nil
+	return s.orders.CancelOrder(ctx, scope.FromActor(ctx, tenantID), tenantID, userID, id)
 }
 
 func (s *OrderService) transition(ctx context.Context, id string, from, to domain.Status) error {

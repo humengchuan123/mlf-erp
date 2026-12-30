@@ -58,6 +58,11 @@ type stubOrderRepo struct {
 	shipCalls      int
 	lastShipment   *domain.Shipment
 	lastShipFilter scope.Filter
+
+	cancelErr    error
+	cancelCalls  int
+	lastCancelID string
+	lastCancelBy string
 }
 
 func (r *stubOrderRepo) Create(context.Context, *domain.Order) error {
@@ -88,6 +93,13 @@ func (r *stubOrderRepo) List(context.Context, scope.Filter, string, string, stri
 
 func (r *stubOrderRepo) UpdateStatus(context.Context, scope.Filter, string, string, domain.Status, domain.Status, string) (bool, error) {
 	return false, nil
+}
+
+func (r *stubOrderRepo) CancelOrder(_ context.Context, _ scope.Filter, _, userID, id string) error {
+	r.cancelCalls++
+	r.lastCancelID = id
+	r.lastCancelBy = userID
+	return r.cancelErr
 }
 
 func (r *stubOrderRepo) Ship(_ context.Context, filter scope.Filter, shipment *domain.Shipment) error {
