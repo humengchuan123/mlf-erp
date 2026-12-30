@@ -301,6 +301,15 @@
       <p v-if="shipOrderTarget" class="ship-hint">
         销售单 {{ shipOrderTarget.code }} · {{ shipOrderTarget.customer_name }} · {{ shipOrderTarget.warehouse_name }}
       </p>
+      <el-alert
+        v-if="shipAvailabilityUnverified"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="ship-alert"
+      >
+        当前账号缺少库存预留读取权限，无法预检本方预留占用；数量将由后端实时校验。
+      </el-alert>
       <el-form :model="shipForm" label-width="90px">
         <el-row :gutter="12">
           <el-col :span="12">
@@ -419,6 +428,7 @@ const shipForm = reactive({
   lines: [] as ShipFormLine[]
 })
 const shipAvailableByMaterial = ref(new Map<string, number>())
+const shipAvailabilityUnverified = ref(false)
 
 const statusOptions = [
   { label: '草稿', value: 'draft' },
@@ -804,7 +814,12 @@ async function runAction(order: SalesOrder, label: string, action: () => Promise
   }
 }
 
-async function loadOrderActiveReservation(orderID: string): Promise<InventoryReservation | null> {
+interface ActiveReservationLookup {
+  reservation: InventoryReservation | null
+  unavailable: boolean
+}
+
+async function loadOrderActiveReservation(orderID: string): Promise<ActiveReservationLookup> {
   try {
     const list = await inventoryApi.reservations({
       order_id: orderID,
@@ -812,12 +827,13 @@ async function loadOrderActiveReservation(orderID: string): Promise<InventoryRes
       page_size: 5
     })
     const active = list.items[0]
-    if (!active) return null
+    if (!active) return { reservation: null, unavailable: false }
     // List responses omit lines; load the reservation detail to read remaining_qty.
-    return await inventoryApi.reservation(active.id)
+    const detail = await inventoryApi.reservation(active.id)
+    return { reservation: detail, unavailable: false }
   } catch (error) {
-    // Users may ship orders without inventory.reservation.read; never block shipment.
-    if (error instanceof ApiError && error.status === 403) return null
+    // Users may ship orders without inventory.reservation.read; let the backend enforce stock.
+    if (error instanceof ApiError && error.status === 403) return { reservation: null, unavailable: true }
     throw error
   }
 }
@@ -829,13 +845,15 @@ async function openShip(order: SalesOrder) {
     shipOrderTarget.value = detail
     shipForm.shipment_date = today()
     shipForm.remark = ''
-    const [balanceResult, activeReservation] = await Promise.all([
+    const [balanceResult, reservationLookup] = await Promise.all([
       inventoryApi.balances({
         warehouse_id: detail.warehouse_id,
         page_size: 200
       }),
       loadOrderActiveReservation(detail.id)
     ])
+    const activeReservation = reservationLookup.reservation
+    shipAvailabilityUnverified.value = reservationLookup.unavailable
     // Own active reservation is consumable by this order's shipment, so include
     // its remaining quantity in the shippable amount shown to the user.
     const ownReservedByMaterial = new Map<string, number>()
@@ -856,6 +874,16 @@ async function openShip(order: SalesOrder) {
     shipForm.lines = detail.lines
       .filter((line) => Number(line.remaining_qty) > 0)
       .map((line) => {
+        if (reservationLookup.unavailable) {
+          return {
+            order_line_id: line.id,
+            material_id: line.material_id,
+            material_name: line.material_name,
+            remaining_qty: line.remaining_qty,
+            available_qty: line.remaining_qty,
+            quantity: Number(line.remaining_qty).toFixed(4)
+          }
+        }
         const available = Math.max(0, remainingByMaterial.get(line.material_id) ?? 0)
         const quantity = Math.min(Number(line.remaining_qty), available)
         remainingByMaterial.set(line.material_id, Math.max(0, available - quantity))
@@ -892,30 +920,32 @@ async function saveShip() {
       ElMessage.warning(`${line.material_name} 发货数量不能超过未发数量`)
       return
     }
-    if (quantity > Number(line.available_qty)) {
+    if (!shipAvailabilityUnverified.value && quantity > Number(line.available_qty)) {
       ElMessage.warning(`${line.material_name} 库存不足`)
       return
     }
   }
 
-  const requestedByMaterial = new Map<string, number>()
-  for (const line of shipForm.lines) {
-    if (line.quantity === '') {
-      continue
+  if (!shipAvailabilityUnverified.value) {
+    const requestedByMaterial = new Map<string, number>()
+    for (const line of shipForm.lines) {
+      if (line.quantity === '') {
+        continue
+      }
+      const quantity = Number(line.quantity)
+      requestedByMaterial.set(
+        line.material_id,
+        (requestedByMaterial.get(line.material_id) ?? 0) + quantity
+      )
     }
-    const quantity = Number(line.quantity)
-    requestedByMaterial.set(
-      line.material_id,
-      (requestedByMaterial.get(line.material_id) ?? 0) + quantity
-    )
-  }
-  for (const [materialID, requested] of requestedByMaterial) {
-    const available = shipAvailableByMaterial.value.get(materialID) ?? 0
-    if (requested > available) {
-      const name =
-        shipForm.lines.find((line) => line.material_id === materialID)?.material_name ?? materialID
-      ElMessage.warning(`${name} 本次发货合计超过库存可用量`)
-      return
+    for (const [materialID, requested] of requestedByMaterial) {
+      const available = shipAvailableByMaterial.value.get(materialID) ?? 0
+      if (requested > available) {
+        const name =
+          shipForm.lines.find((line) => line.material_id === materialID)?.material_name ?? materialID
+        ElMessage.warning(`${name} 本次发货合计超过库存可用量`)
+        return
+      }
     }
   }
 
@@ -1015,6 +1045,10 @@ onMounted(async () => {
   margin-top: 8px;
   color: #64748b;
   font-size: 12px;
+}
+
+.ship-alert {
+  margin-bottom: 12px;
 }
 
 .ship-hint {

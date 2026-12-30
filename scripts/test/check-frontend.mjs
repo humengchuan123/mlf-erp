@@ -285,6 +285,8 @@ assertFile('apps/web/src/views/sales/OrderListView.vue', [
   'inventoryApi.reservation(',
   "status: 'active'",
   'loadOrderActiveReservation',
+  'ActiveReservationLookup',
+  'shipAvailabilityUnverified',
   'ownReservedByMaterial',
   "error instanceof ApiError && error.status === 403"
 ])
