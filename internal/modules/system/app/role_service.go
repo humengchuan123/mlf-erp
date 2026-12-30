@@ -51,7 +51,7 @@ func (s *RoleService) Create(ctx context.Context, input CreateRoleInput) (*domai
 }
 
 func (s *RoleService) Update(ctx context.Context, tenantID, id, code, name string) (*domain.Role, error) {
-	role, err := s.roles.FindByID(ctx, tenantID, id)
+	role, err := s.roles.FindByID(ctx, tenantID, canonicalID(id))
 	if err != nil {
 		return nil, err
 	}
@@ -82,21 +82,21 @@ func (s *RoleService) Update(ctx context.Context, tenantID, id, code, name strin
 }
 
 func (s *RoleService) Delete(ctx context.Context, tenantID, id string) error {
-	role, err := s.roles.FindByID(ctx, tenantID, id)
+	role, err := s.roles.FindByID(ctx, tenantID, canonicalID(id))
 	if err != nil {
 		return err
 	}
 	if role.IsSystem {
 		return domain.ErrSystemRole
 	}
-	if err := s.roles.Delete(ctx, tenantID, id); err != nil {
+	if err := s.roles.Delete(ctx, tenantID, role.ID); err != nil {
 		return err
 	}
 	return bumpPermissionVersion(ctx, s.permissions, tenantID)
 }
 
 func (s *RoleService) SetPermissions(ctx context.Context, tenantID, id string, permissionCodes []string) error {
-	role, err := s.roles.FindByID(ctx, tenantID, id)
+	role, err := s.roles.FindByID(ctx, tenantID, canonicalID(id))
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ func (s *RoleService) SetPermissions(ctx context.Context, tenantID, id string, p
 		}
 	}
 
-	if err := s.roles.SetPermissions(ctx, tenantID, id, permissionCodes); err != nil {
+	if err := s.roles.SetPermissions(ctx, tenantID, role.ID, permissionCodes); err != nil {
 		return err
 	}
 	return bumpPermissionVersion(ctx, s.permissions, tenantID)

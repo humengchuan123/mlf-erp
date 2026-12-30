@@ -43,7 +43,45 @@ func testRouter(loader fieldperm.AccessLoader, actor auth.Actor, handler gin.Han
 	group.Any("/masterdata/partners", handler)
 	group.Any("/masterdata/partners/:id", handler)
 	group.GET("/finance/invoices", handler)
+	group.GET("/finance/credit-notes/:id/allocation-candidates", handler)
 	return router
+}
+
+func TestMiddlewareFiltersCreditNoteAllocationCandidates(t *testing.T) {
+	access := fieldperm.BuildAccess([]fieldperm.Policy{
+		{SubjectType: fieldperm.SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: fieldperm.ReadMask},
+		{SubjectType: fieldperm.SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "vat_invoice_no", ReadMode: fieldperm.ReadMask},
+	}, fieldperm.Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	loader := &staticLoader{access: access, version: 12}
+	actor := auth.Actor{UserID: "u1", TenantID: "t1", RoleIDs: []string{"r1"}}
+	router := testRouter(loader, actor, func(c *gin.Context) {
+		httpx.OK(c, []gin.H{{
+			"id": "inv-1", "status": "open", "total_amount": "120.00",
+			"net_amount": "100.00", "vat_invoice_no": "VAT-1",
+		}})
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/finance/credit-notes/cn-1/allocation-candidates", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", recorder.Code, recorder.Body.String())
+	}
+	var payload struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v; body=%s", err, recorder.Body.String())
+	}
+	if len(payload.Data) != 1 || payload.Data[0]["id"] != "inv-1" {
+		t.Fatalf("candidate data = %v, want inv-1", payload.Data)
+	}
+	if payload.Data[0]["total_amount"] != fieldperm.MaskedValue || payload.Data[0]["vat_invoice_no"] != fieldperm.MaskedValue {
+		t.Fatalf("protected candidate fields not masked: %v", payload.Data[0])
+	}
+	if _, ok := payload.Data[0]["net_amount"]; ok {
+		t.Fatalf("denied net_amount still present: %v", payload.Data[0])
+	}
 }
 
 func TestMiddlewareFiltersResponseAndSetsVersionHeader(t *testing.T) {

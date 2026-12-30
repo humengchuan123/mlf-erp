@@ -48,6 +48,8 @@ func TestCatalogAndRouteMapping(t *testing.T) {
 		{"/masterdata/partners?keyword=x", "masterdata.partner"},
 		{"/api/v1/masterdata/materials/1", "masterdata.material"},
 		{"/api/v1/finance/invoices/1/issue", "finance.invoice"},
+		{"/api/v1/finance/credit-notes", "finance.invoice"},
+		{"/api/v1/finance/credit-notes/abc/allocation-candidates", "finance.invoice"},
 		{"/api/v1/finance/payments/1/allocate", "finance.payment"},
 		{"/api/v1/inventory/balances", "inventory.balance"},
 		{"/api/v1/inventory/valuation", "inventory.balance"},
@@ -265,6 +267,34 @@ func TestFilterDerivedFieldsAuditAndSearch(t *testing.T) {
 		t.Fatalf("invoice non-protected field missing: %s", filtered)
 	}
 
+	creditBody := []byte(`{"code":"OK","message":"ok","data":{"items":[{"code":"CN-1","status":"open","amount":"50.00","base_amount":"50.00","applied_amount":"10.00","applied_base_amount":"10.00","refunded_amount":"0.00","refunded_base_amount":"0.00","remaining_amount":"40.00","remaining_base_amount":"40.00","exchange_rate":"1.00"}],"total":1}}`)
+	creditFiltered, changed := FilterEnvelope(access, "/api/v1/finance/credit-notes", creditBody)
+	if !changed {
+		t.Fatal("credit note amount filter did not change response")
+	}
+	for _, key := range []string{"amount", "base_amount", "applied_amount", "applied_base_amount", "refunded_amount", "refunded_base_amount", "remaining_amount", "remaining_base_amount", "exchange_rate"} {
+		if strings.Contains(string(creditFiltered), `"`+key+`"`) {
+			t.Fatalf("credit note key %s still present: %s", key, creditFiltered)
+		}
+	}
+	if !strings.Contains(string(creditFiltered), `"code":"CN-1"`) || !strings.Contains(string(creditFiltered), `"status":"open"`) {
+		t.Fatalf("credit note non-protected fields missing: %s", creditFiltered)
+	}
+
+	candidateBody := []byte(`{"code":"OK","message":"ok","data":[{"id":"inv-1","status":"open","total_amount":"120.00","net_amount":"100.00","tax_amount":"20.00","paid_amount":"20.00","outstanding_amount":"100.00","vat_invoice_no":"VAT-1","buyer_tax_no":"BUY-1","seller_tax_no":"SELL-1"}]}`)
+	candidateFiltered, changed := FilterEnvelope(access, "/api/v1/finance/credit-notes/cn-1/allocation-candidates", candidateBody)
+	if !changed {
+		t.Fatal("credit note allocation candidate filter did not change response")
+	}
+	for _, key := range []string{"total_amount", "net_amount", "tax_amount", "paid_amount", "outstanding_amount", "vat_invoice_no", "buyer_tax_no", "seller_tax_no"} {
+		if strings.Contains(string(candidateFiltered), `"`+key+`"`) {
+			t.Fatalf("allocation candidate key %s still present: %s", key, candidateFiltered)
+		}
+	}
+	if !strings.Contains(string(candidateFiltered), `"id":"inv-1"`) || !strings.Contains(string(candidateFiltered), `"status":"open"`) {
+		t.Fatalf("allocation candidate non-protected fields missing: %s", candidateFiltered)
+	}
+
 	paymentBody := []byte(`{"code":"OK","message":"ok","data":{"amount":"50.00","base_amount":"50.00","allocated_amount":"10.00","unallocated_amount":"40.00","exchange_rate":"1.00","reference":"REF-1"}}`)
 	paymentFiltered, changed := FilterEnvelope(access, "/api/v1/finance/payments/p1", paymentBody)
 	if !changed {
@@ -307,8 +337,9 @@ func TestFilterDerivedFieldsAuditAndSearch(t *testing.T) {
 	auditBody := []byte(`{"code":"OK","message":"ok","data":{"items":[` +
 		`{"resource_type":"partner","before_data":{"name":"Old","phone":"13800001111","email":"old@example.com","tax_no":"TAX-1"},"after_data":{"name":"New","phone":"13800002222","email":"new@example.com","tax_no":"TAX-2"}},` +
 		`{"resource_type":"finance_invoice","before_data":{"total_amount":"120.00","base_total_amount":"120.00","status":"paid","allocations":[{"amount":"20.00"}]},"after_data":{"total_amount":"100.00","status":"open"}},` +
+		`{"resource_type":"finance_credit_note","before_data":{"amount":"50.00","remaining_amount":"40.00","status":"open"},"after_data":{"amount":"30.00","remaining_amount":"30.00","status":"open"}},` +
 		`{"resource_type":"role","before_data":{"name":"viewer"},"after_data":{"name":"viewer"}}` +
-		`],"total":3}}`)
+		`],"total":4}}`)
 	auditFiltered, changed := FilterEnvelope(access, "/api/v1/system/audit-logs", auditBody)
 	if !changed {
 		t.Fatal("audit log filter did not change response")
@@ -319,8 +350,8 @@ func TestFilterDerivedFieldsAuditAndSearch(t *testing.T) {
 		t.Fatalf("partner audit snapshot not filtered correctly: %s", auditFiltered)
 	}
 	if strings.Contains(textBody, `"total_amount"`) || strings.Contains(textBody, `"base_total_amount"`) ||
-		strings.Contains(textBody, `"amount"`) {
-		t.Fatalf("invoice audit snapshot leaked protected amounts: %s", auditFiltered)
+		strings.Contains(textBody, `"amount"`) || strings.Contains(textBody, `"remaining_amount"`) {
+		t.Fatalf("invoice/credit note audit snapshot leaked protected amounts: %s", auditFiltered)
 	}
 	if !strings.Contains(textBody, `"status":"paid"`) || !strings.Contains(textBody, `"name":"viewer"`) {
 		t.Fatalf("audit non-protected fields missing: %s", auditFiltered)

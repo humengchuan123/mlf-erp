@@ -61,12 +61,25 @@ export function getPermissionVersion(): number | null {
 }
 
 export function setPermissionVersion(version: number | null): void {
-  permissionVersion =
+  const normalized =
     version !== null && Number.isFinite(version) && version > 0 ? Math.floor(version) : null
-  if (permissionVersion === null) {
+  if (normalized === null) {
+    permissionVersion = null
     pendingPermissionVersion = null
     permissionVersionResetEpoch += 1
-  } else if (pendingPermissionVersion !== null && pendingPermissionVersion <= permissionVersion) {
+    return
+  }
+  if (permissionVersion === normalized) {
+    if (pendingPermissionVersion !== null && pendingPermissionVersion <= normalized) {
+      pendingPermissionVersion = null
+    }
+    return
+  }
+  // Authoritative session/version replacement: cancel any in-flight handler so
+  // it cannot commit a version from the previous session over the new state.
+  permissionVersion = normalized
+  permissionVersionResetEpoch += 1
+  if (pendingPermissionVersion !== null && pendingPermissionVersion <= normalized) {
     pendingPermissionVersion = null
   }
 }
@@ -75,6 +88,56 @@ export function setPermissionVersionHandler(
   handler: ((version: number) => void | Promise<void>) | null
 ): void {
   permissionVersionHandler = handler
+}
+
+function hasPendingPermissionVersion(): boolean {
+  return (
+    pendingPermissionVersion !== null &&
+    (permissionVersion === null || pendingPermissionVersion > permissionVersion)
+  )
+}
+
+async function drainPermissionVersion(): Promise<void> {
+  if (permissionVersionSyncing) {
+    return
+  }
+  if (!permissionVersionHandler) {
+    if (pendingPermissionVersion !== null) {
+      permissionVersion = Math.max(permissionVersion ?? 0, pendingPermissionVersion)
+      pendingPermissionVersion = null
+    }
+    return
+  }
+
+  permissionVersionSyncing = true
+  let restart = false
+  try {
+    while (hasPendingPermissionVersion()) {
+      const resetEpoch = permissionVersionResetEpoch
+      const target = pendingPermissionVersion as number
+      try {
+        await permissionVersionHandler(target)
+      } catch {
+        // Keep the pending version so a later response retries the refresh.
+        break
+      }
+      if (permissionVersionResetEpoch !== resetEpoch) {
+        // A new session/version replaced local state while the handler ran.
+        // If a newer response arrived in the meantime, continue for it.
+        restart = hasPendingPermissionVersion()
+        break
+      }
+      permissionVersion = Math.max(permissionVersion ?? 0, target)
+      if (pendingPermissionVersion !== null && pendingPermissionVersion <= permissionVersion) {
+        pendingPermissionVersion = null
+      }
+    }
+  } finally {
+    permissionVersionSyncing = false
+  }
+  if (restart && hasPendingPermissionVersion()) {
+    void drainPermissionVersion()
+  }
 }
 
 async function syncPermissionVersionFromHeader(header: string | null): Promise<void> {
@@ -94,43 +157,12 @@ async function syncPermissionVersionFromHeader(header: string | null): Promise<v
   }
   pendingPermissionVersion =
     pendingPermissionVersion === null ? parsed : Math.max(pendingPermissionVersion, parsed)
-  if (!permissionVersionHandler) {
-    permissionVersion = pendingPermissionVersion
-    pendingPermissionVersion = null
-    return
-  }
   // Reentrant calls (for example a refresh handler calling /auth/me) return
   // immediately so the outer loop can process any newer pending version.
   if (permissionVersionSyncing) {
     return
   }
-
-  permissionVersionSyncing = true
-  const resetEpoch = permissionVersionResetEpoch
-  try {
-    while (
-      permissionVersionResetEpoch === resetEpoch &&
-      pendingPermissionVersion !== null &&
-      (permissionVersion === null || pendingPermissionVersion > permissionVersion)
-    ) {
-      const target = pendingPermissionVersion
-      try {
-        await permissionVersionHandler(target)
-      } catch {
-        // Keep the pending version so a later response retries the refresh.
-        break
-      }
-      if (permissionVersionResetEpoch !== resetEpoch) {
-        break
-      }
-      permissionVersion = Math.max(permissionVersion ?? 0, target)
-      if (pendingPermissionVersion !== null && pendingPermissionVersion <= permissionVersion) {
-        pendingPermissionVersion = null
-      }
-    }
-  } finally {
-    permissionVersionSyncing = false
-  }
+  await drainPermissionVersion()
 }
 
 export class ApiClient {

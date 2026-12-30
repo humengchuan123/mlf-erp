@@ -99,6 +99,7 @@ CROSS JOIN (
         ('finance.invoice', 'total_amount'),
         ('finance.invoice', 'vat_invoice_no'),
         ('finance.invoice', 'buyer_tax_no'),
+        ('finance.invoice', 'seller_tax_no'),
         ('finance.payment', 'amount'),
         ('finance.payment', 'reference'),
         ('inventory.balance', 'avg_cost'),

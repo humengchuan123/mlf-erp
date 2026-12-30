@@ -53,7 +53,7 @@ func (s *UserService) List(ctx context.Context, tenantID, keyword string, page, 
 }
 
 func (s *UserService) Get(ctx context.Context, tenantID, id string) (*domain.User, error) {
-	return s.users.FindByID(ctx, tenantID, id)
+	return s.users.FindByID(ctx, tenantID, canonicalID(id))
 }
 
 func (s *UserService) Create(ctx context.Context, input CreateUserInput) (*domain.User, error) {
@@ -70,7 +70,8 @@ func (s *UserService) Create(ctx context.Context, input CreateUserInput) (*domai
 	if len(input.Password) < 8 {
 		return nil, domain.ErrWeakPassword
 	}
-	if err := s.validateRoleAssignment(ctx, actor, input.TenantID, input.RoleIDs); err != nil {
+	roleIDs := canonicalIDs(input.RoleIDs)
+	if err := s.validateRoleAssignment(ctx, actor, input.TenantID, roleIDs); err != nil {
 		return nil, err
 	}
 
@@ -93,8 +94,8 @@ func (s *UserService) Create(ctx context.Context, input CreateUserInput) (*domai
 	if err := s.users.Create(ctx, user); err != nil {
 		return nil, err
 	}
-	if len(input.RoleIDs) > 0 {
-		if err := s.users.SetRoles(ctx, user.TenantID, user.ID, input.RoleIDs); err != nil {
+	if len(roleIDs) > 0 {
+		if err := s.users.SetRoles(ctx, user.TenantID, user.ID, roleIDs); err != nil {
 			return nil, err
 		}
 	}
@@ -105,7 +106,7 @@ func (s *UserService) Create(ctx context.Context, input CreateUserInput) (*domai
 }
 
 func (s *UserService) Update(ctx context.Context, tenantID, id string, input UpdateUserInput) (*domain.User, error) {
-	user, err := s.users.FindByID(ctx, tenantID, id)
+	user, err := s.users.FindByID(ctx, tenantID, canonicalID(id))
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ func (s *UserService) Update(ctx context.Context, tenantID, id string, input Upd
 }
 
 func (s *UserService) Disable(ctx context.Context, tenantID, id string) error {
-	user, err := s.users.FindByID(ctx, tenantID, id)
+	user, err := s.users.FindByID(ctx, tenantID, canonicalID(id))
 	if err != nil {
 		return err
 	}
@@ -217,30 +218,32 @@ func (s *UserService) Disable(ctx context.Context, tenantID, id string) error {
 }
 
 func (s *UserService) SetRoles(ctx context.Context, tenantID, userID string, roleIDs []string) error {
-	if _, err := s.users.FindByID(ctx, tenantID, userID); err != nil {
+	canonicalUserID := canonicalID(userID)
+	if _, err := s.users.FindByID(ctx, tenantID, canonicalUserID); err != nil {
 		return err
 	}
 
 	actor, _ := auth.ActorFrom(ctx)
-	if userID == actor.UserID && !actor.IsSuperAdmin {
+	if canonicalUserID == canonicalID(actor.UserID) && !actor.IsSuperAdmin {
 		return domain.ErrForbidden
 	}
+	roleIDs = canonicalIDs(roleIDs)
 	if err := s.validateRoleAssignment(ctx, actor, tenantID, roleIDs); err != nil {
 		return err
 	}
-	if err := s.users.SetRoles(ctx, tenantID, userID, roleIDs); err != nil {
+	if err := s.users.SetRoles(ctx, tenantID, canonicalUserID, roleIDs); err != nil {
 		return err
 	}
 	return bumpPermissionVersion(ctx, s.permissions, tenantID)
 }
 
 func (s *UserService) GetRoleIDs(ctx context.Context, tenantID, userID string) ([]string, error) {
-	return s.users.GetRoleIDs(ctx, tenantID, userID)
+	return s.users.GetRoleIDs(ctx, tenantID, canonicalID(userID))
 }
 
 func (s *UserService) validateRoleAssignment(ctx context.Context, actor auth.Actor, tenantID string, roleIDs []string) error {
 	for _, roleID := range roleIDs {
-		role, err := s.roles.FindByID(ctx, tenantID, roleID)
+		role, err := s.roles.FindByID(ctx, tenantID, canonicalID(roleID))
 		if err != nil {
 			return err
 		}

@@ -1,7 +1,7 @@
 <template>
   <div>
     <PageHeader title="成本调整" description="按仓库和物料调整库存价值，系统自动更新移动平均成本并生成会计凭证。">
-      <el-button v-if="canWrite" type="primary" @click="openCreate">新建成本调整</el-button>
+      <el-button v-if="canCreateAdjustment" type="primary" @click="openCreate">新建成本调整</el-button>
     </PageHeader>
 
     <el-card shadow="never">
@@ -24,6 +24,15 @@
         <el-button type="primary" plain :disabled="loading" @click="search">查询</el-button>
         <el-button :disabled="loading" @click="resetSearch">重置</el-button>
       </div>
+
+      <el-alert
+        v-if="canWrite && !canReadCostBasis"
+        type="info"
+        :closable="false"
+        show-icon
+        class="page-alert"
+        title="当前角色缺少库存平均成本的读取权限，无法计算调整金额，因此不能新建成本调整。"
+      />
 
       <el-alert v-if="listError" type="error" :closable="false" show-icon class="page-alert">
         <span>加载成本调整失败：{{ listError }}</span>
@@ -370,6 +379,10 @@ interface AdjustmentLineForm {
 
 const authStore = useAuthStore()
 const canWrite = computed(() => authStore.hasPermission('inventory.cost.write'))
+const canReadCostBasis = computed(
+  () => authStore.fieldMode('inventory.balance', 'avg_cost') === 'allow'
+)
+const canCreateAdjustment = computed(() => canWrite.value && canReadCostBasis.value)
 
 const rows = ref<CostAdjustment[]>([])
 const loading = ref(false)
@@ -415,12 +428,14 @@ function isFutureDate(date: Date) {
 
 function formatMoney(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(4) : '-'
 }
 
 function formatQty(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(6) : '-'
 }
@@ -537,6 +552,10 @@ function resetForm() {
 }
 
 function openCreate() {
+  if (!canCreateAdjustment.value) {
+    ElMessage.warning('缺少库存平均成本读取权限，无法计算成本调整金额')
+    return
+  }
   createIdempotencyKey.value = newIdempotencyKey()
   resetForm()
   createVisible.value = true
@@ -637,12 +656,24 @@ async function refreshLineValuation(line: AdjustmentLineForm, notifyError: boole
     })
     if (request !== line.requestId) return false
     const item = result.items[0]
-    line.on_hand = item?.on_hand ?? '0'
-    line.avg_cost = item?.avg_cost ?? '0'
-    line.value = item?.value ?? '0'
+    line.on_hand = item?.on_hand ?? ''
+    line.avg_cost = item?.avg_cost ?? ''
+    line.value = item?.value ?? ''
     const onHand = Number(line.on_hand)
     if (!item || !Number.isFinite(onHand) || onHand <= 0) {
       line.error = '库存为 0，不能调整成本'
+      return false
+    }
+    if (
+      !canReadCostBasis.value ||
+      line.avg_cost === '' ||
+      line.avg_cost === '***' ||
+      line.value === '' ||
+      line.value === '***' ||
+      !Number.isFinite(Number(line.avg_cost)) ||
+      !Number.isFinite(Number(line.value))
+    ) {
+      line.error = '平均成本不可读，无法计算调整金额'
       return false
     }
     line.loaded = true

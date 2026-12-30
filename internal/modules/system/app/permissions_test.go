@@ -244,6 +244,15 @@ func TestPermissionServiceCRUDAndGuards(t *testing.T) {
 	if before.Name != "Read reports" || after.Name != "Read reports v2" || after.Type != "menu" {
 		t.Fatalf("Update() before/after = %+v / %+v", before, after)
 	}
+	before, after, err = service.Update(context.Background(), "t1", "custom.report.read", PermissionInput{
+		Name: "Read reports v3", Module: "custom",
+	})
+	if err != nil {
+		t.Fatalf("Update() without type error = %v", err)
+	}
+	if before.Type != "menu" || after.Type != "menu" || after.Name != "Read reports v3" {
+		t.Fatalf("Update() without type changed type: before=%+v after=%+v", before, after)
+	}
 
 	repo.assigned["t1|custom.report.read"] = 1
 	if _, err := service.Delete(context.Background(), "t1", "custom.report.read"); !errors.Is(err, domain.ErrPermissionInUse) {
@@ -257,8 +266,8 @@ func TestPermissionServiceCRUDAndGuards(t *testing.T) {
 	if err != nil || removed.Code != "custom.report.read" {
 		t.Fatalf("Delete() = %+v, %v; want deleted permission", removed, err)
 	}
-	if repo.bumpCount != 3 {
-		t.Fatalf("bumpCount = %d, want 3", repo.bumpCount)
+	if repo.bumpCount != 4 {
+		t.Fatalf("bumpCount = %d, want 4", repo.bumpCount)
 	}
 
 	// Custom permissions are visible and mutable only in their owner tenant.

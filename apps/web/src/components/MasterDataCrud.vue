@@ -1,7 +1,7 @@
 <template>
   <div>
     <PageHeader :title="title" :description="description">
-      <el-button v-if="canWrite" type="primary" @click="openCreate">新建</el-button>
+      <el-button v-if="canWriteFields" type="primary" @click="openCreate">新建</el-button>
     </PageHeader>
 
     <el-card shadow="never">
@@ -33,7 +33,7 @@
         </el-table-column>
         <el-table-column v-if="canWrite" label="操作" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button v-if="canWriteFields" link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button
               v-if="row.status !== 'disabled'"
               link
@@ -145,10 +145,11 @@ const props = defineProps<{
 }>()
 
 const authStore = useAuthStore()
-const canWrite = computed(
-  () =>
-    authStore.hasPermission(`${props.permission}.write`) &&
-    authStore.canWriteAllFields(props.permission)
+const canWrite = computed(() => authStore.hasPermission(`${props.permission}.write`))
+// Create/update full-replace payloads require write access to every protected
+// field; disable/enable routes only need the module write permission.
+const canWriteFields = computed(
+  () => canWrite.value && authStore.canWriteAllFields(props.permission)
 )
 
 const rows = ref<Record<string, any>[]>([])
@@ -203,6 +204,7 @@ function handleSizeChange() {
 }
 
 function openCreate() {
+  if (!canWriteFields.value) return
   editing.value = null
   resetForm()
   dialogVisible.value = true
@@ -216,6 +218,7 @@ function fieldPlaceholder(field: FieldConfig): string | undefined {
 }
 
 function openEdit(row: Record<string, any>) {
+  if (!canWriteFields.value) return
   editing.value = row
   resetForm()
   for (const field of props.fields) {

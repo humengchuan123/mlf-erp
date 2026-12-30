@@ -132,7 +132,7 @@ func (r *UserRepository) SetRoles(ctx context.Context, tenantID, userID string, 
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `DELETE FROM erp.user_roles WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID); err != nil {
-		return fmt.Errorf("delete user roles: %w", err)
+		return fmt.Errorf("delete user roles: %w", mapDBError(err))
 	}
 
 	for _, roleID := range roleIDs {
@@ -206,7 +206,7 @@ func (r *UserRepository) GetRoleIDs(ctx context.Context, tenantID, userID string
 		WHERE tenant_id = $1 AND user_id = $2
 		ORDER BY role_id`, tenantID, userID)
 	if err != nil {
-		return nil, fmt.Errorf("list user roles: %w", err)
+		return nil, fmt.Errorf("list user roles: %w", mapDBError(err))
 	}
 	defer rows.Close()
 
@@ -214,11 +214,14 @@ func (r *UserRepository) GetRoleIDs(ctx context.Context, tenantID, userID string
 	for rows.Next() {
 		var roleID string
 		if err := rows.Scan(&roleID); err != nil {
-			return nil, fmt.Errorf("scan user role: %w", err)
+			return nil, fmt.Errorf("scan user role: %w", mapDBError(err))
 		}
 		result = append(result, roleID)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user roles: %w", mapDBError(err))
+	}
+	return result, nil
 }
 
 type rowScanner interface {
@@ -238,7 +241,7 @@ func scanUser(row rowScanner) (*domain.User, error) {
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("scan user: %w", err)
+		return nil, fmt.Errorf("scan user: %w", mapDBError(err))
 	}
 	user.LastLoginAt = lastLoginAt
 	return &user, nil

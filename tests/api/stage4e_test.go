@@ -22,6 +22,13 @@ type stage4EEnvelope struct {
 
 func stage4ERaw(t *testing.T, c *client, method, path string, body any) (int, stage4EEnvelope, http.Header) {
 	t.Helper()
+	return stage4ERawWithHeaders(t, c, method, path, body, nil)
+}
+
+func stage4ERawWithHeaders(
+	t *testing.T, c *client, method, path string, body any, extra http.Header,
+) (int, stage4EEnvelope, http.Header) {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -35,6 +42,11 @@ func stage4ERaw(t *testing.T, c *client, method, path string, body any) (int, st
 		t.Fatalf("build request %s %s: %v", method, path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for key, values := range extra {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -413,6 +425,11 @@ func TestStage4E(t *testing.T) {
 			t.Fatalf("initial primary_org = %v, want DEPT-EAST", effective["primary_org"])
 		}
 		stage4EExpectError(t, admin, http.MethodGet, "/system/data-scope/users/not-a-uuid", nil, http.StatusBadRequest, "BAD_REQUEST")
+		stage4EExpectError(t, admin, http.MethodGet, "/system/users/not-a-uuid/roles", nil, http.StatusBadRequest, "BAD_REQUEST")
+		stage4EExpectError(t, admin, http.MethodPut, "/system/roles/not-a-uuid", map[string]any{
+			"code": "bad-id", "name": "Bad ID",
+		}, http.StatusBadRequest, "BAD_REQUEST")
+		stage4EExpectError(t, admin, http.MethodDelete, "/system/field-policies/not-a-uuid", nil, http.StatusBadRequest, "BAD_REQUEST")
 
 		demoCompanyEffective, _ := stage4EMustDo(t, admin, http.MethodGet, "/system/data-scope/users/"+demoCompanyID, nil, http.StatusOK)
 		if text(demoCompanyEffective, "effective_scope") != "company" || text(demoCompanyEffective, "effective_source") != "membership" {
@@ -891,6 +908,54 @@ func TestStage4E(t *testing.T) {
 		stage4EExpectErrorMention(t, custom, http.MethodPost, "/finance/payments", map[string]any{}, http.StatusForbidden, "FIELD_WRITE_FORBIDDEN", "finance.payment.amount")
 		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "amount", "mask", true)
 		stage4EExpectError(t, custom, http.MethodPost, "/finance/payments", map[string]any{}, http.StatusBadRequest, "BAD_REQUEST")
+
+		// Idempotency replay must be filtered using the current field policies.
+		idempotencyKey := stage4BUnique("stage4e-idem")
+		idempotencyHeaders := http.Header{"Idempotency-Key": []string{idempotencyKey}}
+		paymentReq := map[string]any{
+			"payment_type": text(payments[0], "payment_type"),
+			"partner_id":   text(payments[0], "partner_id"),
+			"payment_date": todayUTC(),
+			"currency":     text(payments[0], "currency"),
+			"amount":       "12.3400",
+			"method":       "bank",
+			"reference":    stage4BUnique("4E-IDEM-REF"),
+			"remark":       "stage4e idempotency replay",
+		}
+		if rate := text(payments[0], "exchange_rate"); rate != "" {
+			paymentReq["exchange_rate"] = rate
+		}
+		firstStatus, firstEnvelope, _ := stage4ERawWithHeaders(
+			t, custom, http.MethodPost, "/finance/payments", paymentReq, idempotencyHeaders,
+		)
+		if firstStatus != http.StatusCreated {
+			t.Fatalf("idempotent payment create status = %d, want 201, code=%s message=%s",
+				firstStatus, firstEnvelope.Code, firstEnvelope.Message)
+		}
+		firstPayment := stage4EMap(t, firstEnvelope)
+		if text(firstPayment, "amount") != "***" || text(firstPayment, "reference") != paymentReq["reference"] {
+			t.Fatalf("first idempotent payment response = %v, want masked amount and allowed reference", firstPayment)
+		}
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "amount", "deny", true)
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "reference", "deny", true)
+		replayStatus, replayEnvelope, replayHeaders := stage4ERawWithHeaders(
+			t, custom, http.MethodPost, "/finance/payments", paymentReq, idempotencyHeaders,
+		)
+		if replayStatus != http.StatusCreated {
+			t.Fatalf("idempotent payment replay status = %d, want 201, code=%s message=%s",
+				replayStatus, replayEnvelope.Code, replayEnvelope.Message)
+		}
+		replayed := stage4EMap(t, replayEnvelope)
+		if text(replayed, "id") != text(firstPayment, "id") {
+			t.Fatalf("replayed payment id = %q, want %q", text(replayed, "id"), text(firstPayment, "id"))
+		}
+		stage4ERequireAbsent(t, replayed, "amount", "base_amount", "allocated_amount", "unallocated_amount", "exchange_rate", "reference")
+		if replayHeaders.Get("Idempotency-Replayed") != "true" {
+			t.Fatalf("Idempotency-Replayed = %q, want true", replayHeaders.Get("Idempotency-Replayed"))
+		}
+		if replayHeaders.Get("X-Permission-Version") == "" {
+			t.Fatal("X-Permission-Version header missing on idempotent replay")
+		}
 
 		// Grant write on partner fields and invoice issue fields.
 		stage4EUpsertPolicy(t, admin, "role", roleID, "masterdata.partner", "phone", "allow", true)

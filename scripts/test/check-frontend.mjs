@@ -519,7 +519,8 @@ assertFile('apps/web/src/views/inventory/CostAdjustmentListView.vue', [
   'newIdempotencyKey',
   'shouldRetainIdempotencyKey',
   "const canWrite = computed(() => authStore.hasPermission('inventory.cost.write'))",
-  '<el-button v-if="canWrite" type="primary" @click="openCreate">新建成本调整</el-button>',
+  'const canCreateAdjustment = computed',
+  '<el-button v-if="canCreateAdjustment" type="primary" @click="openCreate">新建成本调整</el-button>',
   ':show-close="!saving"',
   ':close-on-press-escape="false"',
   ':before-close="handleCreateBeforeClose"',
@@ -1307,6 +1308,7 @@ assertFile('apps/web/src/stores/auth.ts', [
 
 assertFile('apps/web/src/components/MasterDataCrud.vue', [
   'canWriteAllFields',
+  'canWriteFields',
   'fieldMode',
   'fieldPlaceholder'
 ])
@@ -1314,7 +1316,23 @@ assertFile('apps/web/src/components/MasterDataCrud.vue', [
 assertFile('apps/web/src/main.ts', [
   'setPermissionVersionHandler',
   '权限已更新',
-  'authStore.loadMe()'
+  'authStore.loadMe()',
+  'permissionsAny',
+  'throw error'
+])
+
+assertFile('apps/web/src/views/finance/CreditNoteListView.vue', [
+  'canReadAmounts',
+  'canUseAmounts',
+  'canApplyAmounts',
+  'canRefundAmounts',
+  'finance.invoice'
+])
+
+assertFile('apps/web/src/views/finance/PaymentListView.vue', [
+  'canAllocate',
+  'fieldMode',
+  'finance.invoice'
 ])
 
 assertFile('apps/web/src/views/system/PermissionListView.vue', [
@@ -1401,7 +1419,13 @@ assertFile('apps/web/src/views/inventory/TransactionListView.vue', [
 assertFile('apps/web/src/views/inventory/CostAdjustmentListView.vue', [
   'canReadField',
   'inventory.cost_adjustment',
+  'canReadCostBasis',
   'total_amount'
+])
+
+assertFile('apps/web/src/views/inventory/CostReportView.vue', [
+  "canReadField('inventory.cost_adjustment', 'total_amount')",
+  "value === '***'"
 ])
 
 assertFile('apps/web/src/views/system/UserListView.vue', [
@@ -1443,7 +1467,8 @@ assertFile('scripts/test/check-sdk-permission-version.mjs', [
   'X-Permission-Version',
   'reentrant',
   'transient failure',
-  'concurrent'
+  'concurrent',
+  'new-session'
 ])
 
 assertFile('api/openapi.yaml', [

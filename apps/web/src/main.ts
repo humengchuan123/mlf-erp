@@ -28,6 +28,20 @@ setUnauthorizedHandler(() => {
     router.push({ name: 'login' })
   }
 })
+function currentRoutePermissionDenied(): boolean {
+  const meta = router.currentRoute.value.meta
+  const required = meta.permission as string | undefined
+  if (required && !authStore.hasPermission(required)) {
+    return true
+  }
+  const anyOf = meta.permissionsAny as string[] | undefined
+  return Boolean(
+    anyOf &&
+      anyOf.length > 0 &&
+      !anyOf.some((code) => authStore.hasPermission(code))
+  )
+}
+
 setPermissionVersionHandler(async () => {
   if (!authStore.hasToken) {
     return
@@ -35,8 +49,7 @@ setPermissionVersionHandler(async () => {
   try {
     await authStore.loadMe()
     ElMessage.info('权限已更新，菜单与字段权限已刷新')
-    const required = router.currentRoute.value.meta.permission as string | undefined
-    if (required && !authStore.hasPermission(required)) {
+    if (currentRoutePermissionDenied()) {
       await router.replace({ name: 'forbidden' })
     }
   } catch (error) {
@@ -45,7 +58,11 @@ setPermissionVersionHandler(async () => {
       if (router.currentRoute.value.name !== 'login') {
         await router.push({ name: 'login' })
       }
+      return
     }
+    // Rethrow transient failures so the SDK keeps the pending permission
+    // version and retries on a later protected response.
+    throw error
   }
 })
 

@@ -23,7 +23,7 @@
 ### 2.1 权限版本与系统权限
 
 - `erp.tenants` 新增 `permission_version bigint NOT NULL DEFAULT 1`。
-- `erp.permissions` 新增 `is_system boolean NOT NULL DEFAULT false`；迁移把已有权限标记为系统权限，`cmd/seed` 同步标记。
+- `erp.permissions` 新增 `is_system boolean NOT NULL DEFAULT false` 与 `owner_tenant_id uuid NULL REFERENCES erp.tenants(id)`；迁移把已有权限标记为系统权限（owner NULL），`cmd/seed` 同步标记；自定义权限写入创建租户的 `owner_tenant_id`，列表/查找/修改/删除及角色授权仅可见本租户与系统权限。
 
 ### 2.2 字段权限 `erp.field_permissions`
 
@@ -44,7 +44,7 @@
 ### 2.5 Down
 
 - 存在非系统权限（`is_system=false`）、任一字段策略或任一数据范围规则时拒绝回滚。
-- 否则删除新增权限码及角色授权，删除两张新表，移除 `permissions.is_system` 与 `tenants.permission_version`。
+- 否则删除新增权限码及角色授权，删除两张新表，移除 `permissions.is_system`、`permissions.owner_tenant_id` 与 `tenants.permission_version`。
 
 ## 3. 字段级权限
 
@@ -61,7 +61,8 @@
 | `finance.invoice` | `total_amount` | 含税总额 | `total_amount` | — |
 | `finance.invoice` | `vat_invoice_no` | 增值税发票号 | `vat_invoice_no` | `vat_invoice_no`：`POST /finance/invoices/:id/issue` |
 | `finance.invoice` | `buyer_tax_no` | 购方税号 | `buyer_tax_no` | `buyer_tax_no`：同上 |
-| `finance.payment` | `amount` | 金额 | `amount` | — |
+| `finance.invoice` | `seller_tax_no` | 销方税号 | `seller_tax_no` | `seller_tax_no`：同上 |
+| `finance.payment` | `amount` | 金额 | `amount` | `amount`：`POST /finance/payments`（与 `reference` 同时校验） |
 | `finance.payment` | `reference` | 参考号 | `reference` | `reference`：`POST /finance/payments` |
 | `inventory.balance` | `avg_cost` | 平均成本 | `avg_cost` | — |
 | `inventory.transaction` | `unit_cost` | 单位成本 | `unit_cost` | — |
@@ -69,7 +70,18 @@
 | `inventory.cost_adjustment` | `total_amount` | 调整总额 | `total_amount` | — |
 | `system.user` | `email` | 邮箱 | `email` | `email`：`POST /system/users`、`PUT /system/users/:id` |
 
-读取过滤路由映射（路径前缀，去除 `/api/v1`）：`/masterdata/partners → masterdata.partner`、`/masterdata/materials → masterdata.material`、`/finance/invoices → finance.invoice`、`/finance/payments → finance.payment`、`/inventory/balances → inventory.balance`、`/inventory/transactions → inventory.transaction`、`/inventory/cost-adjustments → inventory.cost_adjustment`、`/system/users → system.user`。未映射路径不应用字段过滤。
+目录共 17 个受保护字段。派生/等价 key 归并到对应字段统一过滤：
+
+- `finance.invoice.net_amount`：`base_net_amount`；`tax_amount`：`base_tax_amount`。
+- `finance.invoice.total_amount`：`base_total_amount`、`base_revalued_amount`、`paid_amount`、`base_paid_amount`、`outstanding_amount`、`credited_amount`、`base_credited_amount`、`exchange_rate`、嵌套 `amount`/`base_amount`/`invoice_base_amount`，以及贷项单金额 `applied_amount`/`applied_base_amount`/`refunded_amount`/`refunded_base_amount`/`remaining_amount`/`remaining_base_amount`/`cash_base_amount`/`fx_adjustment`。
+- `finance.payment.amount`：`base_amount`、`allocated_amount`、`base_allocated_amount`、`unallocated_amount`、`exchange_rate`、`invoice_base_amount`。
+- `inventory.balance.avg_cost`：估值 `value` 与汇总 `total_value`。
+- `inventory.transaction.amount`：`cost_amount`、`total_cost`、`diff_amount`、`gain_amount`、`loss_amount`；`unit_cost` 同步覆盖 COGS/作业单位成本。
+- `inventory.cost_adjustment.total_amount`：调整行 `old_avg_cost`/`new_avg_cost`/`old_value`/`new_value`/`amount`，对账 `inventory_value`/`gl_balance`/`difference`，成本期间 `opening_value`/`inbound_value`/`outbound_value`/`adjustment_value`/`closing_value`/`cogs_amount`/`gl_inventory_value`/`gl_cogs_amount`/`inventory_difference`/`cogs_difference`/`variance_amount`。
+
+读取过滤路由映射（路径前缀，去除 `/api/v1`）：`/masterdata/partners → masterdata.partner`、`/masterdata/materials → masterdata.material`、`/finance/invoices` 与 `/finance/credit-notes → finance.invoice`（含 `/finance/credit-notes/:id/allocation-candidates` 返回的发票候选字段）、`/finance/payments → finance.payment`、`/inventory/balances` 与 `/inventory/valuation → inventory.balance`、`/inventory/transactions` 与 `/inventory/cogs`/`/inventory/transfers`/`/inventory/stocktakes → inventory.transaction`、`/inventory/cost-adjustments`/`/inventory/reconciliation`/`/inventory/cost-periods → inventory.cost_adjustment`、`/system/users → system.user`。`/system/audit-logs` 按 `resource_type`（含 `finance_credit_note`）映射资源过滤 `before_data`/`after_data` 快照。未映射路径不应用字段过滤。
+
+列表 `keyword` 搜索：仅当受保护列对应字段读取策略为 `allow` 时才将该列纳入 SQL 匹配；`mask/deny` 排除，避免 match/no-match 探测隐藏值（无可搜索列时返回空集）。
 
 ### 3.2 生效规则（默认拒绝 + 显式授权）
 
@@ -85,8 +97,9 @@
 
 - 受保护路由组在认证中间件之后挂载 `fieldmw.Middleware`：
   - 通过 `fieldperm.AccessLoader` 加载当前用户生效字段访问表与租户权限版本；写入上下文、更新 Actor 的 `PermissionVersion`、设置响应头 `X-Permission-Version`。
-  - **写入校验**：对非 `GET/HEAD/OPTIONS` 请求，匹配目录中声明了写路由的字段；若匹配的受保护写字段 `write_allowed=false`，在进入 handler 前返回 `403 FIELD_WRITE_FORBIDDEN`（`message` 含 `resource.field`）。对整单替换式接口，未获全部受保护可写字段授权的请求一律拒绝，避免通过省略字段清空敏感值。
-  - **响应过滤**：用缓冲 Writer 包裹请求处理（位于幂等中间件外层），`c.Next()` 后解析 2xx JSON 响应信封的 `data`，递归遍历对象/数组；`deny` 删除 key，`mask` 将值替换为字符串 `"***"`，`allow` 保留；超级管理员或无受限字段的资源直接原样写出。因此幂等重放响应同样按当前权限过滤。
+  - **写入校验**：对非 `GET/HEAD/OPTIONS` 请求，匹配目录中声明了写路由的字段；若匹配的受保护写字段 `write_allowed=false`，在进入 handler 前返回 `403 FIELD_WRITE_FORBIDDEN`（`message` 含 `resource.field`）。对整单替换式接口，未获全部受保护可写字段授权的请求一律拒绝，避免通过省略字段清空敏感值。收付款创建同时要求 `amount` 与 `reference` 写授权；发票开票同时要求 `vat_invoice_no`/`buyer_tax_no`/`seller_tax_no`。
+  - **写回保护**：客商/物料/用户全量更新接口中，若受保护字段读取策略非 `allow` 且提交值为空或 `"***"`，服务端保留原值，避免脱敏值回写或隐藏字段被清空。
+  - **响应过滤**：用缓冲 Writer 包裹请求处理（位于幂等中间件外层），`c.Next()` 后解析 2xx JSON 响应信封的 `data`，递归遍历对象/数组；`deny` 删除 key，`mask` 将值替换为字符串 `"***"`，`allow` 保留；超级管理员或无受限字段的资源直接原样写出。因此幂等重放响应同样按当前权限过滤；无 body 的状态响应（如 204）保留原状态码。
 - `X-Permission-Version` 由认证/字段中间件在请求开始时读取数据库写入；变更请求本身响应可能仍是旧版本，下一次请求即返回新版本并触发前端刷新。
 - 字段策略、数据范围规则与权限数据每请求从数据库加载（无进程内缓存），保证一致性与即时生效；仅按用户与字段做小结果集查询。
 
@@ -99,7 +112,7 @@
 - `PUT /system/field-policies`（`system.field_policy.write`）：`{subject_type, subject_id, resource, field, read_mode, write_allowed}` 按唯一键 upsert；校验主体存在、字段在目录中、`read_mode in (allow,mask,deny)`；写审计 `field_policy.upsert`（before/after，`resource_type='field_policy'`）并提升权限版本。
 - `DELETE /system/field-policies/:id`（`system.field_policy.write`）：删除策略；写审计 `field_policy.delete`；提升权限版本。
 - 错误：非法输入 400 `BAD_REQUEST`；主体不存在 404 `NOT_FOUND`；字段写越权 403 `FIELD_WRITE_FORBIDDEN`。
-- `/auth/login`、`/auth/refresh` 响应与 `/auth/me` 增加 `permission_version`（number）与 `field_access` 数组（目录全量字段当前生效的 `resource/field/read_mode/write_allowed`，超级管理员全为 `allow/true`）。
+- `/auth/login`、`/auth/refresh` 响应与 `/auth/me` 增加 `permission_version`（number）与 `field_access` 数组（目录全量字段当前生效的 `resource/field/read_mode/write_allowed/write_protected`，超级管理员全为 `allow/true`）。
 
 ## 4. 数据范围管理
 
@@ -109,7 +122,7 @@
 - 用户规则（`subject_type='user'`，`source='user'`）>
 - 角色规则（该用户所有角色规则中取最宽：`all > company > dept > self`，`source='role'`）>
 - 主组织规则（`subject_type='org'` 且 `subject_id = 用户 primary_org_id`，`source='org'`）>
-- 既有 `org_memberships.data_scope` 回退（`source='membership'`）>
+- 主组织成员关系 `org_memberships.data_scope` 回退（仅匹配用户主组织 `org_id = primary_org_id`，`source='membership'`）>
 - 默认 `self`（`source='default'`）。
 - 认证中间件每请求通过 `DataScopeRepository.Resolve` 计算并写入 `Actor.DataScope`；`company/dept` 仍沿用组织 path 解析与既有各模块过滤逻辑，因此规则变更下一请求立即生效。
 - 当用户无主组织时，`dept/company` 仍回退 `self`；显式 `all` 规则保持 `all`。
@@ -120,24 +133,26 @@
 - `PUT /system/data-scope/rules`（`system.data_scope.write`）：`{subject_type, subject_id, data_scope}` 校验主体存在与范围合法后 upsert；审计 `data_scope.rule.upsert`（before/after，`resource_type='data_scope_rule'`，`resource_id='<type>:<id>'`）；提升权限版本。
 - `DELETE /system/data-scope/rules/:subject_type/:subject_id`（`system.data_scope.write`）：删除规则；审计 `data_scope.rule.delete`（before）；提升权限版本。
 - `POST /system/data-scope/preview`（`system.data_scope.read`）：`{subject_type, subject_id, data_scope}`；按“假设该规则已保存、其他规则不变”计算每个受影响用户（用户主体：本人；角色主体：拥有该角色的用户；组织主体：主组织为该组织的用户）的 `current_scope/current_source` 与 `preview_scope/preview_source`，返回 `affected_users` 与 `total`。
-- `GET /system/data-scope/users/:id`（`system.data_scope.read`）：返回用户生效范围 `effective_scope/effective_source`、角色、主组织与可访问组织列表（`accessible_organizations`，按 `all/company/dept/self` 计算供预览影响）。
-- 校验失败 400/404；无权限 403。
+- `GET /system/data-scope/users/:id`（`system.data_scope.read`）：返回用户生效范围 `effective_scope/effective_source`、角色编码 `roles`、主组织 `primary_org_id`/`primary_org` 与可访问组织列表 `accessible_organizations`（按 `all/company/dept/self` 计算供预览影响）。
+- 路径与请求中的 UUID 统一规范化为小写标准格式；非法 UUID 返回 400，主体不存在返回 404；无权限 403。
+- `GET /system/permission-subjects`（`system.field_policy.read` 或 `system.data_scope.read`）：返回角色/用户/组织精简选项，供字段策略与数据范围管理页使用，避免依赖 `system.role/user/org.read`。
 
 ## 5. 权限版本与前端同步
 
 - 权限版本写入 `erp.tenants.permission_version`；下列操作成功后递增：角色创建/更新/删除/设置权限、用户创建/更新/禁用/设置角色、权限目录创建/更新/删除、字段策略 upsert/删除、数据范围规则 upsert/删除。
 - 受保护 API 响应头持续返回 `X-Permission-Version`；登录/刷新/`/auth/me` 响应体返回 `permission_version`。
 - SDK 客户端：
-  - 记录当前 `permission_version`；响应头版本更高时更新本地版本并触发注册的刷新回调（并发去重）。
-  - 回调调用 `/auth/me` 更新 Pinia 中的 `user/roles/permissions/field_access/permission_version`，随后提示“权限已更新”，并按当前路由权限决定是否跳转 403。无需重新登录。
+  - 记录当前 `permission_version`；响应头版本更高时记录 pending 并触发注册的刷新回调（并发串行、重入立即返回由外层循环处理、失败保留 pending 等待后续响应重试）。
+  - 回调调用 `/auth/me` 更新 Pinia 中的 `user/roles/permissions/field_access/permission_version`，随后提示“权限已更新”，并按当前路由 `permission` 或 `permissionsAny` 判断是否跳转 403；回调非 401 失败继续抛错以触发重试。无需重新登录。
+  - 清除会话或登录切换（`setPermissionVersion(null)` 或非空版本替换）递增 reset epoch，阻止旧会话在途刷新回写。
 - 由于后端每请求实时从数据库组装权限和数据范围，角色/权限/数据范围变更天然在下一请求生效；版本号只用于客户端菜单/按钮/列缓存失效。
 
 ## 6. 权限目录 CRUD 与角色-权限矩阵
 
 - 权限目录：
-  - 既有 `GET /system/permissions` 保持路径，返回增加 `is_system`；鉴权扩展为 `system.role.read` 或 `system.permission.read`。
+  - 既有 `GET /system/permissions` 保持路径，返回增加 `is_system`；鉴权扩展为 `system.role.read` 或 `system.permission.read`；自定义权限按 `owner_tenant_id` 租户隔离（系统权限为 NULL，所有租户可见）。
   - `POST /system/permissions`、`PUT /system/permissions/:code`、`DELETE /system/permissions/:code` 需要 `system.permission.write`。
-  - 创建校验：`code` 匹配 `^[a-z][a-z0-9_.-]{1,99}$`，`name/module` 非空，`type in (api,menu,button,field)`（缺省 `api`）；重复返回 409 `CONFLICT`。
+  - 创建校验：`code` 匹配 `^[a-z][a-z0-9_.-]{1,99}$`，`name/module` 非空，`type in (api,menu,button,field)`（缺省 `api`）；更新省略 `type` 时保留原类型；重复返回 409 `CONFLICT`。
   - 系统权限禁止更新/删除，返回 409 `SYSTEM_PERMISSION`；被角色引用的自定义权限禁止删除，返回 409 `PERMISSION_IN_USE`。
   - 角色 `SetPermissions` 校验权限码全部存在（否则 400 `BAD_REQUEST` 且事务回滚），去重。
 - 角色-权限矩阵：
@@ -155,26 +170,30 @@
   - `system/PermissionMatrixView.vue`：角色-权限矩阵（权限为行、角色为列，切换复选框即时保存，系统角色仅超管可编辑）。
   - `system/FieldPolicyView.vue`：字段策略管理（目录展示 + 策略列表 + 新建/编辑/删除，支持角色/用户/组织主体与 allow/mask/deny/写开关）。
   - `system/DataScopeView.vue`：数据范围规则列表/编辑/删除、预览影响（受影响用户当前/预览范围）、按用户查看生效范围与可访问组织。
-- 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/税号/发票号列与详情项，写入控件禁用）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额）、`UserListView`（邮箱）。
-- 路由/菜单新增 `system/permissions`、`system/permission-matrix`、`system/field-policies`、`system/data-scope`；`scripts/test/check-frontend.mjs` 增加检查项。
+- 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/派生金额/税号/发票号列与详情项，写入控件禁用）、`PaymentListView`（金额/派生金额/汇率/参考号列与详情，创建/核销入口按写/读权限控制）、`CreditNoteListView`（金额列/详情及抵用/退款入口）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额与依赖平均成本的新建入口）、`CostReportView`（估值/COGS/对账/成本期间/期间明细列与汇总）、`UserListView`（邮箱）。脱敏值 `"***"` 原样展示；读取非 `allow` 时新建/编辑/核销等依赖精确金额的操作被禁用并说明原因。
+- 路由/菜单新增 `system/permissions`、`system/permission-matrix`、`system/field-policies`、`system/data-scope`；权限矩阵路由/菜单允许 `system.role.read` 或 `system.permission.read`；`scripts/test/check-frontend.mjs` 增加检查项。
 
 ## 8. 错误与兼容性
 
 - 新增系统错误码：`FIELD_WRITE_FORBIDDEN`、`SYSTEM_PERMISSION`、`PERMISSION_IN_USE`；HTTP 状态分别 403/409/409。
 - 既有接口默认响应保持兼容：超级管理员与已回填/演示角色不受字段过滤影响；新增响应字段仅追加。
-- 既有数据范围回退逻辑保留：没有规则时沿用 `org_memberships.data_scope` 读取（修复为按主组织匹配，找不到时尝试该用户任一成员关系再回退 `self`，保持 demo 用户既有行为）。找不到用户/组织等既有行为不变。
-- 写字段越权对整单替换接口更严格：受限用户必须被授予该资源全部受保护可写字段权限才能调用对应更新/创建接口；这是为避免隐藏字段被省略清空或改写。
+- 既有数据范围回退逻辑保留：没有规则时沿用 `org_memberships.data_scope` 读取，仅按用户主组织匹配成员关系，找不到时回退 `self`（不跨其他成员关系放大范围）。找不到用户/组织等既有行为不变。
+- 写字段越权对整单替换接口更严格：受限用户必须被授予该资源全部受保护可写字段权限才能调用对应更新/创建接口；这是为避免隐藏字段被省略清空或改写。受保护读取非 `allow` 时，全量更新提交空值或 `"***"` 保留原值；未授权 `masterdata.*.write` 的禁用/启用接口不受字段写校验影响。
+- 既有用户/角色路径 UUID 统一规范化；非法 UUID 映射为 400 而非 500，自角色修改保护使用规范化 ID 比较。
 
 ## 9. 测试计划
 
 - Go 单元测试：
-  - `internal/platform/fieldperm`：目录/路由映射、优先级（超管、用户覆盖、角色合并、组织、默认拒绝）、响应过滤（嵌套/数组、删除/脱敏/允许）、写路由匹配与严格写校验。
-  - `internal/modules/system/app`：字段策略/数据范围/权限服务校验与版本递增、数据范围解析纯函数；更新既有 fake 与授权测试。
+  - `internal/platform/fieldperm`：目录/路由映射（含贷项单/估值/COGS/对账/成本期间/库存作业）、优先级（超管、用户覆盖、角色合并、组织、默认拒绝）、响应过滤（嵌套/数组、派生别名、删除/脱敏/允许、审计快照映射）、搜索列侧信道保护、写路由匹配与严格写校验。
+  - `internal/platform/fieldmw`：响应过滤、写拒绝、无 body 状态保留、幂等直写重放过滤。
+  - `internal/modules/system/app`：字段策略/数据范围/权限服务校验、租户隔离、类型保留、UUID 规范化/自角色保护与版本递增、数据范围解析纯函数；更新既有 fake 与授权测试。
+  - `internal/modules/masterdata/app`：受保护字段空值/`"***"` 写回保护。
+  - `scripts/test/check-sdk-permission-version.mjs`：SDK 版本刷新重入、失败重试、并发与登出/新会话切换。
 - 接口测试 `tests/api/stage4e_test.go`（专用库 `mlf_erp_stage4e_test`、端口 18105、脚本 `scripts/test/stage4e-api.ps1`）：
   - 字段目录与策略 CRUD、非法输入/主体/权限校验、审计日志与版本递增。
-  - 无字段授权自定义角色的主数据/财务/库存列表与详情字段缺失；allow/mask/deny 与用户覆盖优先级；写请求 403 `FIELD_WRITE_FORBIDDEN`，授权后可写；无权限角色调用管理 API 403；权限版本头与 `/auth/me`/登录响应同步。
-  - 数据范围规则 CRUD/预览/生效（无需重新登录、下一请求生效）、用户>角色>组织>回退优先级、审计与版本递增、受影响用户/可访问组织。
-  - 权限目录 CRUD、系统权限保护、引用保护、角色权限矩阵、角色非法权限码回滚、权限变更同 token 立即生效（200↔403）。
+  - 无字段授权自定义角色的主数据/财务/库存/成本调整/估值/COGS/对账/收付款/用户列表与详情字段缺失或脱敏；派生字段、审计快照过滤与关键字侧信道；allow/mask/deny 与用户/组织覆盖优先级；写请求 403 `FIELD_WRITE_FORBIDDEN`（含收付款金额专项与用户更新）、授权后可写、脱敏/空值写回保持、幂等重放过滤；无权限角色调用管理 API 403；权限版本头与 `/auth/me`/登录/刷新响应同步。
+  - 数据范围规则 CRUD/预览/生效（无需重新登录、下一请求生效）、用户>角色>组织>主组织成员回退优先级、UUID 规范化/非法 400、角色/主组织元数据、审计与版本递增、受影响用户/可访问组织。
+  - 权限目录 CRUD、租户隔离、系统权限保护、引用保护、类型保留、角色权限矩阵、角色非法权限码回滚、权限变更同 token 立即生效（200↔403）；仅字段策略/数据范围读权限角色可使用 `/system/permission-subjects` 而不具备无关用户/角色/字段策略权限。
 - 回归：既有 Stage 3B–4D-2 全量集成回归（干净库）、`go test ./...`、`go vet ./...`、`pnpm typecheck:web`、`pnpm test:frontend`、`pnpm build:web`、OpenAPI YAML 解析、空库迁移 up→down→up、有数据 Down 拒绝、数据核对 SQL（新增表约束/审计/版本）。
 
 ## 10. 非目标与风险

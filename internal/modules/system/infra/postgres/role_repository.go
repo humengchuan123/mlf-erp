@@ -67,7 +67,7 @@ func (r *RoleRepository) FindByID(ctx context.Context, tenantID, id string) (*do
 	if err != nil {
 		return nil, err
 	}
-	permissions, err := r.permissionCodes(ctx, tenantID, id)
+	permissions, err := r.permissionCodes(ctx, tenantID, role.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +240,7 @@ func scanRole(row rowScanner) (*domain.Role, error) {
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("scan role: %w", err)
+		return nil, fmt.Errorf("scan role: %w", mapDBError(err))
 	}
 	return &role, nil
 }

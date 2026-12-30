@@ -83,10 +83,19 @@
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button
-              v-if="canWrite && row.status !== 'allocated'"
+              v-if="canWrite && row.status !== 'allocated' && canAllocate"
               link
               type="primary"
               @click="openAllocate(row)"
+            >
+              核销
+            </el-button>
+            <el-button
+              v-else-if="canWrite && row.status !== 'allocated'"
+              link
+              type="primary"
+              disabled
+              title="缺少收付款或发票金额字段的读取权限，无法核销"
             >
               核销
             </el-button>
@@ -477,6 +486,12 @@ const canCreatePayment = computed(
     authStore.canWriteField('finance.payment', 'amount') &&
     authStore.canWriteField('finance.payment', 'reference')
 )
+const canAllocate = computed(
+  () =>
+    canWrite.value &&
+    authStore.fieldMode('finance.payment', 'amount') === 'allow' &&
+    authStore.fieldMode('finance.invoice', 'total_amount') === 'allow'
+)
 const canReverse = computed(() => authStore.hasPermission('finance.payment.reverse'))
 
 const payments = ref<Payment[]>([])
@@ -842,6 +857,10 @@ async function saveReverse() {
 }
 
 async function openAllocate(payment: Payment) {
+  if (!canAllocate.value) {
+    ElMessage.warning('缺少收付款或发票金额字段的读取权限，无法核销')
+    return
+  }
   const request = ++allocateRequest
   allocateIdempotencyKey.value = newIdempotencyKey()
   try {
@@ -856,9 +875,14 @@ async function openAllocate(payment: Payment) {
       (invoice) =>
         invoice.currency === payment.currency &&
         invoice.status !== 'paid' &&
+        Number.isFinite(Number(invoice.outstanding_amount)) &&
         Number(invoice.outstanding_amount) > 0
     )
     let remaining = Number(payment.unallocated_amount)
+    if (!Number.isFinite(remaining)) {
+      ElMessage.error('收付款未核销金额数据无效，无法核销')
+      return
+    }
     allocateLines.value = outstandingInvoices.map((invoice: Invoice) => {
       const outstanding = Number(invoice.outstanding_amount)
       const amount = Math.min(remaining, outstanding)
@@ -887,11 +911,12 @@ async function saveAllocate() {
   const allocations = allocateLines.value
     .filter((line) => Number(line.amount) > 0)
     .map((line) => ({ invoice_id: line.id, amount: line.amount }))
-  if (allocations.length === 0) {
+  const unallocated = Number(allocateTarget.value.unallocated_amount)
+  if (!Number.isFinite(unallocated) || allocations.length === 0) {
     ElMessage.warning('请填写本次核销金额')
     return
   }
-  if (Number(allocateTotal.value) > Number(allocateTarget.value.unallocated_amount)) {
+  if (Number(allocateTotal.value) > unallocated) {
     ElMessage.warning('核销合计不能超过收付款未核销金额')
     return
   }

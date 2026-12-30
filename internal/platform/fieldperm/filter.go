@@ -92,7 +92,8 @@ func auditResource(resourceType string) string {
 		return "masterdata.partner"
 	case "material", "masterdata.material":
 		return "masterdata.material"
-	case "invoice", "finance_invoice", "finance.invoice":
+	case "invoice", "finance_invoice", "finance.invoice",
+		"finance_credit_note", "credit_note", "finance.credit_note":
 		return "finance.invoice"
 	case "payment", "finance_payment", "finance.payment":
 		return "finance.payment"

@@ -415,39 +415,84 @@
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="期初" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="期初"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.opening_value) }}</template>
               </el-table-column>
-              <el-table-column label="入库" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="入库"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.inbound_value) }}</template>
               </el-table-column>
-              <el-table-column label="出库" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="出库"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.outbound_value) }}</template>
               </el-table-column>
-              <el-table-column label="调整" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="调整"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.adjustment_value) }}</template>
               </el-table-column>
-              <el-table-column label="期末" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="期末"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.closing_value) }}</template>
               </el-table-column>
-              <el-table-column label="COGS" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="COGS"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.cogs_amount) }}</template>
               </el-table-column>
-              <el-table-column label="库存差异" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="库存差异"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">
                   <el-tag :type="differenceTag(row.inventory_difference)" size="small">
                     {{ formatMoney(row.inventory_difference) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="COGS 差异" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="COGS 差异"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">
                   <el-tag :type="differenceTag(row.cogs_difference)" size="small">
                     {{ formatMoney(row.cogs_difference) }}
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="差异金额" width="130" align="right">
+              <el-table-column
+                v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                label="差异金额"
+                width="130"
+                align="right"
+              >
                 <template #default="{ row }">{{ formatMoney(row.variance_amount) }}</template>
               </el-table-column>
               <el-table-column label="差异凭证" width="170">
@@ -528,41 +573,74 @@
                   <el-descriptions-item label="关闭人">
                     {{ costPeriodDetail.closed_by || '-' }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="期初价值">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="期初价值"
+                  >
                     {{ formatMoney(costPeriodDetail.opening_value) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="入库价值">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="入库价值"
+                  >
                     {{ formatMoney(costPeriodDetail.inbound_value) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="出库价值">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="出库价值"
+                  >
                     {{ formatMoney(costPeriodDetail.outbound_value) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="调整价值">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="调整价值"
+                  >
                     {{ formatMoney(costPeriodDetail.adjustment_value) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="期末价值">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="期末价值"
+                  >
                     {{ formatMoney(costPeriodDetail.closing_value) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="COGS">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="COGS"
+                  >
                     {{ formatMoney(costPeriodDetail.cogs_amount) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="GL 库存余额">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="GL 库存余额"
+                  >
                     {{ formatMoney(costPeriodDetail.gl_inventory_value) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="GL COGS">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="GL COGS"
+                  >
                     {{ formatMoney(costPeriodDetail.gl_cogs_amount) }}
                   </el-descriptions-item>
-                  <el-descriptions-item label="库存差异">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="库存差异"
+                  >
                     <el-tag :type="differenceTag(costPeriodDetail.inventory_difference)" size="small">
                       {{ formatMoney(costPeriodDetail.inventory_difference) }}
                     </el-tag>
                   </el-descriptions-item>
-                  <el-descriptions-item label="COGS 差异">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="COGS 差异"
+                  >
                     <el-tag :type="differenceTag(costPeriodDetail.cogs_difference)" size="small">
                       {{ formatMoney(costPeriodDetail.cogs_difference) }}
                     </el-tag>
                   </el-descriptions-item>
-                  <el-descriptions-item label="差异金额">
+                  <el-descriptions-item
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="差异金额"
+                  >
                     {{ formatMoney(costPeriodDetail.variance_amount) }}
                   </el-descriptions-item>
                   <el-descriptions-item label="差异凭证">
@@ -594,31 +672,61 @@
                   <el-table-column label="期初数量" width="120" align="right">
                     <template #default="{ row }">{{ formatQty(row.opening_qty) }}</template>
                   </el-table-column>
-                  <el-table-column label="期初价值" width="120" align="right">
+                  <el-table-column
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="期初价值"
+                    width="120"
+                    align="right"
+                  >
                     <template #default="{ row }">{{ formatMoney(row.opening_value) }}</template>
                   </el-table-column>
                   <el-table-column label="入库数量" width="120" align="right">
                     <template #default="{ row }">{{ formatQty(row.inbound_qty) }}</template>
                   </el-table-column>
-                  <el-table-column label="入库价值" width="120" align="right">
+                  <el-table-column
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="入库价值"
+                    width="120"
+                    align="right"
+                  >
                     <template #default="{ row }">{{ formatMoney(row.inbound_value) }}</template>
                   </el-table-column>
                   <el-table-column label="出库数量" width="120" align="right">
                     <template #default="{ row }">{{ formatQty(row.outbound_qty) }}</template>
                   </el-table-column>
-                  <el-table-column label="出库价值" width="120" align="right">
+                  <el-table-column
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="出库价值"
+                    width="120"
+                    align="right"
+                  >
                     <template #default="{ row }">{{ formatMoney(row.outbound_value) }}</template>
                   </el-table-column>
-                  <el-table-column label="调整" width="120" align="right">
+                  <el-table-column
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="调整"
+                    width="120"
+                    align="right"
+                  >
                     <template #default="{ row }">{{ formatMoney(row.adjustment_value) }}</template>
                   </el-table-column>
                   <el-table-column label="期末数量" width="120" align="right">
                     <template #default="{ row }">{{ formatQty(row.closing_qty) }}</template>
                   </el-table-column>
-                  <el-table-column label="期末价值" width="120" align="right">
+                  <el-table-column
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="期末价值"
+                    width="120"
+                    align="right"
+                  >
                     <template #default="{ row }">{{ formatMoney(row.closing_value) }}</template>
                   </el-table-column>
-                  <el-table-column label="COGS" width="120" align="right">
+                  <el-table-column
+                    v-if="authStore.canReadField('inventory.cost_adjustment', 'total_amount')"
+                    label="COGS"
+                    width="120"
+                    align="right"
+                  >
                     <template #default="{ row }">{{ formatMoney(row.cogs_amount) }}</template>
                   </el-table-column>
                 </el-table>
@@ -795,12 +903,14 @@ function localDate(value: Date) {
 
 function formatMoney(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(4) : '-'
 }
 
 function formatQty(value: string | number | null | undefined) {
   if (value === null || value === undefined || value === '') return '-'
+  if (value === '***') return value
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed.toFixed(6) : '-'
 }
@@ -994,7 +1104,8 @@ function costPeriodErrorMessage(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback
 }
 
-function differenceTag(value: string): 'success' | 'danger' {
+function differenceTag(value: string): 'success' | 'danger' | 'info' {
+  if (value === '***') return 'info'
   return Number(value) === 0 ? 'success' : 'danger'
 }
 

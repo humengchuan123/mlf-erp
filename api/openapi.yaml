@@ -167,6 +167,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -187,6 +190,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -210,6 +216,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -232,6 +241,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -257,6 +269,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -285,6 +300,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -319,6 +337,9 @@ paths:
       responses:
         '200':
           description: Deleted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -356,6 +377,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -391,6 +415,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -429,6 +456,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -448,6 +478,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -487,6 +520,9 @@ paths:
       responses:
         '200':
           description: Approved (current step or final); includes execution fields when a final approval ran the executor
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -538,6 +574,9 @@ paths:
       responses:
         '200':
           description: Rejected; includes execution fields recorded by the executor rejection hook
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -599,6 +638,9 @@ paths:
       responses:
         '200':
           description: Cancelled; includes execution fields recorded by the executor cancellation hook
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -641,6 +683,9 @@ paths:
       responses:
         '200':
           description: Execution attempted or already executed; includes execution status fields
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -681,6 +726,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -696,6 +744,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -709,6 +760,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -730,6 +784,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -739,6 +796,9 @@ paths:
       responses:
         '200':
           description: Disabled
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -748,6 +808,9 @@ paths:
       responses:
         '200':
           description: Enabled
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -766,6 +829,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -793,6 +859,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -811,6 +880,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -832,6 +904,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -845,6 +920,9 @@ paths:
       responses:
         '200':
           description: Submitted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -874,6 +952,9 @@ paths:
       responses:
         '200':
           description: Approved, or advanced to the next approval step
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -922,6 +1003,9 @@ paths:
       responses:
         '200':
           description: Rejected
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -958,6 +1042,9 @@ paths:
       responses:
         '200':
           description: Cancelled
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -987,12 +1074,18 @@ paths:
       responses:
         '201':
           description: Receipt posted immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PurchaseReceiptResponse'
         '202':
           description: Accepted for approval — a matching `purchase_receipt` approval flow exists; no receipt, inventory, payable invoice, or GL side effects yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1028,6 +1121,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1069,12 +1165,18 @@ paths:
       responses:
         '201':
           description: Purchase return posted immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PurchaseReturnResponse'
         '202':
           description: Accepted for approval — a matching `purchase_return` approval flow exists; no return, inventory, credit note, payable, or GL side effects yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1132,6 +1234,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1156,6 +1261,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1180,6 +1288,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1207,6 +1318,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1225,6 +1339,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1240,6 +1357,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1253,6 +1373,9 @@ paths:
       responses:
         '200':
           description: Submitted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1282,6 +1405,9 @@ paths:
       responses:
         '200':
           description: Approved, or advanced to the next approval step
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1330,6 +1456,9 @@ paths:
       responses:
         '200':
           description: Rejected
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1366,6 +1495,9 @@ paths:
       responses:
         '200':
           description: Cancelled
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1395,12 +1527,18 @@ paths:
       responses:
         '201':
           description: Shipment posted immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ShipmentResponse'
         '202':
           description: Accepted for approval — a matching `sales_shipment` approval flow exists; no shipment, inventory, invoice, or GL side effects yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1436,6 +1574,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1477,12 +1618,18 @@ paths:
       responses:
         '201':
           description: Sales return posted immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SalesReturnResponse'
         '202':
           description: Accepted for approval — a matching `sales_return` approval flow exists; no return, inventory, credit note, invoice, or GL side effects yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1540,6 +1687,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1564,6 +1714,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1594,6 +1747,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1630,6 +1786,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1676,6 +1835,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1735,6 +1897,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1785,6 +1950,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1835,6 +2003,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1868,6 +2039,9 @@ paths:
       responses:
         '201':
           description: Cost adjustment posted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1912,6 +2086,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -1959,6 +2136,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2012,6 +2192,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2040,6 +2223,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2073,6 +2259,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2100,6 +2289,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2140,6 +2332,9 @@ paths:
       responses:
         '200':
           description: Cost period closed, or the existing snapshot when already closed
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2202,12 +2397,18 @@ paths:
       responses:
         '200':
           description: Cost period reopened immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CostPeriodResponse'
         '202':
           description: Accepted for approval — a matching `cost_period_reopen` approval flow exists; the cost period remains closed and no reversal voucher is generated yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2279,6 +2480,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2314,6 +2518,9 @@ paths:
       responses:
         '201':
           description: Transfer posted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2355,6 +2562,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2408,6 +2618,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2441,6 +2654,9 @@ paths:
       responses:
         '201':
           description: Stocktake created in counting status
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2478,6 +2694,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2522,6 +2741,9 @@ paths:
       responses:
         '200':
           description: Stocktake posted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2563,6 +2785,9 @@ paths:
       responses:
         '200':
           description: Stocktake cancelled
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2617,6 +2842,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2650,6 +2878,9 @@ paths:
       responses:
         '201':
           description: Reservation created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2687,6 +2918,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2720,6 +2954,9 @@ paths:
       responses:
         '200':
           description: Reservation released
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2772,6 +3009,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2805,6 +3045,9 @@ paths:
       responses:
         '200':
           description: Alert rule saved
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2863,6 +3106,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2902,6 +3148,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2929,6 +3178,9 @@ paths:
       responses:
         '201':
           description: Saved
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2955,6 +3207,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -2979,6 +3234,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3018,6 +3276,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3042,6 +3303,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3079,6 +3343,9 @@ paths:
       responses:
         '200':
           description: Issued
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3102,6 +3369,9 @@ paths:
       responses:
         '200':
           description: Voided
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3142,6 +3412,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3166,6 +3439,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3196,6 +3472,9 @@ paths:
       responses:
         '200':
           description: Allocated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3232,6 +3511,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3276,6 +3558,9 @@ paths:
       responses:
         '200':
           description: Refunded immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3287,6 +3572,9 @@ paths:
                         $ref: '#/components/schemas/CreditNote'
         '202':
           description: Accepted for approval — a matching `credit_note_refund` approval flow exists; no balance or GL side effects yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3339,6 +3627,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3368,6 +3659,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3392,6 +3686,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3418,6 +3715,9 @@ paths:
       responses:
         '200':
           description: Allocated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3459,12 +3759,18 @@ paths:
       responses:
         '200':
           description: Reversed immediately (no matching approval flow)
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentDetailResponse'
         '202':
           description: Accepted for approval — a matching `payment_unallocate` approval flow exists; no allocation, balance or GL side effects yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3498,6 +3804,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3520,6 +3829,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3543,6 +3855,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3558,6 +3873,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3578,6 +3896,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3605,6 +3926,9 @@ paths:
       responses:
         '200':
           description: Ensured
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3617,6 +3941,9 @@ paths:
       responses:
         '200':
           description: Closed
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3649,6 +3976,9 @@ paths:
       responses:
         '200':
           description: Reopened immediately (no matching approval flow) or already open no-op
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3660,6 +3990,9 @@ paths:
                         $ref: '#/components/schemas/GlPeriodReopenResult'
         '202':
           description: Accepted for approval — a matching `gl_period_reopen` approval flow exists; the period remains closed and no reversal or FX vouchers are generated yet
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3711,6 +4044,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3731,6 +4067,9 @@ paths:
       responses:
         '200':
           description: Closed
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3770,6 +4109,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3797,6 +4139,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3820,6 +4165,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3840,6 +4188,9 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3857,6 +4208,9 @@ paths:
       responses:
         '200':
           description: Posted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3875,6 +4229,9 @@ paths:
       responses:
         '201':
           description: Reversal voucher created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3901,6 +4258,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3933,6 +4293,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3954,6 +4317,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -3980,6 +4346,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4006,6 +4375,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4061,6 +4433,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4087,6 +4462,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4102,6 +4480,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4118,6 +4499,9 @@ paths:
       responses:
         '201':
           description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4153,10 +4537,19 @@ paths:
       responses:
         '200':
           description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PermissionResponse'
+        '400':
+          description: Invalid permission input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '404':
           description: Permission not found
           content:
@@ -4181,6 +4574,15 @@ paths:
       responses:
         '200':
           description: Deleted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Permission not found
           content:
             application/json:
               schema:
@@ -4198,6 +4600,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4209,6 +4614,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4226,6 +4634,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4237,6 +4648,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4253,6 +4667,9 @@ paths:
       responses:
         '200':
           description: Saved
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4278,6 +4695,15 @@ paths:
       responses:
         '200':
           description: Deleted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '400':
+          description: Invalid policy ID
           content:
             application/json:
               schema:
@@ -4295,6 +4721,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4311,6 +4740,9 @@ paths:
       responses:
         '200':
           description: Saved
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4347,6 +4779,9 @@ paths:
       responses:
         '200':
           description: Deleted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4376,6 +4811,9 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
@@ -4401,10 +4839,19 @@ paths:
       responses:
         '200':
           description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataScopeEffectiveResponse'
+        '400':
+          description: Invalid user ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '404':
           description: User not found
           content:

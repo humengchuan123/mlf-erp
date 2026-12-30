@@ -35,7 +35,7 @@
   - Create `erp.field_permissions` (unique `(tenant_id, subject_type, subject_id, resource, field_key)`, read_mode/write_allowed checks, `updated_by`, timestamps) and index `(tenant_id, subject_type, subject_id)`.
   - Create `erp.data_scope_rules` (PK `(tenant_id, subject_type, subject_id)`, subject/scope checks, `updated_by`, timestamps).
   - Insert six new system permissions with `is_system=true` and grant to roles with `code='admin'` (`ON CONFLICT DO NOTHING`).
-  - Backfill field permissions: every `admin` role gets all catalog fields `allow` + `write_allowed=true`; other roles get module fields `allow`, `write_allowed=false` when they already hold any permission in that module. Catalog fields match `fieldperm.Catalog()` exactly (16 fields listed in design §3.1).
+  - Backfill field permissions: every `admin` role gets all catalog fields `allow` + `write_allowed=true`; other roles get module fields `allow`, `write_allowed=false` when they already hold any permission in that module. Catalog fields match `fieldperm.Catalog()` exactly (17 fields in the final catalog, including `finance.invoice.seller_tax_no`; see design §3.1).
 - [ ] Write down: refuse when `permissions.is_system=false`, `field_permissions` non-empty, or `data_scope_rules` non-empty; otherwise remove new permission grants/permissions, drop new tables, drop `permissions.is_system` and `tenants.permission_version`.
 - [ ] Update `cmd/seed/main.go`: add six permission rows (`is_system=true`), upsert `is_system`; after admin role/permissions, insert admin field grants for every `fieldperm.Catalog()` field (`ON CONFLICT DO NOTHING`).
 - [ ] Update `cmd/demo/main.go`: after `ensureDemoRole`, grant `demo_viewer` all catalog fields `allow + write_allowed=true` (upsert) so existing demo/regression flows keep seeing fields.
@@ -45,7 +45,7 @@
 
 **Files:** `internal/platform/fieldperm/*.go`, `fieldperm_test.go`.
 
-- [ ] Define `FieldDef`/`ResourceDef`/catalog with the 16 fields and read path prefixes + method+path regex write routes from design §3.1; expose `Catalog()`, `Resources()`, `Lookup(resource, field)`, `ResourceForPath(path)`, `WriteRequirements(method, path)`.
+- [ ] Define `FieldDef`/`ResourceDef`/catalog with the 17 final fields (including `seller_tax_no`, derived-key aliases and credit-note mapping) and read path prefixes + method+path regex write routes from design §3.1; expose `Catalog()`, `Resources()`, `Lookup(resource, field)`, `ResourceForPath(path)`, `WriteRequirements(method, path)`.
 - [ ] Define `Policy`, `Subject`, `FieldAccess`, `Access`; implement `BuildAccess(policies, subject)` with super bypass, user > role union (`allow > mask > deny`, write any true) > org > default deny, and `List()` returning catalog-ordered access; implement `AllowAll()`.
 - [ ] Context helpers `WithAccess`/`AccessFrom`.
 - [ ] Implement `FilterEnvelope(access, path, body []byte) ([]byte, bool)` / filter helpers: parse `{code,message,data,request_id}` preserving envelope, recursive map/slice walk with `json.Decoder.UseNumber`, delete keys for deny, replace with `"***"` for mask; no-op fast path if super, unmapped resource, or all mapped fields allow; preserve numeric types/strings.
@@ -75,7 +75,7 @@
 - [ ] Extend `PermissionRepository` interface with `FindByCode`, `Create`, `Update`, `Delete`, `AssignedRoleCount`, `GetVersion`, `BumpVersion`; add `FieldPolicyRepository` and `DataScopeRepository` interfaces (list/find/upsert/delete, effective access loader, resolve/load inputs/users for subject).
 - [ ] Postgres `PermissionRepository`: CRUD SQL with `is_system`; `GetVersion`/`BumpVersion` on `erp.tenants`; map pg errors.
 - [ ] Postgres `FieldPolicyRepository`: list with subject code/name joins; find by id/subject+field; upsert returning row (`ON CONFLICT ... DO UPDATE`); delete; `EffectiveFieldAccess` loading policies for user/roles/org via text casts and calling `fieldperm.BuildAccess`; `PermissionVersion`.
-- [ ] Postgres `DataScopeRepository`: `LoadInputs` (user rule, role rules map, org rule, membership fallback by primary org then any membership ordered created_at), `Resolve` via pure function, `ListRules` with subject join, `FindRule`, `UpsertRule`, `DeleteRule`, `UsersForSubject` (user -> find; role -> user_roles; org -> primary_org_id).
+- [ ] Postgres `DataScopeRepository`: `LoadInputs` (user rule, role rules map, org rule, membership fallback by primary org only ordered created_at), `Resolve` via pure function, `ListRules` with subject join, `FindRule`, `UpsertRule`, `DeleteRule`, `UsersForSubject` (user -> find; role -> user_roles; org -> primary_org_id).
 - [ ] RoleRepository.SetPermissions: dedupe codes, verify all codes exist in `erp.permissions` (return `domain.ErrInvalidInput` if missing), transaction rollback safe.
 
 ### Task 5: System app services + auth response metadata

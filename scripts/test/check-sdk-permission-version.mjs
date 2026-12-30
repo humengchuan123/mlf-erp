@@ -171,6 +171,53 @@ try {
 }
 check(sdk.getPermissionVersion() === null, `version after reset = ${sdk.getPermissionVersion()}, want null`)
 
+// 5. New session version replacement while an old handler is in flight does not
+// get clobbered, and a new-session pending version is drained after the old
+// handler settles.
+sdk.setPermissionVersion(40)
+const sessionCalls = []
+let releaseOldSession
+let resolveOldStarted
+const oldSessionStarted = new Promise((resolveStarted) => {
+  resolveOldStarted = resolveStarted
+})
+let resolveNewHandler
+const newHandlerStarted = new Promise((resolveStarted) => {
+  resolveNewHandler = resolveStarted
+})
+sdk.setPermissionVersionHandler(async (version) => {
+  sessionCalls.push(version)
+  if (version === 41) {
+    resolveOldStarted()
+    await new Promise((resolveRelease) => {
+      releaseOldSession = resolveRelease
+    })
+    return
+  }
+  if (version === 51) {
+    resolveNewHandler()
+  }
+})
+pendingResponses.push(() => jsonResponse({ ok: 'old-session' }, 41))
+const oldSessionRequest = sdk.api.get('/old-session')
+await withTimeout(oldSessionStarted, 'new-session old handler start')
+sdk.setPermissionVersion(50)
+pendingResponses.push(() => jsonResponse({ ok: 'new-session' }, 51))
+const newSessionRequest = sdk.api.get('/new-session')
+releaseOldSession()
+try {
+  await withTimeout(newHandlerStarted, 'new-session pending drain')
+  await withTimeout(Promise.all([oldSessionRequest, newSessionRequest]), 'new-session requests')
+} catch (error) {
+  failures.push(`new-session refresh failed: ${error.message}`)
+}
+await new Promise((resolveTick) => setTimeout(resolveTick, 0))
+check(
+  sessionCalls.join(',') === '41,51',
+  `new-session refresh calls = ${sessionCalls.join(',')}, want 41,51`
+)
+check(sdk.getPermissionVersion() === 51, `version after new-session drain = ${sdk.getPermissionVersion()}, want 51`)
+
 sdk.setPermissionVersionHandler(null)
 rmSync(outDir, { recursive: true, force: true })
 

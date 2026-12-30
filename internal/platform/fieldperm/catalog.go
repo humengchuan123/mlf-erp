@@ -113,8 +113,8 @@ var resources = []ResourceDef{
 	{
 		Resource:     "finance.invoice",
 		Module:       "finance",
-		Label:        "应收应付发票",
-		PathPrefixes: []string{"/finance/invoices"},
+		Label:        "应收应付发票与贷项单",
+		PathPrefixes: []string{"/finance/invoices", "/finance/credit-notes"},
 		Fields: []FieldDef{
 			{
 				Resource: "finance.invoice", Field: "net_amount", Module: "finance", Label: "不含税金额",
@@ -131,6 +131,9 @@ var resources = []ResourceDef{
 					"paid_amount", "base_paid_amount", "outstanding_amount",
 					"credited_amount", "base_credited_amount", "exchange_rate",
 					"amount", "base_amount", "invoice_base_amount",
+					"applied_amount", "applied_base_amount", "refunded_amount",
+					"refunded_base_amount", "remaining_amount", "remaining_base_amount",
+					"cash_base_amount", "fx_adjustment",
 				},
 			},
 			{

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mlf-erp/mlf-erp/internal/modules/system/domain"
@@ -77,6 +78,21 @@ func TestUserServiceBlocksPrivilegedRoleAssignment(t *testing.T) {
 
 	if err := service.SetRoles(testActorContext(), "t1", "u2", []string{"r-purchase"}); err != nil {
 		t.Fatalf("SetRoles(allowed role) error = %v", err)
+	}
+}
+
+func TestUserServiceSelfRoleGuardCanonicalizesUUID(t *testing.T) {
+	const userID = "11111111-2222-3333-4444-555555555555"
+	users, roles, tokens := newAuthorizationFixtures()
+	users.users[testKey("t1", userID)] = &domain.User{
+		ID: userID, TenantID: "t1", Username: "uuid-user", DisplayName: "UUID User", Status: domain.UserStatusActive,
+	}
+	ctx := auth.WithActor(context.Background(), auth.Actor{
+		UserID: userID, TenantID: "t1", Permissions: []string{"system.user.write"},
+	})
+	service := NewUserService(users, roles, tokens, nil)
+	if err := service.SetRoles(ctx, "t1", strings.ToUpper(userID), []string{"r-purchase"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("SetRoles(self uppercase UUID) error = %v, want ErrForbidden", err)
 	}
 }
 

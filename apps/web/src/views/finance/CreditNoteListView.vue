@@ -35,10 +35,34 @@
         </el-table-column>
         <el-table-column prop="note_date" label="日期" width="110" />
         <el-table-column prop="currency" label="币种" width="70" />
-        <el-table-column prop="amount" label="贷项金额" width="120" align="right" />
-        <el-table-column prop="applied_amount" label="已核销" width="120" align="right" />
-        <el-table-column prop="refunded_amount" label="已退款" width="120" align="right" />
-        <el-table-column prop="remaining_amount" label="剩余" width="120" align="right" />
+        <el-table-column
+          v-if="canReadAmounts"
+          prop="amount"
+          label="贷项金额"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="canReadAmounts"
+          prop="applied_amount"
+          label="已核销"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="canReadAmounts"
+          prop="refunded_amount"
+          label="已退款"
+          width="120"
+          align="right"
+        />
+        <el-table-column
+          v-if="canReadAmounts"
+          prop="remaining_amount"
+          label="剩余"
+          width="120"
+          align="right"
+        />
         <el-table-column prop="status" label="状态" width="130">
           <template #default="{ row }">
             <el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row) }}</el-tag>
@@ -48,7 +72,7 @@
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
             <el-button
-              v-if="canAllocateNote(row) && canApply"
+              v-if="canApplyAmounts && canAllocateNote(row)"
               link
               type="success"
               @click="openAllocate(row)"
@@ -56,7 +80,7 @@
               抵用
             </el-button>
             <el-button
-              v-if="hasRemaining(row) && canRefund"
+              v-if="canRefundAmounts && hasRemaining(row)"
               link
               type="warning"
               @click="openRefund(row)"
@@ -92,15 +116,34 @@
           <el-descriptions-item label="原发票号">{{ detail.invoice_code || '-' }}</el-descriptions-item>
           <el-descriptions-item label="往来单位">{{ detail.partner_name }}</el-descriptions-item>
           <el-descriptions-item label="日期">{{ detail.note_date }}</el-descriptions-item>
-          <el-descriptions-item label="币种/汇率">{{ detail.currency }} / {{ detail.exchange_rate }}</el-descriptions-item>
-          <el-descriptions-item label="贷项金额">{{ detail.amount }}</el-descriptions-item>
-          <el-descriptions-item label="本位币金额">{{ detail.base_amount }}</el-descriptions-item>
-          <el-descriptions-item label="已核销金额">{{ detail.applied_amount }}</el-descriptions-item>
-          <el-descriptions-item label="本位币已核销">{{ detail.applied_base_amount }}</el-descriptions-item>
-          <el-descriptions-item label="已退款金额">{{ detail.refunded_amount }}</el-descriptions-item>
-          <el-descriptions-item label="本位币已退款">{{ detail.refunded_base_amount }}</el-descriptions-item>
-          <el-descriptions-item label="剩余金额">{{ detail.remaining_amount }}</el-descriptions-item>
-          <el-descriptions-item label="本位币剩余">{{ detail.remaining_base_amount }}</el-descriptions-item>
+          <el-descriptions-item label="币种">{{ detail.currency }}</el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="汇率">
+            {{ detail.exchange_rate }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="贷项金额">
+            {{ detail.amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="本位币金额">
+            {{ detail.base_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="已核销金额">
+            {{ detail.applied_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="本位币已核销">
+            {{ detail.applied_base_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="已退款金额">
+            {{ detail.refunded_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="本位币已退款">
+            {{ detail.refunded_base_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="剩余金额">
+            {{ detail.remaining_amount }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="canReadAmounts" label="本位币剩余">
+            {{ detail.remaining_base_amount }}
+          </el-descriptions-item>
           <el-descriptions-item label="退款凭证" :span="2">{{ refundVoucherCodes }}</el-descriptions-item>
           <el-descriptions-item label="原因" :span="2">{{ detail.reason || '-' }}</el-descriptions-item>
           <el-descriptions-item label="备注" :span="2">{{ detail.remark || '-' }}</el-descriptions-item>
@@ -110,8 +153,20 @@
         <el-table :data="detail.allocations ?? []" border>
           <el-table-column prop="invoice_code" label="发票号" min-width="160" />
           <el-table-column prop="invoice_date" label="发票日期" width="110" />
-          <el-table-column prop="amount" label="抵用金额" width="130" align="right" />
-          <el-table-column prop="base_amount" label="本位币金额" width="130" align="right" />
+          <el-table-column
+            v-if="canReadAmounts"
+            prop="amount"
+            label="抵用金额"
+            width="130"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadAmounts"
+            prop="base_amount"
+            label="本位币金额"
+            width="130"
+            align="right"
+          />
           <el-table-column prop="allocation_date" label="抵用日期" width="110" />
         </el-table>
         <el-empty
@@ -124,10 +179,34 @@
         <el-table :data="detail.refunds ?? []" border>
           <el-table-column prop="code" label="退款单号" min-width="160" />
           <el-table-column prop="refund_date" label="退款日期" width="110" />
-          <el-table-column prop="amount" label="退款金额" width="120" align="right" />
-          <el-table-column prop="base_amount" label="本位币" width="120" align="right" />
-          <el-table-column prop="cash_base_amount" label="现金本位币" width="130" align="right" />
-          <el-table-column prop="fx_adjustment" label="汇兑调整" width="120" align="right" />
+          <el-table-column
+            v-if="canReadAmounts"
+            prop="amount"
+            label="退款金额"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadAmounts"
+            prop="base_amount"
+            label="本位币"
+            width="120"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadAmounts"
+            prop="cash_base_amount"
+            label="现金本位币"
+            width="130"
+            align="right"
+          />
+          <el-table-column
+            v-if="canReadAmounts"
+            prop="fx_adjustment"
+            label="汇兑调整"
+            width="120"
+            align="right"
+          />
           <el-table-column prop="method" label="方式" width="80">
             <template #default="{ row }">{{ methodLabel(row.method) }}</template>
           </el-table-column>
@@ -311,6 +390,12 @@ interface RefundForm {
 const authStore = useAuthStore()
 const canApply = computed(() => authStore.hasPermission('finance.credit_note.apply'))
 const canRefund = computed(() => authStore.hasPermission('finance.credit_note.refund'))
+const canReadAmounts = computed(() => authStore.canReadField('finance.invoice', 'total_amount'))
+const canUseAmounts = computed(
+  () => authStore.fieldMode('finance.invoice', 'total_amount') === 'allow'
+)
+const canApplyAmounts = computed(() => canApply.value && canUseAmounts.value)
+const canRefundAmounts = computed(() => canRefund.value && canUseAmounts.value)
 
 const creditNotes = ref<CreditNoteSummary[]>([])
 const loading = ref(false)
@@ -564,6 +649,10 @@ function isPendingRefund(
 }
 
 async function openAllocate(note: CreditNoteSummary) {
+  if (!canUseAmounts.value) {
+    ElMessage.warning('缺少发票金额字段的读取权限，无法抵用')
+    return
+  }
   if (!canAllocateNote(note)) {
     ElMessage.warning('该贷项单没有可抵用的本位币余额')
     return
@@ -705,6 +794,10 @@ async function saveAllocate() {
 }
 
 function openRefund(note: CreditNoteSummary) {
+  if (!canUseAmounts.value) {
+    ElMessage.warning('缺少发票金额字段的读取权限，无法退款')
+    return
+  }
   refundIdempotencyKey.value = newIdempotencyKey()
   refundTarget.value = note
   Object.assign(refundForm, {

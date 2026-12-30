@@ -66,6 +66,9 @@ func (s *PermissionService) Update(ctx context.Context, tenantID, code string, i
 	if existing.IsSystem {
 		return nil, nil, domain.ErrSystemPermission
 	}
+	if strings.TrimSpace(input.Type) == "" {
+		input.Type = existing.Type
+	}
 	name, module, permissionType, description, err := normalizePermissionFields(input)
 	if err != nil {
 		return nil, nil, err
