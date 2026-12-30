@@ -880,6 +880,11 @@ func TestStage4D1(t *testing.T) {
 		if len(m2Alerts) != 1 || text(m2Alerts[0], "available_qty") != "1.000000" {
 			t.Fatalf("m2 alerts after reservation = %v", m2Alerts)
 		}
+		m2ActiveReservations := listItems(admin, "/inventory/reservations?order_id="+m2Order+"&status=active&page_size=5", http.StatusOK)
+		if len(m2ActiveReservations) != 1 {
+			t.Fatalf("m2 active reservations = %d, want 1", len(m2ActiveReservations))
+		}
+		admin.mustPost("/inventory/reservations/"+text(m2ActiveReservations[0], "id")+"/release", nil, http.StatusOK)
 
 		// New rule on a material with no balance evaluates available as zero.
 		mat3 := stage4D1Material(t, admin, unitID, vat0ID, "4D1-AL-M3")
