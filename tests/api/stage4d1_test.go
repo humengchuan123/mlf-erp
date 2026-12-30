@@ -585,6 +585,43 @@ func TestStage4D1(t *testing.T) {
 		stage4D1ExpectBalance(t, admin, whID, matID, 12, 0, 12)
 	})
 
+	t.Run("stocktake freeze blocks sales and purchase returns", func(t *testing.T) {
+		whID, _ := stage4D1Warehouse(t, admin, "4D1-FR-WH")
+		matID := stage4D1Material(t, admin, unitID, vat0ID, "4D1-FR-M")
+		receiptID, receiptLineID := stage4D1Receive(t, admin, supplierID, whID, matID, vat0ID, "10", "10.00", "4d1-freeze-returns-stock")
+		orderID, orderLineID, _ := stage4D1ApprovedOrder(t, admin, customerID, whID, matID, vat0ID, "2", "20.00", "4d1-freeze-returns-ship")
+		shipment := admin.mustPost("/sales/orders/"+orderID+"/ship", stage4D1ShipBody(orderLineID, "2"), http.StatusCreated)
+		shipmentID := text(shipment, "id")
+		shipmentLines, _ := shipment["lines"].([]any)
+		if len(shipmentLines) != 1 {
+			t.Fatalf("shipment lines = %d, want 1", len(shipmentLines))
+		}
+		shipmentLineID := text(shipmentLines[0].(map[string]any), "id")
+		stage4D1ExpectBalance(t, admin, whID, matID, 8, 0, 8)
+		ledgerBefore := len(stage4D1Transactions(t, admin, whID, matID))
+
+		stocktake := stage4D1PostKey(t, admin, "/inventory/stocktakes", map[string]any{
+			"warehouse_id":   whID,
+			"stocktake_date": todayUTC(),
+		}, stage4BUnique("4d1-fr-st"), http.StatusCreated)
+		stocktakeID := text(stocktake, "id")
+		admin.expectError(http.MethodPost, "/sales/shipments/"+shipmentID+"/returns", map[string]any{
+			"return_date": todayUTC(),
+			"reason":      "frozen sales return",
+			"lines":       []map[string]any{{"shipment_line_id": shipmentLineID, "quantity": "1"}},
+		}, http.StatusConflict, "WAREHOUSE_FROZEN")
+		admin.expectError(http.MethodPost, "/purchase/receipts/"+receiptID+"/returns", map[string]any{
+			"return_date": todayUTC(),
+			"reason":      "frozen purchase return",
+			"lines":       []map[string]any{{"receipt_line_id": receiptLineID, "quantity": "1"}},
+		}, http.StatusConflict, "WAREHOUSE_FROZEN")
+		stage4D1ExpectBalance(t, admin, whID, matID, 8, 0, 8)
+		if ledgerAfter := len(stage4D1Transactions(t, admin, whID, matID)); ledgerAfter != ledgerBefore {
+			t.Fatalf("inventory transactions after frozen returns = %d, want %d", ledgerAfter, ledgerBefore)
+		}
+		admin.mustPost("/inventory/stocktakes/"+stocktakeID+"/cancel", nil, http.StatusOK)
+	})
+
 	t.Run("reservation lifecycle blocks oversell and consumes on shipment", func(t *testing.T) {
 		whID, _ := stage4D1Warehouse(t, admin, "4D1-RS-WH")
 		matID := stage4D1Material(t, admin, unitID, vat0ID, "4D1-RS-M")
@@ -697,6 +734,44 @@ func TestStage4D1(t *testing.T) {
 		if findItem(consumedFilter, "id", reservationID) == nil {
 			t.Fatalf("consumed reservation %s not found by status/warehouse filter", reservationID)
 		}
+
+		// Multi-line orders containing the same material reserve and consume each line independently.
+		stage4D1Receive(t, admin, supplierID, whID, matID, vat0ID, "5", "10.00", "4d1-res-multiline-stock")
+		multiOrder := admin.mustPost("/sales/orders", map[string]any{
+			"customer_id":  customerID,
+			"warehouse_id": whID,
+			"order_date":   todayUTC(),
+			"currency":     "CNY",
+			"remark":       "4d1-res-multiline",
+			"lines": []map[string]any{
+				{"material_id": matID, "quantity": "2", "unit_price": "20.00", "tax_rate_id": vat0ID},
+				{"material_id": matID, "quantity": "3", "unit_price": "20.00", "tax_rate_id": vat0ID},
+			},
+		}, http.StatusCreated)
+		multiOrderID := text(multiOrder, "id")
+		admin.mustPost("/sales/orders/"+multiOrderID+"/submit", nil, http.StatusOK)
+		admin.mustPost("/sales/orders/"+multiOrderID+"/approve", nil, http.StatusOK)
+		multiDetail := admin.mustGet("/sales/orders/"+multiOrderID, http.StatusOK)
+		multiOrderLines, _ := multiDetail["lines"].([]any)
+		if len(multiOrderLines) != 2 {
+			t.Fatalf("multi-line order lines = %d, want 2", len(multiOrderLines))
+		}
+		multiLineOne := text(multiOrderLines[0].(map[string]any), "id")
+		multiLineTwo := text(multiOrderLines[1].(map[string]any), "id")
+		multiReservation := stage4D1PostKey(t, admin, "/inventory/reservations", map[string]any{"order_id": multiOrderID}, stage4BUnique("4d1-res-multi"), http.StatusCreated)
+		multiReservationID := text(multiReservation, "id")
+		if multiResLines, _ := multiReservation["lines"].([]any); len(multiResLines) != 2 {
+			t.Fatalf("multi-line reservation lines = %d, want 2", len(multiResLines))
+		}
+		stage4D1ExpectBalance(t, admin, whID, matID, 6, 5, 1)
+		admin.mustPost("/sales/orders/"+multiOrderID+"/ship", stage4D1ShipBody(multiLineOne, "2"), http.StatusCreated)
+		stage4D1ExpectBalance(t, admin, whID, matID, 4, 3, 1)
+		admin.mustPost("/sales/orders/"+multiOrderID+"/ship", stage4D1ShipBody(multiLineTwo, "3"), http.StatusCreated)
+		stage4D1ExpectBalance(t, admin, whID, matID, 1, 0, 1)
+		multiConsumed := admin.mustGet("/inventory/reservations/"+multiReservationID, http.StatusOK)
+		if text(multiConsumed, "status") != "consumed" {
+			t.Fatalf("multi-line reservation status = %q, want consumed", text(multiConsumed, "status"))
+		}
 	})
 
 	t.Run("reservation release cancel validation and freeze", func(t *testing.T) {
@@ -708,7 +783,6 @@ func TestStage4D1(t *testing.T) {
 		reservation := stage4D1PostKey(t, admin, "/inventory/reservations", map[string]any{"order_id": orderA}, stage4BUnique("4d1-rr-res"), http.StatusCreated)
 		reservationID := text(reservation, "id")
 		stage4D1ExpectBalance(t, admin, whID, matID, 10, 4, 6)
-
 		frozen := stage4D1PostKey(t, admin, "/inventory/stocktakes", map[string]any{
 			"warehouse_id":   whID,
 			"stocktake_date": todayUTC(),
@@ -732,13 +806,19 @@ func TestStage4D1(t *testing.T) {
 		}
 		admin.mustPost("/inventory/stocktakes/"+frozenID+"/cancel", nil, http.StatusOK)
 
-		released := stage4D1PostKey(t, admin, "/inventory/reservations/"+reservationID+"/release", nil, stage4BUnique("4d1-rr-rel"), http.StatusOK)
+		releaseKey := stage4BUnique("4d1-rr-rel")
+		released := stage4D1PostKey(t, admin, "/inventory/reservations/"+reservationID+"/release", nil, releaseKey, http.StatusOK)
 		if text(released, "status") != "released" || text(released, "released_by") == "" || released["released_at"] == nil {
 			t.Fatalf("released reservation = %v", released)
 		}
 		releasedLine := released["lines"].([]any)[0].(map[string]any)
 		if text(releasedLine, "remaining_qty") != "0.000000" || text(releasedLine, "released_qty") != "4.000000" {
 			t.Fatalf("released reservation line = %v", releasedLine)
+		}
+		stage4D1ExpectBalance(t, admin, whID, matID, 10, 0, 10)
+		releaseReplay := stage4D1PostKey(t, admin, "/inventory/reservations/"+reservationID+"/release", nil, releaseKey, http.StatusOK)
+		if text(releaseReplay, "id") != reservationID || text(releaseReplay, "status") != "released" {
+			t.Fatalf("release replay = %v, want released reservation %s", releaseReplay, reservationID)
 		}
 		stage4D1ExpectBalance(t, admin, whID, matID, 10, 0, 10)
 		admin.expectError(http.MethodPost, "/inventory/reservations/"+reservationID+"/release", nil, http.StatusConflict, "INVALID_STATUS")
@@ -898,7 +978,29 @@ func TestStage4D1(t *testing.T) {
 		if len(m2ActiveReservations) != 1 {
 			t.Fatalf("m2 active reservations = %d, want 1", len(m2ActiveReservations))
 		}
-		admin.mustPost("/inventory/reservations/"+text(m2ActiveReservations[0], "id")+"/release", nil, http.StatusOK)
+		releasedM2 := admin.mustPost("/inventory/reservations/"+text(m2ActiveReservations[0], "id")+"/release", nil, http.StatusOK)
+		if text(releasedM2, "status") != "released" {
+			t.Fatalf("m2 reservation release = %v", releasedM2)
+		}
+		m2Alerts = stage4D1Alerts(t, admin, "warehouse_id="+wh2+"&material_id="+mat2+"&status=active&page_size=100")
+		if len(m2Alerts) != 1 || text(m2Alerts[0], "available_qty") != "2.000000" {
+			t.Fatalf("m2 alerts after release = %v", m2Alerts)
+		}
+		m2AlertID := text(m2Alerts[0], "id")
+		// Stocktake post also evaluates alerts: gaining 2 units restores available to 4 and resolves the low alert.
+		m2Stocktake := stage4D1PostKey(t, admin, "/inventory/stocktakes", map[string]any{
+			"warehouse_id":   wh2,
+			"stocktake_date": todayUTC(),
+		}, stage4BUnique("4d1-al-m2-st"), http.StatusCreated)
+		stage4D1PostKey(t, admin, "/inventory/stocktakes/"+text(m2Stocktake, "id")+"/post", map[string]any{
+			"lines": []map[string]any{{"material_id": mat2, "counted_qty": "4"}},
+		}, stage4BUnique("4d1-al-m2-st-post"), http.StatusOK)
+		if m2ActiveAlerts := stage4D1Alerts(t, admin, "warehouse_id="+wh2+"&material_id="+mat2+"&status=active&page_size=100"); len(m2ActiveAlerts) != 0 {
+			t.Fatalf("m2 active alerts after stocktake gain = %v, want none", m2ActiveAlerts)
+		}
+		if m2ResolvedAlerts := stage4D1Alerts(t, admin, "warehouse_id="+wh2+"&material_id="+mat2+"&status=resolved&page_size=100"); findByID(m2ResolvedAlerts, m2AlertID) == nil {
+			t.Fatalf("m2 low alert %s not resolved after stocktake gain: %v", m2AlertID, m2ResolvedAlerts)
+		}
 
 		// New rule on a material with no balance evaluates available as zero.
 		mat3 := stage4D1Material(t, admin, unitID, vat0ID, "4D1-AL-M3")
@@ -1081,9 +1183,57 @@ func TestStage4D1(t *testing.T) {
 		}
 		stage4D1ExpectBalance(t, admin, fromID, matID, 3, 0, 3)
 
-		// Permissions: demo_dept role lacks the new inventory permissions.
+		// A concurrent rule save and stock movement must converge on alert state for the committed balance.
+		alertWh, _ := stage4D1Warehouse(t, admin, "4D1-CC-AL-WH")
+		alertMat := stage4D1Material(t, admin, unitID, vat0ID, "4D1-CC-AL-M")
+		stage4D1Receive(t, admin, supplierID, alertWh, alertMat, vat0ID, "10", "10.00", "4d1-concurrency-alert-stock")
+		alertOrderID, alertLineID, _ := stage4D1ApprovedOrder(t, admin, customerID, alertWh, alertMat, vat0ID, "4", "20.00", "4d1-concurrency-alert-ship")
+		shipResultCh := make(chan stage4D1Result, 1)
+		ruleResultCh := make(chan stage4D1Result, 1)
+		var alertWG sync.WaitGroup
+		alertWG.Add(2)
+		go func() {
+			defer alertWG.Done()
+			status, payload := admin.postWithHeaders(
+				"/sales/orders/"+alertOrderID+"/ship",
+				stage4D1ShipBody(alertLineID, "4"),
+				map[string]string{"Idempotency-Key": stage4BUnique("4d1-cc-alert-ship")},
+			)
+			shipResultCh <- stage4D1Result{status: status, payload: payload}
+		}()
+		go func() {
+			defer alertWG.Done()
+			status, payload := admin.postWithHeaders(
+				"/inventory/alert-rules",
+				map[string]any{"warehouse_id": alertWh, "material_id": alertMat, "min_qty": "7"},
+				map[string]string{"Idempotency-Key": stage4BUnique("4d1-cc-alert-rule")},
+			)
+			ruleResultCh <- stage4D1Result{status: status, payload: payload}
+		}()
+		alertWG.Wait()
+		close(shipResultCh)
+		close(ruleResultCh)
+		shipResult := <-shipResultCh
+		ruleResult := <-ruleResultCh
+		if shipResult.status != http.StatusCreated {
+			t.Fatalf("concurrent alert ship status = %d, payload = %v", shipResult.status, shipResult.payload)
+		}
+		if ruleResult.status != http.StatusOK {
+			t.Fatalf("concurrent alert rule status = %d, payload = %v", ruleResult.status, ruleResult.payload)
+		}
+		stage4D1ExpectBalance(t, admin, alertWh, alertMat, 6, 0, 6)
+		concurrentAlerts := stage4D1Alerts(t, admin, "warehouse_id="+alertWh+"&material_id="+alertMat+"&status=active&page_size=100")
+		if len(concurrentAlerts) != 1 || text(concurrentAlerts[0], "alert_type") != "low" ||
+			text(concurrentAlerts[0], "available_qty") != "6.000000" {
+			t.Fatalf("alerts after concurrent rule save and shipment = %v, want one active low alert at 6", concurrentAlerts)
+		}
+
+		// Permissions: demo_dept role lacks the new inventory permissions across all 15 endpoints.
+		permissionProbeID := "11111111-1111-4111-8111-111111111111"
 		for _, path := range []string{
-			"/inventory/transfers", "/inventory/stocktakes", "/inventory/reservations",
+			"/inventory/transfers", "/inventory/transfers/" + permissionProbeID,
+			"/inventory/stocktakes", "/inventory/stocktakes/" + permissionProbeID,
+			"/inventory/reservations", "/inventory/reservations/" + permissionProbeID,
 			"/inventory/alert-rules", "/inventory/alerts",
 		} {
 			demoDept.expectError(http.MethodGet, path, nil, http.StatusForbidden, "FORBIDDEN")
@@ -1092,7 +1242,10 @@ func TestStage4D1(t *testing.T) {
 		demoDept.expectError(http.MethodPost, "/inventory/stocktakes", map[string]any{
 			"warehouse_id": fromID, "stocktake_date": todayUTC(),
 		}, http.StatusForbidden, "FORBIDDEN")
+		demoDept.expectError(http.MethodPost, "/inventory/stocktakes/"+permissionProbeID+"/post", map[string]any{"lines": []map[string]any{}}, http.StatusForbidden, "FORBIDDEN")
+		demoDept.expectError(http.MethodPost, "/inventory/stocktakes/"+permissionProbeID+"/cancel", nil, http.StatusForbidden, "FORBIDDEN")
 		demoDept.expectError(http.MethodPost, "/inventory/reservations", map[string]any{"order_id": orderID}, http.StatusForbidden, "FORBIDDEN")
+		demoDept.expectError(http.MethodPost, "/inventory/reservations/"+permissionProbeID+"/release", nil, http.StatusForbidden, "FORBIDDEN")
 		demoDept.expectError(http.MethodPost, "/inventory/alert-rules", map[string]any{
 			"warehouse_id": fromID, "material_id": matID, "min_qty": "1",
 		}, http.StatusForbidden, "FORBIDDEN")
@@ -1111,6 +1264,7 @@ func TestStage4D1(t *testing.T) {
 		for _, action := range []string{
 			"inventory.transfer.create", "inventory.stocktake.create", "inventory.stocktake.post",
 			"inventory.stocktake.cancel", "inventory.reservation.create", "inventory.reservation.release",
+			"inventory.alert_rule.save",
 		} {
 			if !actions[action] {
 				t.Fatalf("audit logs missing action %q (found %v)", action, actions)
