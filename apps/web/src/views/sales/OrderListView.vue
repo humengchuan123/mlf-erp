@@ -297,7 +297,7 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="shipVisible" title="销售发货" width="760px">
+    <el-dialog v-model="shipVisible" title="销售发货" width="1020px">
       <p v-if="shipOrderTarget" class="ship-hint">
         销售单 {{ shipOrderTarget.code }} · {{ shipOrderTarget.customer_name }} · {{ shipOrderTarget.warehouse_name }}
       </p>
@@ -324,10 +324,18 @@
           </el-col>
         </el-row>
         <el-table :data="shipForm.lines" border>
-          <el-table-column prop="material_name" label="物料" min-width="180" />
-          <el-table-column prop="remaining_qty" label="未发数量" width="110" align="right" />
-          <el-table-column prop="available_qty" label="库存可用" width="110" align="right" />
-          <el-table-column label="本次发货" width="160">
+          <el-table-column prop="material_name" label="物料" min-width="170" />
+          <el-table-column label="跟踪属性" width="120">
+            <template #default="{ row }">{{ materialTrackingLabel(row.material_id) }}</template>
+          </el-table-column>
+          <el-table-column prop="remaining_qty" label="未发数量" width="100" align="right" />
+          <el-table-column prop="available_qty" label="库存可用" width="100" align="right" />
+          <el-table-column label="序列号（可选，逗号分隔）" min-width="220">
+            <template #default="{ row }">
+              <el-input v-model="row.serials" placeholder="留空按 FEFO/FIFO 自动选取" />
+            </template>
+          </el-table-column>
+          <el-table-column label="本次发货" width="140">
             <template #default="{ row }">
               <el-input v-model="row.quantity" placeholder="0" />
             </template>
@@ -358,6 +366,7 @@ import {
   type Material,
   type Partner,
   type SalesOrder,
+  type ShipLineInput,
   type Shipment,
   type TaxRate,
   type Warehouse
@@ -379,6 +388,7 @@ interface ShipFormLine {
   remaining_qty: string
   available_qty: string
   quantity: string
+  serials: string
 }
 
 const authStore = useAuthStore()
@@ -838,6 +848,25 @@ async function loadOrderActiveReservation(orderID: string): Promise<ActiveReserv
   }
 }
 
+function parseSerials(value: string) {
+  return value
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+}
+
+function materialTrackingLabel(materialID: string) {
+  const material = materials.value.find((item) => item.id === materialID)
+  if (!material) {
+    return '-'
+  }
+  const labels: string[] = []
+  if (material.batch_managed) labels.push('批次')
+  if (material.serial_managed) labels.push('序列号')
+  if (material.shelf_life_days > 0) labels.push(`保质期${material.shelf_life_days}天`)
+  return labels.length > 0 ? labels.join('/') : '普通'
+}
+
 async function openShip(order: SalesOrder) {
   shipIdempotencyKey.value = newIdempotencyKey()
   try {
@@ -881,7 +910,8 @@ async function openShip(order: SalesOrder) {
             material_name: line.material_name,
             remaining_qty: line.remaining_qty,
             available_qty: line.remaining_qty,
-            quantity: Number(line.remaining_qty).toFixed(4)
+            quantity: Number(line.remaining_qty).toFixed(4),
+            serials: ''
           }
         }
         const available = Math.max(0, remainingByMaterial.get(line.material_id) ?? 0)
@@ -893,7 +923,8 @@ async function openShip(order: SalesOrder) {
           material_name: line.material_name,
           remaining_qty: line.remaining_qty,
           available_qty: String(availableByMaterial.get(line.material_id) ?? 0),
-          quantity: quantity.toFixed(4)
+          quantity: quantity.toFixed(4),
+          serials: ''
         }
       })
     shipAvailableByMaterial.value = availableByMaterial
@@ -949,9 +980,18 @@ async function saveShip() {
     }
   }
 
-  const lines = shipForm.lines
-    .filter((line) => Number(line.quantity) > 0)
-    .map((line) => ({ order_line_id: line.order_line_id, quantity: line.quantity }))
+  const lines: ShipLineInput[] = []
+  for (const line of shipForm.lines) {
+    if (Number(line.quantity) <= 0) {
+      continue
+    }
+    const item: ShipLineInput = { order_line_id: line.order_line_id, quantity: line.quantity }
+    const serials = parseSerials(line.serials)
+    if (serials.length > 0) {
+      item.serials = serials
+    }
+    lines.push(item)
+  }
   if (lines.length === 0) {
     ElMessage.warning('请填写本次发货数量')
     return

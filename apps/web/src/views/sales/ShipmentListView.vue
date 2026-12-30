@@ -83,7 +83,7 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="returnVisible" title="销售退货" width="1000px">
+    <el-dialog v-model="returnVisible" title="销售退货" width="1180px">
       <p v-if="returnTarget" class="return-hint">
         发货单 {{ returnTarget.code }} · {{ returnTarget.customer_name }} · {{ returnTarget.warehouse_name }}
       </p>
@@ -120,6 +120,11 @@
         <el-table-column prop="unit_price" label="单价" width="100" align="right" />
         <el-table-column prop="tax_rate" label="税率" width="80" align="right" />
         <el-table-column prop="unit_cost" label="单位成本" width="100" align="right" />
+        <el-table-column label="序列号（跟踪物料必填）" min-width="190">
+          <template #default="{ row }">
+            <el-input v-model="row.serials" placeholder="逗号分隔" />
+          </template>
+        </el-table-column>
         <el-table-column label="本次退货" width="150">
           <template #default="{ row }">
             <el-input v-model="row.return_qty" placeholder="0" />
@@ -173,6 +178,7 @@ interface ReturnFormLine {
   gross_amount: string
   cost_amount: string
   return_qty: string
+  serials: string
 }
 
 const authStore = useAuthStore()
@@ -280,8 +286,16 @@ function toReturnFormLine(line: ShipmentLine): ReturnFormLine {
     tax_amount: line.tax_amount,
     gross_amount: line.gross_amount,
     cost_amount: line.cost_amount,
-    return_qty: ''
+    return_qty: '',
+    serials: ''
   }
+}
+
+function parseSerials(value: string) {
+  return value
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
 }
 
 const returnPreview = computed(() => {
@@ -327,7 +341,15 @@ async function saveReturn() {
       ElMessage.warning(`${line.material_name} 退货数量不能超过可退数量`)
       return
     }
-    lines.push({ shipment_line_id: line.shipment_line_id, quantity: line.return_qty })
+    const item: CreateSalesReturnLineInput = {
+      shipment_line_id: line.shipment_line_id,
+      quantity: line.return_qty
+    }
+    const serials = parseSerials(line.serials)
+    if (serials.length > 0) {
+      item.serials = serials
+    }
+    lines.push(item)
   }
   if (lines.length === 0) {
     ElMessage.warning('请填写至少一行退货数量')

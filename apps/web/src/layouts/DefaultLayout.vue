@@ -48,6 +48,10 @@
             <el-icon><List /></el-icon>
             <span>库存流水</span>
           </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.batch.read')" index="/inventory/batches">
+            <el-icon><Collection /></el-icon>
+            <span>批次追溯</span>
+          </el-menu-item>
           <el-menu-item v-if="authStore.hasPermission('inventory.transfer.read')" index="/inventory/transfers">
             <el-icon><Connection /></el-icon>
             <span>库存调拨</span>
@@ -249,6 +253,7 @@ const canSupplyChain = computed(
     authStore.hasPermission('sales.return.read') ||
     authStore.hasPermission('inventory.balance.read') ||
     authStore.hasPermission('inventory.transaction.read') ||
+    authStore.hasPermission('inventory.batch.read') ||
     authStore.hasPermission('inventory.transfer.read') ||
     authStore.hasPermission('inventory.stocktake.read') ||
     authStore.hasPermission('inventory.reservation.read') ||

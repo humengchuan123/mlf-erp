@@ -80,6 +80,11 @@ export interface PurchaseReceiptLine {
   base_gross_amount: string
   returned_qty: string
   returnable_qty: string
+  batch_id: string
+  batch_no: string
+  production_date: string | null
+  expiry_date: string | null
+  serials?: string[]
 }
 
 export interface PurchaseReceipt {
@@ -112,6 +117,10 @@ export interface PurchaseReceipt {
 export interface ReceiveLineInput {
   order_line_id: string
   quantity: string
+  batch_no?: string
+  production_date?: string
+  expiry_date?: string
+  serials?: string[]
 }
 
 export interface ReceiveInput {
@@ -140,6 +149,7 @@ export interface PurchaseReturnLine {
   base_gross_amount: string
   unit_cost: string
   cost_amount: string
+  serials?: string[]
 }
 
 export interface PurchaseReturn {
@@ -183,6 +193,7 @@ export interface PurchaseReturn {
 export interface CreatePurchaseReturnLineInput {
   receipt_line_id: string
   quantity: string
+  serials?: string[]
 }
 
 export interface CreatePurchaseReturnInput {

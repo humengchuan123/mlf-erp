@@ -1,7 +1,7 @@
 <template>
   <MasterDataCrud
     title="物料管理"
-    description="维护物料编码、规格、计量单位与税率。"
+    description="维护物料编码、规格、计量单位、税率及批次/序列号/保质期跟踪属性。"
     permission="masterdata.material"
     :api="api"
     :columns="columns"
@@ -29,7 +29,10 @@ const defaultForm = {
   category: '',
   unit_id: '',
   tax_rate_id: '',
-  barcode: ''
+  barcode: '',
+  batch_managed: false,
+  serial_managed: false,
+  shelf_life_days: 0
 }
 
 const columns: ColumnConfig[] = [
@@ -39,6 +42,24 @@ const columns: ColumnConfig[] = [
   { key: 'category', label: '分类', width: 110 },
   { key: 'unit_id', label: '单位', width: 100, formatter: (row) => unitLabel(row.unit_id) },
   { key: 'tax_rate_id', label: '税率', width: 100, formatter: (row) => taxRateLabel(row.tax_rate_id) },
+  {
+    key: 'batch_managed',
+    label: '批次管理',
+    width: 90,
+    formatter: (row) => (row.batch_managed ? '是' : '否')
+  },
+  {
+    key: 'serial_managed',
+    label: '序列号管理',
+    width: 100,
+    formatter: (row) => (row.serial_managed ? '是' : '否')
+  },
+  {
+    key: 'shelf_life_days',
+    label: '保质期(天)',
+    width: 100,
+    formatter: (row) => String(row.shelf_life_days ?? 0)
+  },
   {
     key: 'status',
     label: '状态',
@@ -54,7 +75,10 @@ const fields = computed<FieldConfig[]>(() => [
   { key: 'category', label: '分类' },
   { key: 'unit_id', label: '计量单位', type: 'select', options: unitOptions.value },
   { key: 'tax_rate_id', label: '税率', type: 'select', options: taxRateOptions.value },
-  { key: 'barcode', label: '条码' }
+  { key: 'barcode', label: '条码' },
+  { key: 'batch_managed', label: '批次管理', type: 'switch', disabledOnEdit: true },
+  { key: 'serial_managed', label: '序列号管理', type: 'switch', disabledOnEdit: true },
+  { key: 'shelf_life_days', label: '保质期天数', type: 'number', min: 0, step: 1 }
 ])
 
 function unitLabel(value: string) {

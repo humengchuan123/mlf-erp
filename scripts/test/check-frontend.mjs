@@ -62,6 +62,12 @@ assertFile('apps/web/src/router/index.ts', [
   'ExchangeRateListView.vue',
   'finance.exchange_rate.read',
   `      {
+        path: 'inventory/batches',
+        name: 'inventory-batches',
+        component: () => import('@/views/inventory/BatchTraceView.vue'),
+        meta: { title: '批次与追溯', permission: 'inventory.batch.read' }
+      }`,
+  `      {
         path: 'inventory/transfers',
         name: 'inventory-transfers',
         component: () => import('@/views/inventory/TransferListView.vue'),
@@ -140,6 +146,9 @@ assertFile('apps/web/src/layouts/DefaultLayout.vue', [
   'inventory.stocktake.read',
   'inventory.reservation.read',
   'inventory.alert.read',
+  'inventory.batch.read',
+  'index="/inventory/batches"',
+  '批次追溯',
   '库存调拨',
   '库存盘点',
   '库存预留',
@@ -288,7 +297,13 @@ assertFile('apps/web/src/views/sales/OrderListView.vue', [
   'ActiveReservationLookup',
   'shipAvailabilityUnverified',
   'ownReservedByMaterial',
-  "error instanceof ApiError && error.status === 403"
+  "error instanceof ApiError && error.status === 403",
+  'ShipLineInput',
+  'serials',
+  'row.serials',
+  'parseSerials',
+  'materialTrackingLabel',
+  '序列号（可选，逗号分隔）'
 ])
 
 assertFile('apps/web/src/views/purchase/OrderListView.vue', [
@@ -318,7 +333,17 @@ assertFile('apps/web/src/views/purchase/OrderListView.vue', [
   'isPendingApproval',
   'pending_approval',
   'approval_pending',
-  '已提交收货审批，审批通过后执行'
+  '已提交收货审批，审批通过后执行',
+  'ReceiveLineInput',
+  'batch_no',
+  'production_date',
+  'expiry_date',
+  'serials',
+  'row.serials',
+  'parseSerials',
+  'materialTrackingLabel',
+  '批次号（批次管理必填）',
+  '序列号（逗号分隔）'
 ])
 
 assertFile('apps/web/src/views/purchase/PurchaseReceiptListView.vue', [
@@ -336,7 +361,11 @@ assertFile('apps/web/src/views/purchase/PurchaseReceiptListView.vue', [
   'isPendingApproval',
   'pending_approval',
   'approval_pending',
-  '已提交采购退货审批，审批通过后执行'
+  '已提交采购退货审批，审批通过后执行',
+  'serials',
+  'row.serials',
+  'parseSerials',
+  'CreatePurchaseReturnLineInput'
 ])
 
 assertFile('apps/web/src/views/purchase/PurchaseReturnListView.vue', [
@@ -365,7 +394,11 @@ assertFile('apps/web/src/views/sales/ShipmentListView.vue', [
   'isPendingApproval',
   'pending_approval',
   'approval_pending',
-  '已提交销售退货审批，审批通过后执行'
+  '已提交销售退货审批，审批通过后执行',
+  'serials',
+  'row.serials',
+  'parseSerials',
+  'CreateSalesReturnLineInput'
 ])
 
 assertFile('apps/web/src/views/sales/SalesReturnListView.vue', [
@@ -638,6 +671,58 @@ assertFile('apps/web/src/views/inventory/BalanceListView.vue', [
   'inventoryApi.balances'
 ])
 
+assertFile('apps/web/src/views/inventory/BatchTraceView.vue', [
+  'PageHeader',
+  'el-tabs',
+  'inventoryApi.batches',
+  'inventoryApi.serials',
+  'inventoryApi.traceability',
+  '批次库存',
+  '序列号',
+  '追溯查询',
+  '批次与追溯',
+  'material_id',
+  'warehouse_id',
+  'keyword',
+  'expired',
+  'expiry_before',
+  'status',
+  'batch_id',
+  'serial_no',
+  'traceMode',
+  'traceBatchID',
+  'traceSerialNo',
+  'traceResult',
+  'movements',
+  'eventTypeLabel',
+  'purchase_receipt',
+  'sales_shipment',
+  'sales_return',
+  'purchase_return'
+])
+
+assertFile('apps/web/src/views/masterdata/MaterialListView.vue', [
+  'batch_managed',
+  'serial_managed',
+  'shelf_life_days',
+  'batch_managed: false',
+  'serial_managed: false',
+  'disabledOnEdit: true',
+  '批次管理',
+  '序列号管理',
+  '保质期天数',
+  '保质期(天)'
+])
+
+assertFile('packages/sdk/src/masterdata.ts', [
+  'batch_managed: boolean',
+  'serial_managed: boolean',
+  'shelf_life_days: number',
+  'batch_managed?: boolean',
+  'serial_managed?: boolean',
+  'shelf_life_days?: number'
+])
+
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])
 
 assertFile('packages/sdk/src/approval.ts', [
@@ -794,7 +879,10 @@ assertFile('packages/sdk/src/sales.ts', [
   'ApprovalPendingResponse',
   'ship(id: string, input: ShipInput)',
   'Promise<Shipment | ApprovalPendingResponse>',
-  'Promise<SalesReturn | ApprovalPendingResponse>'
+  'Promise<SalesReturn | ApprovalPendingResponse>',
+  'BatchAllocation',
+  'batches?: BatchAllocation[]',
+  'serials?: string[]'
 ])
 
 assertFile('packages/sdk/src/finance.ts', [
@@ -862,7 +950,12 @@ assertFile('packages/sdk/src/purchase.ts', [
   'ApprovalPendingResponse',
   'receive(',
   'Promise<PurchaseReceipt | ApprovalPendingResponse>',
-  'Promise<PurchaseReturn | ApprovalPendingResponse>'
+  'Promise<PurchaseReturn | ApprovalPendingResponse>',
+  'batch_id: string',
+  'batch_no?: string',
+  'production_date?: string',
+  'expiry_date?: string',
+  'serials?: string[]'
 ])
 
 assertFile('packages/sdk/src/inventory.ts', [
@@ -934,6 +1027,18 @@ assertFile('packages/sdk/src/inventory.ts', [
   '/inventory/reservations',
   '/inventory/alert-rules',
   '/inventory/alerts',
+  'InventoryBatchBalance',
+  'InventorySerial',
+  'InventoryTraceBatch',
+  'InventoryTraceSerial',
+  'InventoryTraceMovement',
+  'InventoryTraceability',
+  'batches(params',
+  'serials(params',
+  'traceability(params',
+  '/inventory/batches',
+  '/inventory/serials',
+  '/inventory/traceability',
   'idempotencyKey'
 ])
 
@@ -1027,7 +1132,32 @@ assertFile('api/openapi.yaml', [
   'Stage 4B-2B adds payment unallocation approval flows',
   'Stage 4B-2C adds operation approval flows for sales shipments',
   'Stage 4D-1 adds inventory operations',
-  'version: 1.10.0',
+  'Stage 4D-2 adds material batch/serial/shelf-life tracking',
+  'version: 1.11.0',
+  '/inventory/batches:',
+  '/inventory/serials:',
+  '/inventory/traceability:',
+  'InventoryBatchBalance:',
+  'InventorySerial:',
+  'InventoryTraceBatch:',
+  'InventoryTraceSerial:',
+  'InventoryTraceMovement:',
+  'InventoryTraceability:',
+  'BatchAllocation:',
+  'MaterialInput:',
+  'Material:',
+  'batch_managed:',
+  'serial_managed:',
+  'shelf_life_days:',
+  'inventory.batch.read',
+  'BATCH_INVALID',
+  'BATCH_CONFLICT',
+  'BATCH_EXPIRED',
+  'SERIAL_INVALID',
+  'SERIAL_EXISTS',
+  'SERIAL_UNAVAILABLE',
+  'INSUFFICIENT_BATCH_STOCK',
+  'TRACKED_MATERIAL_UNSUPPORTED',
   '/inventory/transfers:',
   '/inventory/transfers/{id}:',
   '/inventory/stocktakes:',
@@ -1139,7 +1269,7 @@ assertFile('packages/sdk/src/gl.ts', [
   'Promise<GlPeriodReopenResult | ApprovalPendingResponse>'
 ])
 
-assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:frontend'])
+assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:frontend'])
 
 if (failures.length > 0) {
   console.error('Frontend completeness check failed:')

@@ -44,6 +44,9 @@ export interface Material {
   unit_id: string
   tax_rate_id: string
   barcode: string
+  batch_managed: boolean
+  serial_managed: boolean
+  shelf_life_days: number
   status: string
   created_by: string
   updated_by: string
@@ -59,6 +62,9 @@ export interface MaterialInput {
   unit_id?: string
   tax_rate_id?: string
   barcode?: string
+  batch_managed?: boolean
+  serial_managed?: boolean
+  shelf_life_days?: number
 }
 
 export interface Warehouse {

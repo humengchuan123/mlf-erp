@@ -74,6 +74,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '库存流水', permission: 'inventory.transaction.read' }
       },
       {
+        path: 'inventory/batches',
+        name: 'inventory-batches',
+        component: () => import('@/views/inventory/BatchTraceView.vue'),
+        meta: { title: '批次与追溯', permission: 'inventory.batch.read' }
+      },
+      {
         path: 'inventory/transfers',
         name: 'inventory-transfers',
         component: () => import('@/views/inventory/TransferListView.vue'),

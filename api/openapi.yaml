@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.10.0
+  version: 1.11.0
   description: |
     MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
@@ -37,6 +37,13 @@ info:
     inventory.transfer.read/write, inventory.stocktake.read/write,
     inventory.reservation.read/write, inventory.alert.read/write. New POST endpoints are
     protected by Idempotency-Key.
+    Stage 4D-2 adds material batch/serial/shelf-life tracking (`batch_managed`, `serial_managed`,
+    `shelf_life_days`), batch and serial receipts/shipments/returns with FEFO/FIFO allocation and
+    expiry controls, read-only batch/serial/traceability endpoints under /inventory protected by
+    `inventory.batch.read`, and tracked-material transfer/stocktake guards. New error codes:
+    `BATCH_INVALID` (400), `SERIAL_INVALID` (400), `BATCH_CONFLICT` (409), `BATCH_EXPIRED` (409),
+    `SERIAL_EXISTS` (409), `SERIAL_UNAVAILABLE` (409), `INSUFFICIENT_BATCH_STOCK` (409),
+    `TRACKED_MATERIAL_UNSUPPORTED` (409).
 servers:
   - url: /api/v1
 security:
@@ -1625,6 +1632,167 @@ paths:
                               $ref: '#/components/schemas/InventoryTransaction'
                           total:
                             type: integer
+  /inventory/batches:
+    get:
+      summary: List inventory batches with stock balances
+      description: Requires inventory.batch.read. Ordered by expiry_date ascending (nulls last), batch_no and warehouse code.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: expired
+          schema:
+            type: boolean
+        - in: query
+          name: expiry_before
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/InventoryBatchBalance'
+                          total:
+                            type: integer
+        '400':
+          description: BAD_REQUEST for malformed query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN without inventory.batch.read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/serials:
+    get:
+      summary: List inventory serial numbers
+      description: Requires inventory.batch.read.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: batch_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [in_stock, shipped, returned_to_supplier]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/InventorySerial'
+                          total:
+                            type: integer
+        '400':
+          description: BAD_REQUEST for malformed query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN without inventory.batch.read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/traceability:
+    get:
+      summary: Trace a batch or serial number from receipt through shipment and returns
+      description: Requires inventory.batch.read. Provide exactly one of batch_id or serial_no.
+      parameters:
+        - in: query
+          name: batch_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: serial_no
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InventoryTraceability'
+        '400':
+          description: BAD_REQUEST when neither or both selectors are supplied, or selector format is invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: FORBIDDEN without inventory.batch.read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Batch or serial number not found in data scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
   /inventory/cost-adjustments:
     get:
       summary: List inventory cost adjustments
@@ -4134,6 +4302,16 @@ components:
           type: string
         category:
           type: string
+        batch_managed:
+          type: boolean
+          description: Materials only. Batch tracking flag; immutable after creation.
+        serial_managed:
+          type: boolean
+          description: Materials only. Serial number tracking flag; immutable after creation.
+        shelf_life_days:
+          type: integer
+          minimum: 0
+          description: Materials only. Shelf life days; positive values require batch_managed.
     MasterDataItem:
       type: object
       properties:
@@ -4148,6 +4326,88 @@ components:
         name:
           type: string
         status:
+          type: string
+        batch_managed:
+          type: boolean
+          description: Materials only. Batch tracking flag.
+        serial_managed:
+          type: boolean
+          description: Materials only. Serial number tracking flag.
+        shelf_life_days:
+          type: integer
+          description: Materials only. Shelf life days.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    MaterialInput:
+      type: object
+      description: Material create/update payload (POST/PUT /masterdata/materials).
+      required: [name]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        spec:
+          type: string
+        category:
+          type: string
+        unit_id:
+          type: string
+          format: uuid
+        tax_rate_id:
+          type: string
+          format: uuid
+        barcode:
+          type: string
+        batch_managed:
+          type: boolean
+        serial_managed:
+          type: boolean
+        shelf_life_days:
+          type: integer
+          minimum: 0
+    Material:
+      type: object
+      description: Material record returned by /masterdata/materials.
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        spec:
+          type: string
+        category:
+          type: string
+        unit_id:
+          type: string
+        tax_rate_id:
+          type: string
+        barcode:
+          type: string
+        batch_managed:
+          type: boolean
+        serial_managed:
+          type: boolean
+        shelf_life_days:
+          type: integer
+        status:
+          type: string
+        created_by:
+          type: string
+        updated_by:
           type: string
         created_at:
           type: string
@@ -4362,6 +4622,20 @@ components:
           type: string
         returnable_qty:
           type: string
+        batch_id:
+          type: string
+        batch_no:
+          type: string
+        production_date:
+          type: [string, 'null']
+          format: date
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        serials:
+          type: array
+          items:
+            type: string
     PurchaseReceipt:
       type: object
       properties:
@@ -4431,6 +4705,20 @@ components:
           type: string
         quantity:
           type: string
+        batch_no:
+          type: string
+          description: Required for batch-managed materials.
+        production_date:
+          type: string
+          format: date
+        expiry_date:
+          type: string
+          format: date
+        serials:
+          type: array
+          items:
+            type: string
+          description: Required for serial-managed materials; count must equal quantity.
     PurchaseReceiveInput:
       type: object
       required: [lines]
@@ -4483,6 +4771,10 @@ components:
           type: string
         cost_amount:
           type: string
+        serials:
+          type: array
+          items:
+            type: string
     PurchaseReturn:
       type: object
       properties:
@@ -4577,6 +4869,11 @@ components:
           type: string
         quantity:
           type: string
+        serials:
+          type: array
+          items:
+            type: string
+          description: Required for serial-managed materials; count must equal quantity.
     CreatePurchaseReturnInput:
       type: object
       required: [lines]
@@ -4762,6 +5059,26 @@ components:
           type: string
         returnable_qty:
           type: string
+        batches:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchAllocation'
+        serials:
+          type: array
+          items:
+            type: string
+    BatchAllocation:
+      type: object
+      properties:
+        batch_id:
+          type: string
+        batch_no:
+          type: string
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        quantity:
+          type: string
     Shipment:
       type: object
       properties:
@@ -4835,6 +5152,11 @@ components:
           type: string
         quantity:
           type: string
+        serials:
+          type: array
+          items:
+            type: string
+          description: Optional explicit serial numbers; when omitted serials are selected in FEFO/FIFO order.
     SalesShipInput:
       type: object
       required: [lines]
@@ -4887,6 +5209,10 @@ components:
           type: string
         cost_amount:
           type: string
+        serials:
+          type: array
+          items:
+            type: string
     SalesReturn:
       type: object
       properties:
@@ -4981,6 +5307,11 @@ components:
           type: string
         quantity:
           type: string
+        serials:
+          type: array
+          items:
+            type: string
+          description: Required for serial-managed materials; count must equal quantity.
     CreateSalesReturnInput:
       type: object
       required: [lines]
@@ -4997,6 +5328,190 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/CreateSalesReturnLineInput'
+    InventoryBatchBalance:
+      type: object
+      properties:
+        batch_id:
+          type: string
+        tenant_id:
+          type: string
+        material_id:
+          type: string
+        material_code:
+          type: string
+        material_name:
+          type: string
+        batch_no:
+          type: string
+        production_date:
+          type: [string, 'null']
+          format: date
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        status:
+          type: string
+          enum: [active, blocked]
+        warehouse_id:
+          type: string
+        warehouse_name:
+          type: string
+        on_hand:
+          type: string
+          description: Batch stock on hand in this warehouse, 6 decimal places.
+        expired:
+          type: boolean
+          description: True when expiry_date is before the current UTC date.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    InventorySerial:
+      type: object
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        material_id:
+          type: string
+        material_code:
+          type: string
+        material_name:
+          type: string
+        batch_id:
+          type: [string, 'null']
+        batch_no:
+          type: [string, 'null']
+        serial_no:
+          type: string
+        status:
+          type: string
+          enum: [in_stock, shipped, returned_to_supplier]
+        warehouse_id:
+          type: [string, 'null']
+        warehouse_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    InventoryTraceBatch:
+      type: object
+      properties:
+        batch_id:
+          type: string
+        material_id:
+          type: string
+        material_code:
+          type: string
+        material_name:
+          type: string
+        batch_no:
+          type: string
+        production_date:
+          type: [string, 'null']
+          format: date
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        status:
+          type: string
+          enum: [active, blocked]
+        created_at:
+          type: string
+          format: date-time
+    InventoryTraceSerial:
+      type: object
+      properties:
+        id:
+          type: string
+        material_id:
+          type: string
+        material_code:
+          type: string
+        material_name:
+          type: string
+        batch_id:
+          type: [string, 'null']
+        batch_no:
+          type: [string, 'null']
+        serial_no:
+          type: string
+        status:
+          type: string
+          enum: [in_stock, shipped, returned_to_supplier]
+        warehouse_id:
+          type: [string, 'null']
+        warehouse_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    InventoryTraceMovement:
+      type: object
+      properties:
+        source:
+          type: string
+          enum: [batch, serial]
+        event_type:
+          type: string
+          enum: [purchase_receipt, sales_shipment, sales_return, purchase_return]
+        direction:
+          type: string
+          enum: [in, out]
+        warehouse_id:
+          type: string
+        warehouse_name:
+          type: string
+        quantity:
+          type: string
+          description: Movement quantity, 6 decimal places (1.000000 for serial events).
+        batch_id:
+          type: [string, 'null']
+        batch_no:
+          type: [string, 'null']
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        serial_no:
+          type: string
+        biz_id:
+          type: string
+        biz_code:
+          type: string
+        biz_date:
+          type: string
+          format: date
+        line_id:
+          type: string
+        original_line_id:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+    InventoryTraceability:
+      type: object
+      properties:
+        batch:
+          oneOf:
+            - $ref: '#/components/schemas/InventoryTraceBatch'
+            - type: 'null'
+        serial:
+          oneOf:
+            - $ref: '#/components/schemas/InventoryTraceSerial'
+            - type: 'null'
+        movements:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryTraceMovement'
     InventoryBalance:
       type: object
       properties:

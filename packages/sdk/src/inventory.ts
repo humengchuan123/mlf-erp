@@ -35,6 +35,92 @@ export interface InventoryTransaction {
   created_by: string
 }
 
+export interface InventoryBatchBalance {
+  batch_id: string
+  tenant_id: string
+  material_id: string
+  material_code: string
+  material_name: string
+  batch_no: string
+  production_date: string | null
+  expiry_date: string | null
+  status: string
+  warehouse_id: string
+  warehouse_name: string
+  on_hand: string
+  expired: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface InventorySerial {
+  id: string
+  tenant_id: string
+  material_id: string
+  material_code: string
+  material_name: string
+  batch_id: string | null
+  batch_no: string | null
+  serial_no: string
+  status: 'in_stock' | 'shipped' | 'returned_to_supplier' | string
+  warehouse_id: string | null
+  warehouse_name: string
+  created_at: string
+  updated_at: string
+}
+
+export interface InventoryTraceBatch {
+  batch_id: string
+  material_id: string
+  material_code: string
+  material_name: string
+  batch_no: string
+  production_date: string | null
+  expiry_date: string | null
+  status: string
+  created_at: string
+}
+
+export interface InventoryTraceSerial {
+  id: string
+  material_id: string
+  material_code: string
+  material_name: string
+  batch_id: string | null
+  batch_no: string | null
+  serial_no: string
+  status: string
+  warehouse_id: string | null
+  warehouse_name: string
+  created_at: string
+  updated_at: string
+}
+
+export interface InventoryTraceMovement {
+  source: 'batch' | 'serial' | string
+  event_type: string
+  direction: 'in' | 'out' | string
+  warehouse_id: string
+  warehouse_name: string
+  quantity: string
+  batch_id: string | null
+  batch_no: string | null
+  expiry_date: string | null
+  serial_no: string
+  biz_id: string
+  biz_code: string
+  biz_date: string
+  line_id: string
+  original_line_id: string
+  occurred_at: string
+}
+
+export interface InventoryTraceability {
+  batch: InventoryTraceBatch | null
+  serial: InventoryTraceSerial | null
+  movements: InventoryTraceMovement[]
+}
+
 export interface CostAdjustmentLine {
   id: string
   line_no: number
@@ -390,6 +476,15 @@ export const inventoryApi = {
   },
   transactions(params: { warehouse_id?: string; material_id?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryTransaction>> {
     return api.get<Paged<InventoryTransaction>>(`/inventory/transactions${queryString(params)}`)
+  },
+  batches(params: { material_id?: string; warehouse_id?: string; keyword?: string; expired?: boolean; expiry_before?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryBatchBalance>> {
+    return api.get<Paged<InventoryBatchBalance>>(`/inventory/batches${queryString(params)}`)
+  },
+  serials(params: { material_id?: string; warehouse_id?: string; batch_id?: string; status?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventorySerial>> {
+    return api.get<Paged<InventorySerial>>(`/inventory/serials${queryString(params)}`)
+  },
+  traceability(params: { batch_id?: string; serial_no?: string }): Promise<InventoryTraceability> {
+    return api.get<InventoryTraceability>(`/inventory/traceability${queryString(params)}`)
   },
   costAdjustments(params: { date_from?: string; date_to?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<CostAdjustment>> {
     return api.get<Paged<CostAdjustment>>(`/inventory/cost-adjustments${queryString(params)}`)

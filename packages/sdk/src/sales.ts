@@ -63,6 +63,13 @@ export interface SalesOrderInput {
   lines: SalesOrderLineInput[]
 }
 
+export interface BatchAllocation {
+  batch_id: string
+  batch_no: string
+  expiry_date: string | null
+  quantity: string
+}
+
 export interface ShipmentLine {
   id: string
   order_line_id: string
@@ -82,6 +89,8 @@ export interface ShipmentLine {
   cost_amount: string
   returned_qty: string
   returnable_qty: string
+  batches?: BatchAllocation[]
+  serials?: string[]
 }
 
 export interface Shipment {
@@ -116,6 +125,7 @@ export interface Shipment {
 export interface ShipLineInput {
   order_line_id: string
   quantity: string
+  serials?: string[]
 }
 
 export interface ShipInput {
@@ -144,6 +154,7 @@ export interface SalesReturnLine {
   base_gross_amount: string
   unit_cost: string
   cost_amount: string
+  serials?: string[]
 }
 
 export interface SalesReturn {
@@ -187,6 +198,7 @@ export interface SalesReturn {
 export interface CreateSalesReturnLineInput {
   shipment_line_id: string
   quantity: string
+  serials?: string[]
 }
 
 export interface CreateSalesReturnInput {

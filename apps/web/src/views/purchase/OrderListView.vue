@@ -292,7 +292,7 @@
       </template>
     </el-drawer>
 
-    <el-dialog v-model="receiveVisible" title="采购收货" width="760px">
+    <el-dialog v-model="receiveVisible" title="采购收货" width="1180px">
       <p v-if="receiveOrder" class="receive-hint">
         采购单 {{ receiveOrder.code }} · {{ receiveOrder.supplier_name }} · {{ receiveOrder.warehouse_name }}
       </p>
@@ -310,9 +310,44 @@
           </el-col>
         </el-row>
         <el-table :data="receiveForm.lines" border>
-          <el-table-column prop="material_name" label="物料" min-width="180" />
-          <el-table-column prop="remaining_qty" label="未收数量" width="110" align="right" />
-          <el-table-column label="本次收货" width="160">
+          <el-table-column prop="material_name" label="物料" min-width="160" />
+          <el-table-column label="跟踪属性" width="120">
+            <template #default="{ row }">{{ materialTrackingLabel(row.material_id) }}</template>
+          </el-table-column>
+          <el-table-column prop="remaining_qty" label="未收数量" width="100" align="right" />
+          <el-table-column label="批次号（批次管理必填）" width="170">
+            <template #default="{ row }">
+              <el-input v-model="row.batch_no" placeholder="批次号" />
+            </template>
+          </el-table-column>
+          <el-table-column label="生产日期" width="150">
+            <template #default="{ row }">
+              <el-date-picker
+                v-model="row.production_date"
+                type="date"
+                value-format="YYYY-MM-DD"
+                placeholder="可选"
+                style="width: 100%"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="到期日" width="150">
+            <template #default="{ row }">
+              <el-date-picker
+                v-model="row.expiry_date"
+                type="date"
+                value-format="YYYY-MM-DD"
+                placeholder="可选"
+                style="width: 100%"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="序列号（逗号分隔）" min-width="190">
+            <template #default="{ row }">
+              <el-input v-model="row.serials" placeholder="序列号物料必填" />
+            </template>
+          </el-table-column>
+          <el-table-column label="本次收货" width="130">
             <template #default="{ row }">
               <el-input v-model="row.quantity" placeholder="0" />
             </template>
@@ -341,6 +376,7 @@ import {
   type Partner,
   type PurchaseOrder,
   type PurchaseReceipt,
+  type ReceiveLineInput,
   type TaxRate,
   type Warehouse
 } from '@mlf-erp/sdk'
@@ -356,9 +392,14 @@ interface OrderFormLine {
 
 interface ReceiveFormLine {
   order_line_id: string
+  material_id: string
   material_name: string
   remaining_qty: string
   quantity: string
+  batch_no: string
+  production_date: string
+  expiry_date: string
+  serials: string
 }
 
 const authStore = useAuthStore()
@@ -793,6 +834,25 @@ async function runAction(order: PurchaseOrder, label: string, action: () => Prom
   }
 }
 
+function parseSerials(value: string) {
+  return value
+    .split(/[,，\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+}
+
+function materialTrackingLabel(materialID: string) {
+  const material = materials.value.find((item) => item.id === materialID)
+  if (!material) {
+    return '-'
+  }
+  const labels: string[] = []
+  if (material.batch_managed) labels.push('批次')
+  if (material.serial_managed) labels.push('序列号')
+  if (material.shelf_life_days > 0) labels.push(`保质期${material.shelf_life_days}天`)
+  return labels.length > 0 ? labels.join('/') : '普通'
+}
+
 async function openReceive(order: PurchaseOrder) {
   receiveIdempotencyKey.value = newIdempotencyKey()
   try {
@@ -804,9 +864,14 @@ async function openReceive(order: PurchaseOrder) {
       .filter((line) => Number(line.remaining_qty) > 0)
       .map((line) => ({
         order_line_id: line.id,
+        material_id: line.material_id,
         material_name: line.material_name,
         remaining_qty: line.remaining_qty,
-        quantity: line.remaining_qty
+        quantity: line.remaining_qty,
+        batch_no: '',
+        production_date: '',
+        expiry_date: '',
+        serials: ''
       }))
     receiveVisible.value = true
   } catch (error) {
@@ -828,9 +893,27 @@ async function saveReceive() {
       return
     }
   }
-  const lines = receiveForm.lines
-    .filter((line) => Number(line.quantity) > 0)
-    .map((line) => ({ order_line_id: line.order_line_id, quantity: line.quantity }))
+  const lines: ReceiveLineInput[] = []
+  for (const line of receiveForm.lines) {
+    if (Number(line.quantity) <= 0) {
+      continue
+    }
+    const item: ReceiveLineInput = { order_line_id: line.order_line_id, quantity: line.quantity }
+    if (line.batch_no.trim() !== '') {
+      item.batch_no = line.batch_no.trim()
+    }
+    if (line.production_date) {
+      item.production_date = line.production_date
+    }
+    if (line.expiry_date) {
+      item.expiry_date = line.expiry_date
+    }
+    const serials = parseSerials(line.serials)
+    if (serials.length > 0) {
+      item.serials = serials
+    }
+    lines.push(item)
+  }
   if (lines.length === 0) {
     ElMessage.warning('请填写本次收货数量')
     return
