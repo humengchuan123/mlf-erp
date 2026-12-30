@@ -4,7 +4,7 @@
 > 分支：`stage-4d1-inventory-operations`
 > 设计：`docs/superpowers/specs/2026-12-30-stage-4d1-inventory-operations-design.md`
 > 计划：`docs/superpowers/plans/2026-12-30-stage-4d1-inventory-operations.md`
-> 状态：实现、单元测试、专用库接口测试（连续两次）、干净库 Stage 3B–4D1 全链路与数据核对、静态检查完成；两轮复审问题均已修复并重新验证，待最终复审确认。
+> 状态：实现、单元测试、专用库接口测试（连续两次）、干净库 Stage 3B–4D1 全链路与数据核对、静态检查完成；最终规格复审 **SPEC COMPLIANT**、最终质量复审 **APPROVED**（HEAD `70d29ca` 复审，本次提交回填结论），待用户审阅。
 
 ---
 
@@ -264,7 +264,7 @@ Outbox 事件样例（triggered）：
   - `9f3ee31`：`stockfreeze`/`stockalert` 锁 key 对 UUID 规范化小写并补单测；`inventory/http.parseUUID` 返回规范化小写 UUID（覆盖全部新端点与成本调整路径）；`stockfreeze` 接口改为仅接受 `pgx.Tx`；`CreateStocktake` 在获取排他锁后先插入 `counting` 头再读取快照（若并发盘点提交中，由 `counting` 唯一索引等待其提交后再快照），关闭新建-提交竞态；补充调拨/预警规则跨组织物料 404 断言；修正 README/报告/设计文档相关描述与舍入上界说明。
   - `a444e8e`：发货弹窗区分“无预留”与“预留查询 403 不可用”；后者跳过客户端可用量上限校验（仍受未发数量约束）、默认填满未发数量、显示提示并由后端权威校验。
 - 第二轮修复后最终验证（覆盖以上全部代码改动）：`gofmt -l` clean、`go vet ./...`、`go test ./... -count=1`、`pnpm typecheck:web`、`pnpm test:frontend`、`pnpm build:web` 全部通过；专用库 `pnpm test:api:stage4d1` 连续两次通过（§4.2）；干净库 Stage 3B–4D1 20 个顶层测试通过（§4.3）与数据核对（§4.4，计数与上一轮一致：6 调拨、posted 5/cancelled 7 盘点、4 stocktake 凭证、consumed 2/released 7 预留、active 2/resolved 5 预警、7 triggered/5 resolved Outbox）。
-- 最终复审结论：待最终复核确认后回填。
+- 最终复审结论（HEAD `70d29ca`）：规格复审 **SPEC COMPLIANT**、质量复审 **APPROVED**；质量复审仅保留一项非阻塞 UI 建议（403 回退分支“库存可用”列显示未发数量而非 `-`/待校验，已由顶部提示说明由后端校验）。
 
 ---
 
@@ -277,5 +277,6 @@ Outbox 事件样例（triggered）：
 - [x] SDK/OpenAPI 1.10.0/前端页面/路由/菜单/check-frontend 同步。
 - [x] 单元测试、专用库接口测试两次、干净库 Stage 3B–4D1 与数据核对、静态检查全部通过。
 - [x] 首轮/第二轮规格与质量复审问题修复并重新验证。
-- [ ] 最终规格/质量复审确认与用户审阅（待复审结论回填）。
+- [x] 最终规格/质量复审确认（SPEC COMPLIANT / APPROVED）。
+- [ ] 用户审阅。
 - [ ] 批次/序列号/保质期（Stage 4D-2，非 4D-1 范围）。
