@@ -1,6 +1,6 @@
 # inventory 模块
 
-库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账，在 Stage 4C-2A 增加月结成本快照和期间锁账，在 Stage 4C-2B 增加成本差异自动结转与重开冲回，在 Stage 4B-2C 为成本期间重开接入通用审批。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整和成本报表。
+库存模块负责库存余额、库存流水、移动平均成本和成本核算查询，并在 Stage 4C-1 增加成本调整、成本报表和存货-总账对账，在 Stage 4C-2A 增加月结成本快照和期间锁账，在 Stage 4C-2B 增加成本差异自动结转与重开冲回，在 Stage 4B-2C 为成本期间重开接入通用审批，在 Stage 4D-1 增加仓库调拨、盘点冻结/盘盈亏凭证、销售订单库存预留和库存预警。采购收货、销售发货、销售退货、采购退货由采购/销售模块在各自业务事务内完成库存和成本副作用，本模块提供数据模型、查询、成本调整、库存作业和成本报表。
 
 ## 分层
 
@@ -17,7 +17,7 @@
 
 - 主键 `(tenant_id, warehouse_id, material_id)`；`org_id` 用于数据范围和对账分组。
 - `on_hand` 现有数量、`reserved` 预留数量、`available` 可用数量、`avg_cost` 移动平均成本。
-- 数据库约束 `inventory_balances_non_negative` 保证 `on_hand`、`reserved`、`available` 不为负。
+- 数据库约束 `inventory_balances_non_negative` 保证 `on_hand`、`reserved`、`available` 不为负；迁移 35 增加 `inventory_balances_available_eq` 保证 `available = on_hand - reserved`。
 - 金额/成本使用 `numeric`，API 以字符串返回；数量/均价 6 位小数，金额 4 位小数。
 
 ### 库存流水
@@ -25,7 +25,7 @@
 `erp.inventory_transactions` 是只追加的库存流水：
 
 - `direction`：`in` / `out` / `adjust`。
-- `biz_type`：`purchase_receipt`、`sales_shipment`、`sales_return`、`purchase_return`、`cost_adjustment`。
+- `biz_type`：`purchase_receipt`、`sales_shipment`、`sales_return`、`purchase_return`、`cost_adjustment`、`inventory_transfer`、`stocktake_gain`、`stocktake_loss`。
 - 记录来源单据 `biz_id` / `biz_code`、数量、单位成本、金额、发生时间和创建人。
 - 成本调整流水数量为 0，`amount` 为库存价值调整额（可正可负），`unit_cost` 为新均价。
 
@@ -220,6 +220,48 @@
 - 审计：待审批申请写 `inventory.cost_period.reopen_request`（资源 `inventory_cost_period`）；审批动作写 `approval.request.approve/reject/execute/cancel`。权限不变：关闭/重开仍需 `inventory.cost.close`，通用审批动作要求 `system.approval.act`。SDK/OpenAPI 1.9.0/前端成本报表页支持 202 待审批并提示“已提交成本期间重开审批，审批通过后执行”。
 - 已知限制：差异冲回依赖 GL 期间 open，GL 关闭时执行失败需重开 GL 后重试或取消；审批通过不可撤销已执行重开；期间快照历史/版本对比仍不在本阶段。
 
+## 库存作业（Stage 4D-1）
+
+### 数据模型（迁移 35）
+
+- `erp.inventory_transfers` / `inventory_transfer_lines`：单组织仓库调拨头/行，状态固定 `posted`；源/目标仓库不可相同，原因必填；行数量 > 0、成本/金额非负，同单物料唯一。
+- `erp.inventory_stocktakes` / `inventory_stocktake_lines`：盘点头状态 `counting/posted/cancelled`，同仓库最多一个 `counting`（部分唯一索引）；快照行记录系统数量、实盘数量、差异数量/金额和单位成本。
+- `erp.inventory_reservations` / `inventory_reservation_lines`：销售订单预留头状态 `active/consumed/released`，同订单最多一个 `active`（部分唯一索引）；行记录预留数量、剩余、已消耗、已释放，且 `remaining + consumed + released = quantity`。
+- `erp.inventory_alert_rules` / `inventory_stock_alerts`：按仓库/物料唯一规则（最低阈值、可选最高阈值、启用状态）；预警状态 `active/resolved`，同规则/方向最多一个 `active`（部分唯一索引）用于去重与抑制。
+- 权限 `inventory.transfer/stocktake/reservation/alert.read/write`；编码规则 `inventory_transfer`(TR)、`inventory_stocktake`(ST)、`inventory_reservation`(RS)；GL 映射 `inventory_gain_loss -> 6402`。Down 在存在任一库存作业或预警数据时拒绝回滚。
+
+### 平台助手
+
+- `internal/platform/stockfreeze.EnsureUnfrozen`：存在 `counting` 盘点时返回 `ErrFrozen`，HTTP 映射 409 `WAREHOUSE_FROZEN`。覆盖销售发货、销售/采购退货、采购收货、成本调整、调拨（源仓与目标仓）、预留创建/释放、有剩余预留的订单取消。
+- `internal/platform/stockalert.Evaluate`：在业务事务内按仓库/物料评估规则；可用量 `available` 低于最低阈值（`min_qty > 0` 且 `available < min_qty`）触发 `low`，高于最高阈值（`available > max_qty`）触发 `high`；活动预警存在时仅更新数量不重复写事件，条件恢复或规则停用时标记 `resolved`；触发/解决写 `erp.outbox_events`（`aggregate_type=inventory_alert`、`event_type=inventory.stock_alert.triggered/resolved`）。本阶段只写事件，不实现投递 worker。
+
+### 调拨
+
+- `POST /api/v1/inventory/transfers`：同租户同组织仓库间调拨；日期不晚于 UTC 当天、原因必填 ≤500、1–100 行、数量 >0 且 ≤6 位小数、同单物料唯一；跨组织返回 400 `CROSS_ORG_TRANSFER`。
+- 单事务：成本期间检查 → 仓库/物料/数据范围校验 → 冻结检查 → 按 `(warehouse_id, material_id)` 排序锁定余额（目标仓无余额行则创建 0 行）→ 源仓校验 `on_hand >= quantity` 且 `available >= quantity` → 源仓扣减 `on_hand/available`（均价不变），目标仓按 `(old_on_hand*old_avg + quantity*unit_cost)/(new_on_hand)` 重算移动平均并增加 `on_hand/available` → 写调拨头/行与源仓 `out`/目标仓 `in` 两条 `biz_type=inventory_transfer` 流水 → 评估两仓预警。不生成 GL 凭证。
+- 金额/成本/数量返回固定字符串；`GET /transfers` 支持 `warehouse_id`（源或目标）、`material_id`、`keyword`、`date_from`、`date_to`；幂等由 `Idempotency-Key` 保护；审计 `inventory.transfer.create`。
+
+### 盘点
+
+- `POST /api/v1/inventory/stocktakes`：校验仓库与成本期间，快照该仓 `on_hand > 0 OR reserved > 0` 余额为 `counting` 盘点单并冻结仓库；无余额返回 400 `STOCKTAKE_INVALID`；同仓已有 `counting` 返回 409 `STOCKTAKE_IN_PROGRESS`。
+- `POST /api/v1/inventory/stocktakes/:id/post`：仅 `counting` 可提交；未提供行按系统数量；未知物料/重复/负数量/超 6 位小数返回 400 `STOCKTAKE_INVALID`。事务内校验成本期间、锁定余额并校验当前 `on_hand` 与快照 `system_qty` 一致（不一致 409 `STOCKTAKE_STALE`）；盘盈 `in/stocktake_gain`、盘亏 `out/stocktake_loss`，盘亏超过 `available`/`on_hand` 返回 409 `INSUFFICIENT_STOCK` 整体回滚；差异金额按 `round(counted*unit_cost,4) - round(system*unit_cost,4)` 计算，保证库存估值变动与 GL 盘盈亏金额一致。
+- 盘盈/盘亏合计非零时生成 `stocktake` 类型/来源凭证：盘盈借 `inventory`(1405) 贷 `inventory_gain_loss`(6402)，盘亏借 `inventory_gain_loss` 贷 `inventory`；合计为零时仅校验 GL 期间，不生成凭证。提交后释放冻结并评估预警；`POST /stocktakes/:id/cancel` 仅取消 `counting` 并释放冻结（无库存/凭证副作用）；已提交/取消再操作返回 409 `INVALID_STATUS`。
+- 审计 `inventory.stocktake.create/post/cancel`。
+
+### 销售订单预留
+
+- `POST /api/v1/inventory/reservations`：按 `order_id` 为 `approved`/`partially_shipped` 订单的所有未发完订单行按 `quantity - shipped_qty` 创建预留；同订单已有 active 返回 409 `RESERVATION_EXISTS`；状态不符或无可预留行 400 `RESERVATION_INVALID`；可用量不足 409 `INSUFFICIENT_STOCK`；冻结返回 409 `WAREHOUSE_FROZEN`。锁订单 → 锁订单行 → 聚合物料锁余额 → `reserved += qty, available -= qty`，写预留头/行并评估预警。
+- 销售发货自动消耗本方 active 预留：每条发货行 `reservedConsume = min(quantity, 预留行剩余)`，余额更新 `on_hand -= quantity, reserved -= reservedConsume, available -= (quantity - reservedConsume)`（守卫均不为负），预留行 `remaining_qty -= reservedConsume, consumed_qty += reservedConsume`；预留全部行剩余为 0 时头状态置 `consumed`。无 active 预留时行为与原发货一致（`reservedConsume = 0`）。
+- `POST /api/v1/inventory/reservations/:id/release` 与订单取消（`POST /sales/orders/:id/cancel`）释放剩余预留给 `available` 并标记 `released`；已释放/已消耗/非 active 返回 409 `INVALID_STATUS`；冻结时释放或带剩余预留的订单取消返回 409 `WAREHOUSE_FROZEN` 并整体回滚；无预留订单取消不受冻结影响。订单取消已从事务外读取+更新改为单事务（锁订单/行/预留/余额后更新状态）。
+- 发货、退货、收货、采购退货、调拨、盘点提交、预留创建/释放、订单取消释放、规则保存均在同一事务内调用 `stockalert.Evaluate`。
+- 审计 `inventory.reservation.create/release`；列表支持 `order_id`、`status`、`warehouse_id`、`keyword`。
+
+### 预警规则与预警列表
+
+- `POST /api/v1/inventory/alert-rules`：按 `(warehouse_id, material_id)` upsert，`min_qty >= 0`、`max_qty` 为空或 `>= min_qty`、最多 6 位小数；保存即评估当前可用量；统一返回 200。`GET /alert-rules` 支持 `warehouse_id`、`material_id`、`active`。
+- `GET /api/v1/inventory/alerts` 支持 `status`（active/resolved）、`alert_type`（low/high）、`warehouse_id`、`material_id`；默认活动预警优先、触发时间倒序。审计 `inventory.alert_rule.save`。
+- 错误码：`CROSS_ORG_TRANSFER`、`TRANSFER_INVALID`、`STOCKTAKE_INVALID`、`RESERVATION_INVALID`、`ALERT_RULE_INVALID`（400）；`INSUFFICIENT_STOCK`、`WAREHOUSE_FROZEN`、`STOCKTAKE_IN_PROGRESS`、`STOCKTAKE_STALE`、`INVALID_STATUS`、`RESERVATION_EXISTS`、`COST_PERIOD_CLOSED`、`PERIOD_CLOSED`、`CONFLICT`（409）。
+
 ## 负库存策略
 
 - **禁止负库存**：`on_hand`、`reserved`、`available` 均不得为负；数据库约束保留。
@@ -243,8 +285,19 @@
 | GET | `/api/v1/inventory/cost-periods/:id` | `inventory.cost.read` |
 | POST | `/api/v1/inventory/cost-periods/close` | `inventory.cost.close` |
 | POST | `/api/v1/inventory/cost-periods/:id/reopen` | `inventory.cost.close` |
+| GET/POST | `/api/v1/inventory/transfers` | `inventory.transfer.read` / `inventory.transfer.write` |
+| GET | `/api/v1/inventory/transfers/:id` | `inventory.transfer.read` |
+| GET/POST | `/api/v1/inventory/stocktakes` | `inventory.stocktake.read` / `inventory.stocktake.write` |
+| GET | `/api/v1/inventory/stocktakes/:id` | `inventory.stocktake.read` |
+| POST | `/api/v1/inventory/stocktakes/:id/post` | `inventory.stocktake.write` |
+| POST | `/api/v1/inventory/stocktakes/:id/cancel` | `inventory.stocktake.write` |
+| GET/POST | `/api/v1/inventory/reservations` | `inventory.reservation.read` / `inventory.reservation.write` |
+| GET | `/api/v1/inventory/reservations/:id` | `inventory.reservation.read` |
+| POST | `/api/v1/inventory/reservations/:id/release` | `inventory.reservation.write` |
+| GET/POST | `/api/v1/inventory/alert-rules` | `inventory.alert.read` / `inventory.alert.write` |
+| GET | `/api/v1/inventory/alerts` | `inventory.alert.read` |
 
-- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。迁移 30 新增 `inventory.cost.close`，用于关闭/重开成本期间。
+- 新增权限 `inventory.cost.read` / `inventory.cost.write`；迁移 29 和 `cmd/seed` 为 admin 角色授权。迁移 30 新增 `inventory.cost.close`，用于关闭/重开成本期间。迁移 35 新增 `inventory.transfer/stocktake/reservation/alert.read/write` 并为 admin 授权；本阶段新写接口全部加入 `Idempotency.DefaultProtectedPaths`。
 - 读取按租户和数据范围过滤；成本调整写入要求当前租户、可访问组织，并写审计。
 - 编码规则：`cost_adjustment` -> `CA`，日期 `yyyyMMdd`，4 位日重置；GL 凭证继续使用 `gl_voucher`。
 
@@ -254,6 +307,7 @@
 - `pnpm test:api:stage4c` 使用专用库 `mlf_erp_stage4c_test`，每次 DROP/CREATE + migrate/seed/demo，API 端口 18097，运行 `TestStage4C` 15 个子测试。
 - 子测试覆盖估值基线、成本上调/下调、多行净额 0、校验、期间关闭回滚、权限、幂等、估值/COGS 筛选、负库存、销售/采购退货、租户/数据范围、列表/详情契约。
 - `pnpm test:api:stage4c2` 使用专用库 `mlf_erp_stage4c2_test`，API 端口 18099，一次重置后运行 Stage 4C + 4C2 + 4C2B：`TestStage4C2` 10 个子测试覆盖关闭快照数学、试算平衡独立 GL 核对、幂等、期间锁账、重开原因、列表/详情、权限、未来月份/GL 关闭、COGS 来源、重开重算和空期间 `lines: []`；`TestStage4C2B` 7 个子测试覆盖差异自动结转（负/正方向）、重开冲回、再次关闭新差异凭证、关闭幂等、零差异无凭证、权限/错误和清理后 GL 平衡。
+- `pnpm test:api:stage4d1` 使用专用库 `mlf_erp_stage4d1_test`、API 端口 18103，运行 `TestStage4D1` 9 个顶层子测试：调拨成功/加权平均/双向流水/无 GL/幂等；调拨校验/原子性/预留保护/跨组织；盘点冻结/盘盈亏/凭证/对账/零差异/取消；盘点校验回滚/预留保护/关闭成本期间与 GL 期间；预留生命周期/拒绝超卖/部分发货消耗/legacy 订单；预留释放/订单取消释放/冻结/校验；预警规则/阈值触发/去重/恢复/重新触发/停用/调拨与预留评估；规则校验/过滤；并发调拨/并发盘点/并发预留/幂等回放/权限/审计。
 
 ## 已知限制
 
@@ -264,6 +318,10 @@
 - 成本调整不接审批；通过权限、原因、审计和不可变单据控制。
 - GL 库存科目为租户+组织级，不能按仓库/物料直接对账；差异只能定位到组织，再通过估值明细分析。
 - 对账不支持按历史日期重建库存估值/GL；`as_of` 只是报表时间戳，当前库存和当前已过账总账（含未来日期凭证）均纳入比较。
-- 调拨、盘点、预留、批次/序列号/保质期在 Stage 4D；当前没有这些库存作业。
+- 调拨首期仅支持同组织，不生成 GL（跨组织调拨/内部交易待后续）；不支持反向/冲销调拨，需重新发起反向调拨。
+- 盘点为按仓库整体冻结期间所有库存写操作（发货/收货/退货/成本调整/调拨/预留创建与释放）；不支持部分行盘点、循环/动态盘点；盘点提交要求快照 `on_hand` 未变化（`STOCKTAKE_STALE`），冻结期间通过既有库存写路径的并发窗口仍由行锁与冻结检查收敛。
+- 预留由显式 API 创建（不在订单审批时自动预留），按订单整单剩余未发数量创建，同订单仅一个 active；不支持部分行预留或修改数量（释放后重建）；订单部分发货后剩余行可再次预留。发货消耗本方预留，订单取消/显式释放归还 available。
+- 预警只写 `erp.outbox_events` 并通过 `/inventory/alerts` 查询，未实现 Outbox 投递 worker/通知 UI；阈值基于 `available`；停用规则会解决活动预警；无活动预警时重复评估不会重复写事件。
+- 批次/序列号/保质期/FEFO 在 Stage 4D-2，尚未实现。
 - 测试库为单租户；租户隔离通过 `tenant_id` 和部门用户断言覆盖，不是双租户端到端测试。
 - 成本调整不提供编辑/删除/草稿；更正需要反向调整。

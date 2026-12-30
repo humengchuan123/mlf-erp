@@ -290,6 +290,8 @@ Wave 3（P2）
 
 **Size:** XL；建议拆成 4D-1（调拨/盘点/预留/预警）和 4D-2（批次/序列号/保质期）。
 
+**进展（2026-12-30）：** Stage 4D-1（同组织调拨、盘点冻结/盘盈亏凭证、销售订单预留、库存预警/Outbox、SDK/OpenAPI 1.10.0/前端及 Stage 3B–4D-1 回归）已完成并通过规格/质量复审；批次/序列号/保质期（4D-2）尚未开始。实现详见 `docs/superpowers/specs/2026-12-30-stage-4d1-inventory-operations-design.md`、`docs/superpowers/plans/2026-12-30-stage-4d1-inventory-operations.md` 与 `docs/reports/2026-12-30-stage-4d1-inventory-operations.md`；尚未完成验收项仅剩“批次/序列号可从收货追溯到发货/退货”（4D-2）。
+
 **Risks:**
 - 库存锁顺序与死锁；与销售发货/采购收货并发。
 - 负库存与成本重算。
