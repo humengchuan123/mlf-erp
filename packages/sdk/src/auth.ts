@@ -59,10 +59,13 @@ export const authApi = {
   me(): Promise<MeResponse> {
     return api.get<MeResponse>('/auth/me')
   },
-  changePassword(oldPassword: string, newPassword: string): Promise<{ changed: boolean }> {
-    return api.post<{ changed: boolean }>('/auth/change-password', {
-      old_password: oldPassword,
-      new_password: newPassword
-    })
+  logout(refreshToken: string): Promise<{ logged_out: boolean }> {
+    return api.post<{ logged_out: boolean }>('/auth/logout', { refresh_token: refreshToken })
+  },
+  changePassword(input: {
+    old_password: string
+    new_password: string
+  }): Promise<{ changed: boolean }> {
+    return api.post<{ changed: boolean }>('/auth/change-password', input)
   }
 }

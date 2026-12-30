@@ -334,14 +334,14 @@ check(
 )
 
 // 9. App-like handler calls /auth/me and commits the returned version through
-// setPermissionVersion; this must not deadlock or trigger a second refresh.
+// commitPermissionVersion; this must not deadlock or trigger a second refresh.
 sdk.setPermissionVersion(80)
 const appCalls = []
 sdk.setPermissionVersionHandler(async (version) => {
   appCalls.push(version)
   pendingResponses.push(() => jsonResponse({ permission_version: 81 }, 81))
   const me = await sdk.api.get('/auth/me')
-  sdk.setPermissionVersion(me.permission_version)
+  sdk.commitPermissionVersion(me.permission_version)
 })
 pendingResponses.push(() => jsonResponse({ ok: 'app-like' }, 81))
 try {
@@ -352,6 +352,116 @@ try {
 await new Promise((resolveTick) => setTimeout(resolveTick, 0))
 check(appCalls.join(',') === '81', `app-like handler calls = ${appCalls.join(',')}, want 81`)
 check(sdk.getPermissionVersion() === 81, `version after app-like refresh = ${sdk.getPermissionVersion()}, want 81`)
+
+// 10. A 401 refresh that loses the session race must not invoke the logout
+// callback or sync the stale response header against the new session.
+sdk.setAuthSession('OLD-TOKEN', 'OLD-REFRESH')
+sdk.setPermissionVersion(50)
+let staleUnauthorizedCalls = 0
+sdk.setUnauthorizedHandler(() => {
+  staleUnauthorizedCalls += 1
+})
+sdk.setRefreshHandler(async () => {
+  sdk.setAuthSession('NEW-TOKEN', 'NEW-REFRESH')
+  sdk.setPermissionVersion(60)
+  return null
+})
+pendingResponses.push(
+  () =>
+    new Response(JSON.stringify({ code: 'UNAUTHORIZED', message: 'expired', data: null }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json', 'X-Permission-Version': '999' }
+    })
+)
+let staleErrorStatus = 0
+try {
+  await withTimeout(sdk.api.get('/stale-401'), 'stale 401 probe')
+} catch (error) {
+  staleErrorStatus = error?.status ?? -1
+}
+check(staleUnauthorizedCalls === 0, `stale unauthorized calls = ${staleUnauthorizedCalls}, want 0`)
+check(sdk.getAccessToken() === 'NEW-TOKEN', `access token after stale 401 = ${sdk.getAccessToken()}, want NEW-TOKEN`)
+check(sdk.getPermissionVersion() === 60, `version after stale 401 = ${sdk.getPermissionVersion()}, want 60`)
+check(staleErrorStatus === 401, `stale 401 error status = ${staleErrorStatus}, want 401`)
+sdk.setUnauthorizedHandler(null)
+sdk.setRefreshHandler(null)
+sdk.setAuthSession(null, null)
+
+// 11. Concurrent requests in the same session: a stale 401 arriving after
+// another request refreshed the token retries with the current token.
+sdk.setAuthSession('TOKEN-OLD', 'REFRESH-OLD')
+sdk.setPermissionVersion(100)
+let raceRefreshCalls = 0
+let raceUnauthorizedCalls = 0
+sdk.setUnauthorizedHandler(() => {
+  raceUnauthorizedCalls += 1
+})
+sdk.setRefreshHandler(async () => {
+  raceRefreshCalls += 1
+  sdk.setAuthTokens('TOKEN-NEW', 'REFRESH-NEW')
+  return 'TOKEN-NEW'
+})
+const expiredResponse = () =>
+  new Response(JSON.stringify({ code: 'UNAUTHORIZED', message: 'expired', data: null }), {
+    status: 401,
+    headers: { 'Content-Type': 'application/json' }
+  })
+let resolveSecond401
+const second401 = new Promise((resolveResponse) => {
+  resolveSecond401 = resolveResponse
+})
+pendingResponses.push(expiredResponse)
+pendingResponses.push(() => second401)
+pendingResponses.push(() => jsonResponse({ ok: 'a-retried' }, 100))
+pendingResponses.push(() => jsonResponse({ ok: 'b-retried' }, 100))
+const raceRequestA = sdk.api.get('/race-a')
+const raceRequestB = sdk.api.get('/race-b')
+let raceResultA
+let raceResultB
+try {
+  raceResultA = await withTimeout(raceRequestA, 'same-session race request A')
+  resolveSecond401(expiredResponse())
+  raceResultB = await withTimeout(raceRequestB, 'same-session race request B')
+} catch (error) {
+  failures.push(`same-session 401 race failed: ${error.message}`)
+}
+check(raceResultA?.ok === 'a-retried', `same-session race A = ${JSON.stringify(raceResultA)}, want retried`)
+check(raceResultB?.ok === 'b-retried', `same-session race B = ${JSON.stringify(raceResultB)}, want retried`)
+check(raceRefreshCalls === 1, `same-session race refresh calls = ${raceRefreshCalls}, want 1`)
+check(raceUnauthorizedCalls === 0, `same-session race unauthorized calls = ${raceUnauthorizedCalls}, want 0`)
+sdk.setUnauthorizedHandler(null)
+sdk.setRefreshHandler(null)
+sdk.setAuthSession(null, null)
+
+// 12. commitPermissionVersion must preserve a higher pending version that
+// arrived while the /auth/me refresh was in flight.
+sdk.setAuthSession('TOKEN-COMMIT', 'REFRESH-COMMIT')
+sdk.setPermissionVersion(200)
+const commitCalls = []
+sdk.setPermissionVersionHandler(async (version) => {
+  commitCalls.push(version)
+  if (version === 201) {
+    pendingResponses.push(() => jsonResponse({ permission_version: 201 }, 202))
+    await sdk.api.get('/newer-header')
+    sdk.commitPermissionVersion(201)
+  }
+})
+pendingResponses.push(() => jsonResponse({ ok: 'commit-probe' }, 201))
+try {
+  await withTimeout(sdk.api.get('/commit-probe'), 'commit pending probe')
+} catch (error) {
+  failures.push(`commit pending probe failed: ${error.message}`)
+}
+await new Promise((resolveTick) => setTimeout(resolveTick, 0))
+check(
+  commitCalls.join(',') === '201,202',
+  `commit pending handler calls = ${commitCalls.join(',')}, want 201,202`
+)
+check(
+  sdk.getPermissionVersion() === 202,
+  `version after commit pending = ${sdk.getPermissionVersion()}, want 202`
+)
+sdk.setAuthSession(null, null)
 
 sdk.setPermissionVersionHandler(null)
 rmSync(outDir, { recursive: true, force: true })

@@ -396,6 +396,9 @@ async function loadEffective(userId: string | undefined) {
     return
   }
   const requestedUserID = userId
+  if (effective.value && effective.value.user_id !== requestedUserID) {
+    effective.value = null
+  }
   effectiveLoading.value = true
   try {
     const result = await systemApi.dataScope.userEffective(userId)

@@ -145,7 +145,7 @@
   - 记录当前 `permission_version`；响应头版本更高时记录 pending 并触发注册的刷新回调（并发串行、重入立即返回由外层循环处理、失败保留 pending 等待后续响应重试）。
   - 回调调用 `/auth/me` 更新 Pinia 中的 `user/roles/permissions/field_access/permission_version`，随后提示“权限已更新”，并按当前路由 `permission` 或 `permissionsAny` 判断是否跳转 403；回调非 401 失败继续抛错以触发重试。无需重新登录。
   - 清除会话或登录切换（`setPermissionVersion(null)` 或非空版本替换）递增 reset epoch，阻止旧会话在途刷新回写。
-- 会话隔离：`loadMe` 捕获会话 epoch 与请求序号，过期/乱序或低版本响应直接丢弃；登录切换清理在途 refreshPromise；`restoreFromStorage` 在 token 变化时重置用户/权限/字段访问与 SDK 版本；SDK 请求在 access token 已变化时跳过版本同步/401 刷新/登出回调，避免旧会话响应污染新会话。
+- 会话隔离：`loadMe` 捕获会话 epoch 与请求序号，过期/乱序或低版本响应（含错误）直接丢弃；登录切换清理在途 refreshPromise；`restoreFromStorage` 在 token 变化时重置用户/权限/字段访问与 SDK 版本；SDK 用 session generation 区分同会话 token 刷新与登录/登出切换：同会话并发 401 且 token 已被其他请求刷新时直接用当前 token 重试一次，会话切换则跳过版本同步/401 刷新/登出回调；同会话刷新完成通过 `commitPermissionVersion` 单调提交版本而不清除更高的 pending 版本。
 - 由于后端每请求实时从数据库组装权限和数据范围，角色/权限/数据范围变更天然在下一请求生效；版本号只用于客户端菜单/按钮/列缓存失效。
 
 ## 6. 权限目录 CRUD 与角色-权限矩阵
@@ -163,7 +163,7 @@
 ## 7. 前端
 
 - SDK `packages/sdk/src/{client,auth,system}.ts`：
-  - 权限版本状态/回调、响应头读取；`LoginResponse/MeResponse` 增加 `permission_version`、`field_access`。
+  - 权限版本状态/回调、响应头读取；`LoginResponse/MeResponse` 增加 `permission_version`、`field_access`；保持既有 `authApi.logout(refreshToken)` 与 `authApi.changePassword({old_password,new_password})` 签名兼容（仅追加字段与 API）。
   - 新类型与 API：`systemApi.permissions.create/update/remove`、`rolePermissionMatrix()`、`systemApi.fieldPolicies.*`、`systemApi.dataScope.*`。
 - `apps/web/src/stores/auth.ts`：保存 `permissionVersion`、`fieldAccess`；`fieldMode(resource, field)`、`canReadField`、`canWriteField`；登录/刷新/`loadMe` 同步；`clear` 重置；`main.ts` 注册版本刷新回调（`ElMessage.info('权限已更新...')` + 当前路由权限失效时跳 403）。
 - 新增页面：

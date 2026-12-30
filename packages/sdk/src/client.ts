@@ -22,6 +22,7 @@ export interface RequestOptions {
 
 let accessToken: string | null = null
 let refreshToken: string | null = null
+let authSessionGeneration = 0
 let unauthorizedHandler: (() => void) | null = null
 let refreshHandler: (() => Promise<string | null>) | null = null
 let permissionVersion: number | null = null
@@ -33,6 +34,13 @@ let permissionVersionResetEpoch = 0
 export function setAuthTokens(access: string | null, refresh: string | null): void {
   accessToken = access || null
   refreshToken = refresh || null
+}
+
+// Switches the auth session (login, logout, cross-tab token replacement) and
+// invalidates stale in-flight responses from the previous session.
+export function setAuthSession(access: string | null, refresh: string | null): void {
+  authSessionGeneration += 1
+  setAuthTokens(access, refresh)
 }
 
 export function getAccessToken(): string | null {
@@ -63,12 +71,27 @@ export function getPermissionVersion(): number | null {
 export function setPermissionVersion(version: number | null): void {
   const normalized =
     version !== null && Number.isFinite(version) && version > 0 ? Math.floor(version) : null
-  // Every explicit call is authoritative (session login/reset or a completed
-  // /auth/me refresh): drop pending work from any previous session and cancel
-  // an in-flight handler, including equal/lower version replacements.
+  // Authoritative session login/reset: drop pending work from any previous
+  // session and cancel an in-flight handler, including equal/lower versions.
   permissionVersion = normalized
   pendingPermissionVersion = null
   permissionVersionResetEpoch += 1
+}
+
+// Completes a same-session permission refresh without discarding a newer
+// pending version that arrived while the refresh was in flight.
+export function commitPermissionVersion(version: number | null): void {
+  const normalized =
+    version !== null && Number.isFinite(version) && version > 0 ? Math.floor(version) : null
+  if (normalized === null) {
+    return
+  }
+  if (permissionVersion === null || normalized > permissionVersion) {
+    permissionVersion = normalized
+  }
+  if (pendingPermissionVersion !== null && pendingPermissionVersion <= permissionVersion) {
+    pendingPermissionVersion = null
+  }
 }
 
 export function setPermissionVersionHandler(
@@ -166,6 +189,7 @@ export class ApiClient {
       headers.set('Content-Type', 'application/json')
     }
     const requestAccessToken = accessToken
+    const requestSessionGeneration = authSessionGeneration
     if (requestAccessToken) {
       headers.set('Authorization', `Bearer ${requestAccessToken}`)
     }
@@ -175,21 +199,29 @@ export class ApiClient {
       headers
     })
 
-    const tokenUnchanged = accessToken === requestAccessToken
+    const sameSession = authSessionGeneration === requestSessionGeneration
     const isPublicAuthPath = path.startsWith('/auth/login') || path.startsWith('/auth/refresh')
 
-    if (response.status === 401 && !retried && !isPublicAuthPath && refreshHandler && tokenUnchanged) {
-      const newAccessToken = await refreshHandler()
-      if (newAccessToken) {
+    if (response.status === 401 && !retried && !isPublicAuthPath && sameSession) {
+      // Another request in the same session already refreshed the access
+      // token; retry with the current token instead of surfacing a 401.
+      if (accessToken && accessToken !== requestAccessToken) {
         return this.request<T>(path, init, true)
+      }
+      if (refreshHandler && accessToken === requestAccessToken) {
+        const newAccessToken = await refreshHandler()
+        if (authSessionGeneration === requestSessionGeneration) {
+          if (newAccessToken) {
+            return this.request<T>(path, init, true)
+          }
+          unauthorizedHandler?.()
+        }
+      } else if (!refreshHandler) {
+        unauthorizedHandler?.()
       }
     }
 
-    if (response.status === 401 && !isPublicAuthPath && !retried && tokenUnchanged) {
-      unauthorizedHandler?.()
-    }
-
-    if (tokenUnchanged) {
+    if (authSessionGeneration === requestSessionGeneration) {
       await syncPermissionVersionFromHeader(response.headers.get('X-Permission-Version'))
     }
 

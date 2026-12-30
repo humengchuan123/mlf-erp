@@ -2,7 +2,8 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
   authApi,
-  clearAuthTokens,
+  commitPermissionVersion,
+  setAuthSession,
   setAuthTokens,
   setPermissionVersion,
   type CurrentUser,
@@ -78,7 +79,7 @@ export const useAuthStore = defineStore('auth', () => {
     sessionEpoch += 1
     loadMeSequence += 1
     refreshPromise = null
-    applySession(result)
+    applySession(result, true)
   }
 
   async function loadMe(): Promise<boolean> {
@@ -101,10 +102,10 @@ export const useAuthStore = defineStore('auth', () => {
       permissions.value = result.permissions
       permissionVersion.value = incomingVersion
       fieldAccess.value = result.field_access ?? []
-      setPermissionVersion(result.permission_version ?? null)
+      commitPermissionVersion(incomingVersion)
       return true
     } catch (error) {
-      if (sessionEpoch !== epoch) {
+      if (sessionEpoch !== epoch || request !== loadMeSequence) {
         return false
       }
       throw error
@@ -212,12 +213,14 @@ export const useAuthStore = defineStore('auth', () => {
         nextRefreshToken !== previousRefreshToken
       ) {
         resetSessionState()
+        setAuthSession(nextAccessToken, nextRefreshToken)
+      } else {
+        setAuthTokens(nextAccessToken, nextRefreshToken)
       }
-      setAuthTokens(nextAccessToken, nextRefreshToken)
       return
     }
 
-    clearAuthTokens()
+    setAuthSession(null, null)
     resetSessionState()
   }
 
@@ -227,13 +230,13 @@ export const useAuthStore = defineStore('auth', () => {
     refreshPromise = null
     accessToken.value = ''
     refreshToken.value = ''
-    clearAuthTokens()
+    setAuthSession(null, null)
     resetSessionState()
     localStorage.removeItem(ACCESS_TOKEN_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
   }
 
-  function applySession(result: LoginResponse): void {
+  function applySession(result: LoginResponse, newSession = false): void {
     accessToken.value = result.access_token
     refreshToken.value = result.refresh_token
     user.value = result.user
@@ -241,8 +244,13 @@ export const useAuthStore = defineStore('auth', () => {
     permissions.value = result.permissions
     permissionVersion.value = result.permission_version ?? 0
     fieldAccess.value = result.field_access ?? []
-    setAuthTokens(result.access_token, result.refresh_token)
-    setPermissionVersion(result.permission_version ?? null)
+    if (newSession) {
+      setAuthSession(result.access_token, result.refresh_token)
+      setPermissionVersion(result.permission_version ?? null)
+    } else {
+      setAuthTokens(result.access_token, result.refresh_token)
+      commitPermissionVersion(result.permission_version ?? null)
+    }
     localStorage.setItem(ACCESS_TOKEN_KEY, result.access_token)
     localStorage.setItem(REFRESH_TOKEN_KEY, result.refresh_token)
   }

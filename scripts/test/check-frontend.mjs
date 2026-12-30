@@ -1307,6 +1307,8 @@ assertFile('apps/web/src/stores/auth.ts', [
   'loadMeSequence',
   'incomingVersion < permissionVersion.value',
   'refreshPromise = null',
+  'commitPermissionVersion',
+  'setAuthSession',
   'field_access',
   'function canReadField'
 ])
@@ -1473,6 +1475,10 @@ assertFile('packages/sdk/src/client.ts', [
   'X-Permission-Version',
   'setPermissionVersionHandler',
   'setPermissionVersion',
+  'commitPermissionVersion',
+  'setAuthSession',
+  'authSessionGeneration',
+  'accessToken !== requestAccessToken',
   'getPermissionVersion'
 ])
 
@@ -1480,7 +1486,10 @@ assertFile('packages/sdk/src/auth.ts', [
   'permission_version',
   'field_access',
   'FieldAccess',
-  'write_protected'
+  'write_protected',
+  'logout(refreshToken',
+  'changePassword(input',
+  'old_password'
 ])
 
 assertFile('packages/sdk/src/system.ts', [
@@ -1508,7 +1517,11 @@ assertFile('scripts/test/check-sdk-permission-version.mjs', [
   'equal-version',
   'old session refresh failed',
   'app-like refresh probe',
-  'setPermissionVersion(me.permission_version)'
+  'commitPermissionVersion(me.permission_version)',
+  'stale 401 probe',
+  'staleUnauthorizedCalls',
+  'same-session race',
+  'commit pending probe'
 ])
 
 assertFile('api/openapi.yaml', [
