@@ -185,6 +185,37 @@ func (r *ReturnRepository) Create(
 	for _, line := range sortedLines {
 		returnMaterialIDs = append(returnMaterialIDs, line.MaterialID)
 	}
+	type lockedSalesReturnBalance struct {
+		exists  bool
+		onHand  decimal.Decimal
+		avgCost decimal.Decimal
+	}
+	balances := make(map[string]*lockedSalesReturnBalance, len(sortedLines))
+	for _, line := range sortedLines {
+		if _, loaded := balances[line.MaterialID]; loaded {
+			continue
+		}
+		var onHandRaw, avgCostRaw string
+		balanceErr := tx.QueryRow(ctx, `
+			SELECT on_hand::text, avg_cost::text
+			FROM erp.inventory_balances
+			WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
+			FOR UPDATE`,
+			tenantID, ret.WarehouseID, line.MaterialID,
+		).Scan(&onHandRaw, &avgCostRaw)
+		if errors.Is(balanceErr, pgx.ErrNoRows) {
+			balances[line.MaterialID] = &lockedSalesReturnBalance{}
+			continue
+		}
+		if balanceErr != nil {
+			return nil, fmt.Errorf("lock inventory balance: %w", balanceErr)
+		}
+		balances[line.MaterialID] = &lockedSalesReturnBalance{
+			exists:  true,
+			onHand:  decimal.RequireFromString(onHandRaw),
+			avgCost: decimal.RequireFromString(avgCostRaw),
+		}
+	}
 	trackingByMaterial, err := loadMaterialTracking(ctx, tx, tenantID, returnMaterialIDs)
 	if err != nil {
 		return nil, err
@@ -249,16 +280,8 @@ func (r *ReturnRepository) Create(
 	}
 
 	for _, line := range sortedLines {
-		var onHandRaw, avgCostRaw string
-		balanceErr := tx.QueryRow(ctx, `
-			SELECT on_hand::text, avg_cost::text
-			FROM erp.inventory_balances
-			WHERE tenant_id = $1 AND warehouse_id = $2 AND material_id = $3
-			FOR UPDATE`,
-			tenantID, ret.WarehouseID, line.MaterialID,
-		).Scan(&onHandRaw, &avgCostRaw)
-		switch {
-		case errors.Is(balanceErr, pgx.ErrNoRows):
+		balance := balances[line.MaterialID]
+		if !balance.exists {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO erp.inventory_balances (
 					tenant_id, org_id, warehouse_id, material_id,
@@ -269,11 +292,12 @@ func (r *ReturnRepository) Create(
 			); err != nil {
 				return nil, fmt.Errorf("insert inventory balance: %w", err)
 			}
-		case balanceErr != nil:
-			return nil, fmt.Errorf("lock inventory balance: %w", balanceErr)
-		default:
-			oldOnHand := decimal.RequireFromString(onHandRaw)
-			oldAvgCost := decimal.RequireFromString(avgCostRaw)
+			balance.exists = true
+			balance.onHand = line.Quantity
+			balance.avgCost = line.UnitCost
+		} else {
+			oldOnHand := balance.onHand
+			oldAvgCost := balance.avgCost
 			newOnHand := oldOnHand.Add(line.Quantity)
 			newAvgCost := oldOnHand.Mul(oldAvgCost).Add(line.CostAmount).Div(newOnHand).Round(6)
 			if _, err := tx.Exec(ctx, `
@@ -285,6 +309,8 @@ func (r *ReturnRepository) Create(
 			); err != nil {
 				return nil, fmt.Errorf("update inventory balance: %w", err)
 			}
+			balance.onHand = newOnHand
+			balance.avgCost = newAvgCost
 		}
 
 		if _, err := tx.Exec(ctx, `
