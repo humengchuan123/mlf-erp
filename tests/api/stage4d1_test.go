@@ -591,7 +591,8 @@ func TestStage4D1(t *testing.T) {
 		stage4D1Receive(t, admin, supplierID, whID, matID, vat0ID, "10", "10.00", "4d1-reservation-stock")
 
 		orderA, lineA, _ := stage4D1ApprovedOrder(t, admin, customerID, whID, matID, vat0ID, "6", "20.00", "4d1-res-order-a")
-		reservation := stage4D1PostKey(t, admin, "/inventory/reservations", map[string]any{"order_id": orderA}, stage4BUnique("4d1-res-a"), http.StatusCreated)
+		reservationKey := stage4BUnique("4d1-res-a")
+		reservation := stage4D1PostKey(t, admin, "/inventory/reservations", map[string]any{"order_id": orderA}, reservationKey, http.StatusCreated)
 		reservationID := text(reservation, "id")
 		if text(reservation, "status") != "active" || text(reservation, "warehouse_id") != whID || text(reservation, "order_id") != orderA {
 			t.Fatalf("reservation = %v", reservation)
@@ -607,6 +608,19 @@ func TestStage4D1(t *testing.T) {
 		if text(resLine, "quantity") != "6.000000" || text(resLine, "remaining_qty") != "6.000000" ||
 			text(resLine, "consumed_qty") != "0.000000" || text(resLine, "released_qty") != "0.000000" {
 			t.Fatalf("reservation line = %v", resLine)
+		}
+		stage4D1ExpectBalance(t, admin, whID, matID, 10, 6, 4)
+		replayReservation := stage4D1PostKey(t, admin, "/inventory/reservations", map[string]any{"order_id": orderA}, reservationKey, http.StatusCreated)
+		if text(replayReservation, "id") != reservationID {
+			t.Fatalf("reservation replay id = %s, want %s", text(replayReservation, "id"), reservationID)
+		}
+		conflictStatus, conflictPayload := admin.postWithHeaders(
+			"/inventory/reservations",
+			map[string]any{"order_id": "11111111-1111-4111-8111-111111111111"},
+			map[string]string{"Idempotency-Key": reservationKey},
+		)
+		if conflictStatus != http.StatusConflict || conflictPayload.Code != "IDEMPOTENCY_CONFLICT" {
+			t.Fatalf("reservation idempotency conflict = %d/%q, want 409 IDEMPOTENCY_CONFLICT", conflictStatus, conflictPayload.Code)
 		}
 		stage4D1ExpectBalance(t, admin, whID, matID, 10, 6, 4)
 		admin.expectError(http.MethodPost, "/inventory/reservations", map[string]any{"order_id": orderA}, http.StatusConflict, "RESERVATION_EXISTS")
@@ -1051,6 +1065,21 @@ func TestStage4D1(t *testing.T) {
 		if stocktakeTxns != 1 {
 			t.Fatalf("stocktake transactions after replay = %d, want 1", stocktakeTxns)
 		}
+
+		// Stocktake cancel idempotency replay returns the cached response.
+		cancelTarget := stage4D1PostKey(t, admin, "/inventory/stocktakes", map[string]any{
+			"warehouse_id":   fromID,
+			"stocktake_date": todayUTC(),
+		}, stage4BUnique("4d1-cc-st-cancel-create"), http.StatusCreated)
+		cancelKey := stage4BUnique("4d1-cc-st-cancel")
+		cancelPath := "/inventory/stocktakes/" + text(cancelTarget, "id") + "/cancel"
+		cancelledFirst := stage4D1PostKey(t, admin, cancelPath, nil, cancelKey, http.StatusOK)
+		cancelledReplay := stage4D1PostKey(t, admin, cancelPath, nil, cancelKey, http.StatusOK)
+		if text(cancelledFirst, "status") != "cancelled" || text(cancelledReplay, "id") != text(cancelTarget, "id") ||
+			text(cancelledReplay, "status") != "cancelled" {
+			t.Fatalf("stocktake cancel replay = %v / %v", cancelledFirst, cancelledReplay)
+		}
+		stage4D1ExpectBalance(t, admin, fromID, matID, 3, 0, 3)
 
 		// Permissions: demo_dept role lacks the new inventory permissions.
 		for _, path := range []string{
