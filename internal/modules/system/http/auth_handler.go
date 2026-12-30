@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/mlf-erp/mlf-erp/internal/modules/system/app"
 	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpx"
 )
 
@@ -54,19 +55,30 @@ type changePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
+type fieldAccessResponse struct {
+	Resource     string `json:"resource"`
+	Field        string `json:"field"`
+	ReadMode     string `json:"read_mode"`
+	WriteAllowed bool   `json:"write_allowed"`
+}
+
 type loginResponse struct {
-	AccessToken  string       `json:"access_token"`
-	RefreshToken string       `json:"refresh_token"`
-	ExpiresIn    int64        `json:"expires_in"`
-	User         userResponse `json:"user"`
-	Roles        []string     `json:"roles"`
-	Permissions  []string     `json:"permissions"`
+	AccessToken       string                `json:"access_token"`
+	RefreshToken      string                `json:"refresh_token"`
+	ExpiresIn         int64                 `json:"expires_in"`
+	User              userResponse          `json:"user"`
+	Roles             []string              `json:"roles"`
+	Permissions       []string              `json:"permissions"`
+	PermissionVersion int64                 `json:"permission_version"`
+	FieldAccess       []fieldAccessResponse `json:"field_access"`
 }
 
 type meResponse struct {
-	User        userResponse `json:"user"`
-	Roles       []string     `json:"roles"`
-	Permissions []string     `json:"permissions"`
+	User              userResponse          `json:"user"`
+	Roles             []string              `json:"roles"`
+	Permissions       []string              `json:"permissions"`
+	PermissionVersion int64                 `json:"permission_version"`
+	FieldAccess       []fieldAccessResponse `json:"field_access"`
 }
 
 func (h *AuthHandler) login(c *gin.Context) {
@@ -139,10 +151,17 @@ func (h *AuthHandler) me(c *gin.Context) {
 		return
 	}
 
+	fieldAccess := make([]fieldAccessResponse, 0)
+	if access, hasAccess := fieldperm.AccessFrom(c.Request.Context()); hasAccess {
+		fieldAccess = toFieldAccessResponses(access.List())
+	}
+
 	httpx.OK(c, meResponse{
-		User:        toUserResponse(result.User),
-		Roles:       result.Roles,
-		Permissions: result.Permissions,
+		User:              toUserResponse(result.User),
+		Roles:             result.Roles,
+		Permissions:       result.Permissions,
+		PermissionVersion: actor.PermissionVersion,
+		FieldAccess:       fieldAccess,
 	})
 }
 
@@ -168,11 +187,26 @@ func (h *AuthHandler) changePassword(c *gin.Context) {
 
 func toLoginResponse(result *app.LoginResult) loginResponse {
 	return loginResponse{
-		AccessToken:  result.AccessToken,
-		RefreshToken: result.RefreshToken,
-		ExpiresIn:    result.ExpiresIn,
-		User:         toUserResponse(result.User),
-		Roles:        result.Roles,
-		Permissions:  result.Permissions,
+		AccessToken:       result.AccessToken,
+		RefreshToken:      result.RefreshToken,
+		ExpiresIn:         result.ExpiresIn,
+		User:              toUserResponse(result.User),
+		Roles:             result.Roles,
+		Permissions:       result.Permissions,
+		PermissionVersion: result.PermissionVersion,
+		FieldAccess:       toFieldAccessResponses(result.FieldAccess),
 	}
+}
+
+func toFieldAccessResponses(entries []fieldperm.FieldAccess) []fieldAccessResponse {
+	result := make([]fieldAccessResponse, 0, len(entries))
+	for _, entry := range entries {
+		result = append(result, fieldAccessResponse{
+			Resource:     entry.Resource,
+			Field:        entry.Field,
+			ReadMode:     entry.ReadMode,
+			WriteAllowed: entry.WriteAllowed,
+		})
+	}
+	return result
 }

@@ -28,6 +28,31 @@ type RoleRepository interface {
 
 type PermissionRepository interface {
 	List(ctx context.Context) ([]*Permission, error)
+	FindByCode(ctx context.Context, code string) (*Permission, error)
+	Create(ctx context.Context, permission *Permission) error
+	Update(ctx context.Context, permission *Permission) error
+	Delete(ctx context.Context, code string) error
+	AssignedRoleCount(ctx context.Context, code string) (int, error)
+	GetVersion(ctx context.Context, tenantID string) (int64, error)
+	BumpVersion(ctx context.Context, tenantID string) (int64, error)
+}
+
+type FieldPolicyRepository interface {
+	List(ctx context.Context, tenantID string) ([]*FieldPolicy, error)
+	FindByID(ctx context.Context, tenantID, id string) (*FieldPolicy, error)
+	FindBySubjectField(ctx context.Context, tenantID, subjectType, subjectID, resource, field string) (*FieldPolicy, error)
+	Upsert(ctx context.Context, policy *FieldPolicy) (*FieldPolicy, error)
+	Delete(ctx context.Context, tenantID, id string) error
+}
+
+type DataScopeRepository interface {
+	LoadInputs(ctx context.Context, tenantID, userID, orgID string, roleIDs []string) (DataScopeInputs, error)
+	Resolve(ctx context.Context, tenantID, userID, orgID string, roleIDs []string, isSuperAdmin bool) (DataScopeResolution, error)
+	ListRules(ctx context.Context, tenantID string) ([]*DataScopeRule, error)
+	FindRule(ctx context.Context, tenantID, subjectType, subjectID string) (*DataScopeRule, error)
+	UpsertRule(ctx context.Context, rule *DataScopeRule) (*DataScopeRule, error)
+	DeleteRule(ctx context.Context, tenantID, subjectType, subjectID string) error
+	UsersForSubject(ctx context.Context, tenantID, subjectType, subjectID string) ([]*User, error)
 }
 
 type OrgRepository interface {

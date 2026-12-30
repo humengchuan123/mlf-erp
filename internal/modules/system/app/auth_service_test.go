@@ -42,7 +42,7 @@ func newTestAuthService(t *testing.T, password string) (*AuthService, *fakeUserR
 	tokens := newFakeRefreshTokenRepo()
 	logs := &fakeLoginLogRepo{}
 	tokenService := security.NewTokenService("test-secret", "test-issuer", time.Minute)
-	service := NewAuthService(users, roles, tokens, logs, tokenService, time.Hour)
+	service := NewAuthService(users, roles, tokens, logs, tokenService, time.Hour, &fakeAccessLoader{})
 
 	return service, users, roles, tokens, logs
 }

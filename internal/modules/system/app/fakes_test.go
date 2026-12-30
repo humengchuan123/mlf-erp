@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mlf-erp/mlf-erp/internal/modules/system/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 )
 
 func testKey(tenantID, id string) string {
@@ -248,4 +249,114 @@ func (r *fakeLoginLogRepo) Create(_ context.Context, log *domain.LoginLog) error
 	copied := *log
 	r.logs = append(r.logs, &copied)
 	return nil
+}
+
+type fakeAccessLoader struct {
+	version int64
+	access  fieldperm.Access
+	hasSet  bool
+}
+
+func (l *fakeAccessLoader) EffectiveFieldAccess(
+	_ context.Context, _ string, userID, orgID string, roleIDs []string, isSuperAdmin bool,
+) (fieldperm.Access, error) {
+	if l.hasSet {
+		return l.access, nil
+	}
+	return fieldperm.BuildAccess(nil, fieldperm.Subject{
+		UserID: userID, OrgID: orgID, RoleIDs: roleIDs, IsSuperAdmin: isSuperAdmin,
+	}), nil
+}
+
+func (l *fakeAccessLoader) PermissionVersion(_ context.Context, _ string) (int64, error) {
+	if l.version == 0 {
+		return 1, nil
+	}
+	return l.version, nil
+}
+
+type fakePermissionRepo struct {
+	permissions map[string]*domain.Permission
+	versions    map[string]int64
+	assigned    map[string]int
+	bumpCount   int
+}
+
+func newFakePermissionRepo() *fakePermissionRepo {
+	return &fakePermissionRepo{
+		permissions: make(map[string]*domain.Permission),
+		versions:    make(map[string]int64),
+		assigned:    make(map[string]int),
+	}
+}
+
+func (r *fakePermissionRepo) seedPermission(permission *domain.Permission) {
+	copied := *permission
+	r.permissions[permission.Code] = &copied
+}
+
+func (r *fakePermissionRepo) List(_ context.Context) ([]*domain.Permission, error) {
+	result := make([]*domain.Permission, 0, len(r.permissions))
+	for _, permission := range r.permissions {
+		copied := *permission
+		result = append(result, &copied)
+	}
+	return result, nil
+}
+
+func (r *fakePermissionRepo) FindByCode(_ context.Context, code string) (*domain.Permission, error) {
+	permission, ok := r.permissions[code]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	copied := *permission
+	return &copied, nil
+}
+
+func (r *fakePermissionRepo) Create(_ context.Context, permission *domain.Permission) error {
+	if _, exists := r.permissions[permission.Code]; exists {
+		return domain.ErrConflict
+	}
+	copied := *permission
+	r.permissions[permission.Code] = &copied
+	return nil
+}
+
+func (r *fakePermissionRepo) Update(_ context.Context, permission *domain.Permission) error {
+	existing, ok := r.permissions[permission.Code]
+	if !ok || existing.IsSystem {
+		return domain.ErrNotFound
+	}
+	copied := *permission
+	r.permissions[permission.Code] = &copied
+	return nil
+}
+
+func (r *fakePermissionRepo) Delete(_ context.Context, code string) error {
+	existing, ok := r.permissions[code]
+	if !ok || existing.IsSystem {
+		return domain.ErrNotFound
+	}
+	delete(r.permissions, code)
+	return nil
+}
+
+func (r *fakePermissionRepo) AssignedRoleCount(_ context.Context, code string) (int, error) {
+	return r.assigned[code], nil
+}
+
+func (r *fakePermissionRepo) GetVersion(_ context.Context, tenantID string) (int64, error) {
+	if version := r.versions[tenantID]; version > 0 {
+		return version, nil
+	}
+	return 1, nil
+}
+
+func (r *fakePermissionRepo) BumpVersion(_ context.Context, tenantID string) (int64, error) {
+	if r.versions[tenantID] == 0 {
+		r.versions[tenantID] = 1
+	}
+	r.versions[tenantID]++
+	r.bumpCount++
+	return r.versions[tenantID], nil
 }

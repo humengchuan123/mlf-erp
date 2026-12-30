@@ -31,6 +31,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/auth"
 	"github.com/mlf-erp/mlf-erp/internal/platform/config"
 	"github.com/mlf-erp/mlf-erp/internal/platform/database"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/logger"
 	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
 	"github.com/shopspring/decimal"
@@ -222,8 +223,9 @@ func seedDemo(ctx context.Context, cfg *config.Config, db *pgxpool.Pool, log *sl
 	refreshTokenRepository := systempostgres.NewRefreshTokenRepository(db)
 	codeRuleRepository := systempostgres.NewCodeRuleRepository(db)
 
-	userService := systemapp.NewUserService(userRepository, roleRepository, refreshTokenRepository)
-	roleService := systemapp.NewRoleService(roleRepository)
+	permissionRepository := systempostgres.NewPermissionRepository(db)
+	userService := systemapp.NewUserService(userRepository, roleRepository, refreshTokenRepository, permissionRepository)
+	roleService := systemapp.NewRoleService(roleRepository, permissionRepository)
 	orgService := systemapp.NewOrgService(orgRepository)
 	codeRuleService := systemapp.NewCodeRuleService(codeRuleRepository)
 
@@ -341,6 +343,9 @@ func seedDemo(ctx context.Context, cfg *config.Config, db *pgxpool.Pool, log *sl
 
 	demoRole, err := ensureDemoRole(baseCtx, roleService, tenantID)
 	if err != nil {
+		return err
+	}
+	if err := ensureDemoViewerFieldPermissions(baseCtx, db, tenantID, demoRole.ID); err != nil {
 		return err
 	}
 	adminRole, err := findRoleByCode(baseCtx, roleService, tenantID, "admin")
@@ -565,6 +570,21 @@ func ensureMaterial(ctx context.Context, service *masterapp.MaterialService, cod
 		return nil, err
 	}
 	return &material, nil
+}
+
+func ensureDemoViewerFieldPermissions(ctx context.Context, db *pgxpool.Pool, tenantID, roleID string) error {
+	for _, field := range fieldperm.Catalog() {
+		if _, err := db.Exec(ctx, `
+			INSERT INTO erp.field_permissions (
+				id, tenant_id, subject_type, subject_id, resource, field_key, read_mode, write_allowed
+			) VALUES (gen_random_uuid(), $1, 'role', $2, $3, $4, 'allow', true)
+			ON CONFLICT (tenant_id, subject_type, subject_id, resource, field_key) DO UPDATE
+			SET read_mode = 'allow', write_allowed = true, updated_at = now()`,
+			tenantID, roleID, field.Resource, field.Field); err != nil {
+			return fmt.Errorf("grant demo field permission %s.%s: %w", field.Resource, field.Field, err)
+		}
+	}
+	return nil
 }
 
 func ensureDemoRole(ctx context.Context, service *systemapp.RoleService, tenantID string) (*systemdomain.Role, error) {

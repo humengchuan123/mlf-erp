@@ -1,6 +1,7 @@
 package authmw
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -12,11 +13,18 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
 )
 
+// DataScopeResolver resolves the effective data scope for a user, including
+// user/role/org rules and legacy membership fallback.
+type DataScopeResolver interface {
+	Resolve(ctx context.Context, tenantID, userID, orgID string, roleIDs []string, isSuperAdmin bool) (domain.DataScopeResolution, error)
+}
+
 func Auth(
 	tokenService *security.TokenService,
 	users domain.UserRepository,
 	roles domain.RoleRepository,
 	orgs domain.OrgRepository,
+	dataScopes DataScopeResolver,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
@@ -47,6 +55,12 @@ func Auth(
 			c.Abort()
 			return
 		}
+		roleIDs, err := users.GetRoleIDs(c.Request.Context(), user.TenantID, user.ID)
+		if err != nil {
+			httpx.Error(c, http.StatusInternalServerError, httpx.CodeInternal, "failed to load role ids")
+			c.Abort()
+			return
+		}
 		permissions, err := roles.PermissionCodesByUserID(c.Request.Context(), user.TenantID, user.ID)
 		if err != nil {
 			httpx.Error(c, http.StatusInternalServerError, httpx.CodeInternal, "failed to load permissions")
@@ -54,21 +68,38 @@ func Auth(
 			return
 		}
 
-		dataScope, err := users.DataScopeByUserID(c.Request.Context(), user.TenantID, user.ID, user.OrgID)
-		if err != nil {
-			dataScope = "self"
+		var dataScope string
+		if dataScopes != nil {
+			resolved, resolveErr := dataScopes.Resolve(c.Request.Context(), user.TenantID, user.ID, user.OrgID, roleIDs, user.IsSuperAdmin)
+			if resolveErr != nil {
+				dataScope = "self"
+			} else {
+				dataScope = resolved.DataScope
+			}
+		} else {
+			dataScope, err = users.DataScopeByUserID(c.Request.Context(), user.TenantID, user.ID, user.OrgID)
+			if err != nil {
+				dataScope = "self"
+			}
+			if user.IsSuperAdmin {
+				dataScope = "all"
+			}
 		}
-		if user.IsSuperAdmin {
-			dataScope = "all"
+		if dataScope == "" {
+			dataScope = "self"
 		}
 
 		var orgPath, companyPath string
 		if user.OrgID == "" {
-			dataScope = "self"
+			if dataScope != "all" {
+				dataScope = "self"
+			}
 		} else {
 			org, orgErr := orgs.FindByID(c.Request.Context(), user.TenantID, user.OrgID)
 			if orgErr != nil {
-				dataScope = "self"
+				if dataScope != "all" {
+					dataScope = "self"
+				}
 			} else {
 				orgPath = org.Path
 			}
@@ -96,6 +127,7 @@ func Auth(
 			CompanyPath:  companyPath,
 			DataScope:    dataScope,
 			Roles:        roleCodes,
+			RoleIDs:      roleIDs,
 			Permissions:  permissions,
 			IsSuperAdmin: user.IsSuperAdmin,
 		})
@@ -119,5 +151,24 @@ func RequirePermission(code string) gin.HandlerFunc {
 			return
 		}
 		c.Next()
+	}
+}
+
+func RequireAnyPermission(codes ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		actor, ok := auth.ActorFrom(c.Request.Context())
+		if !ok {
+			httpx.Error(c, http.StatusUnauthorized, httpx.CodeUnauthorized, "authentication required")
+			c.Abort()
+			return
+		}
+		for _, code := range codes {
+			if actor.HasPermission(code) {
+				c.Next()
+				return
+			}
+		}
+		httpx.Error(c, http.StatusForbidden, httpx.CodeForbidden, "permission denied: "+strings.Join(codes, " or "))
+		c.Abort()
 	}
 }

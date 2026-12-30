@@ -3,16 +3,18 @@ package auth
 import "context"
 
 type Actor struct {
-	UserID       string
-	UserName     string
-	TenantID     string
-	OrgID        string
-	OrgPath      string
-	CompanyPath  string
-	DataScope    string
-	Roles        []string
-	Permissions  []string
-	IsSuperAdmin bool
+	UserID            string
+	UserName          string
+	TenantID          string
+	OrgID             string
+	OrgPath           string
+	CompanyPath       string
+	DataScope         string
+	Roles             []string
+	RoleIDs           []string
+	Permissions       []string
+	IsSuperAdmin      bool
+	PermissionVersion int64
 }
 
 type contextKey struct{}

@@ -103,6 +103,40 @@ func (r *RoleRepository) List(ctx context.Context, tenantID string) ([]*domain.R
 }
 
 func (r *RoleRepository) SetPermissions(ctx context.Context, tenantID, roleID string, permissionCodes []string) error {
+	seen := make(map[string]struct{}, len(permissionCodes))
+	unique := make([]string, 0, len(permissionCodes))
+	for _, code := range permissionCodes {
+		if _, exists := seen[code]; exists {
+			continue
+		}
+		seen[code] = struct{}{}
+		unique = append(unique, code)
+	}
+
+	if len(unique) > 0 {
+		rows, err := r.db.Query(ctx, `SELECT code FROM erp.permissions WHERE code = ANY($1::text[])`, unique)
+		if err != nil {
+			return fmt.Errorf("validate role permissions: %w", err)
+		}
+		found := make(map[string]struct{}, len(unique))
+		for rows.Next() {
+			var code string
+			if err := rows.Scan(&code); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan role permission validation: %w", err)
+			}
+			found[code] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate role permission validation: %w", err)
+		}
+		rows.Close()
+		if len(found) != len(unique) {
+			return domain.ErrInvalidInput
+		}
+	}
+
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin set role permissions: %w", err)
@@ -113,7 +147,7 @@ func (r *RoleRepository) SetPermissions(ctx context.Context, tenantID, roleID st
 		return fmt.Errorf("delete role permissions: %w", err)
 	}
 
-	for _, code := range permissionCodes {
+	for _, code := range unique {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO erp.role_permissions (tenant_id, role_id, permission_code)
 			VALUES ($1, $2, $3)`, tenantID, roleID, code); err != nil {

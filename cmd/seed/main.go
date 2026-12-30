@@ -13,6 +13,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/mlf-erp/mlf-erp/internal/platform/config"
 	"github.com/mlf-erp/mlf-erp/internal/platform/database"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/security"
 )
 
@@ -106,6 +107,12 @@ var permissions = []struct {
 	{"finance.credit_note.apply", "贷项单抵用", "finance", "api"},
 	{"finance.credit_note.refund", "贷项单退款", "finance", "api"},
 	{"finance.payment.reverse", "收付款反核销", "finance", "api"},
+	{"system.permission.read", "查看权限目录", "system", "api"},
+	{"system.permission.write", "管理权限目录", "system", "api"},
+	{"system.field_policy.read", "查看字段策略", "system", "api"},
+	{"system.field_policy.write", "管理字段策略", "system", "api"},
+	{"system.data_scope.read", "查看数据范围", "system", "api"},
+	{"system.data_scope.write", "管理数据范围", "system", "api"},
 }
 
 var defaultCodeRules = []struct {
@@ -184,10 +191,10 @@ func main() {
 
 	for _, permission := range permissions {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO erp.permissions (code, name, module, type)
-			VALUES ($1, $2, $3, $4)
+			INSERT INTO erp.permissions (code, name, module, type, is_system)
+			VALUES ($1, $2, $3, $4, true)
 			ON CONFLICT (code) DO UPDATE
-			SET name = EXCLUDED.name, module = EXCLUDED.module, type = EXCLUDED.type`,
+			SET name = EXCLUDED.name, module = EXCLUDED.module, type = EXCLUDED.type, is_system = true`,
 			permission.Code, permission.Name, permission.Module, permission.Type); err != nil {
 			fail("seed permission", err)
 		}
@@ -208,6 +215,17 @@ func main() {
 		SELECT $1, $2, code FROM erp.permissions
 		ON CONFLICT DO NOTHING`, defaultTenantID, roleID); err != nil {
 		fail("assign role permissions", err)
+	}
+
+	for _, field := range fieldperm.Catalog() {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO erp.field_permissions (
+				id, tenant_id, subject_type, subject_id, resource, field_key, read_mode, write_allowed
+			) VALUES (gen_random_uuid(), $1, 'role', $2, $3, $4, 'allow', true)
+			ON CONFLICT (tenant_id, subject_type, subject_id, resource, field_key) DO NOTHING`,
+			defaultTenantID, roleID, field.Resource, field.Field); err != nil {
+			fail("assign admin field permissions", err)
+		}
 	}
 
 	seedPassword := os.Getenv("SEED_ADMIN_PASSWORD")

@@ -50,6 +50,7 @@ type permissionResponse struct {
 	Module      string `json:"module"`
 	Type        string `json:"type"`
 	Description string `json:"description"`
+	IsSystem    bool   `json:"is_system"`
 }
 
 type orgResponse struct {
@@ -117,6 +118,7 @@ func toPermissionResponse(permission *domain.Permission) permissionResponse {
 		Module:      permission.Module,
 		Type:        permission.Type,
 		Description: permission.Description,
+		IsSystem:    permission.IsSystem,
 	}
 }
 
@@ -210,6 +212,10 @@ func handleError(c *gin.Context, log *slog.Logger, err error) {
 		httpx.Error(c, http.StatusConflict, "ORG_HAS_CHILDREN", "organization has children")
 	case errors.Is(err, domain.ErrSystemRole):
 		httpx.Error(c, http.StatusConflict, "SYSTEM_ROLE", "system role cannot be deleted")
+	case errors.Is(err, domain.ErrSystemPermission):
+		httpx.Error(c, http.StatusConflict, "SYSTEM_PERMISSION", "system permission cannot be modified or deleted")
+	case errors.Is(err, domain.ErrPermissionInUse):
+		httpx.Error(c, http.StatusConflict, "PERMISSION_IN_USE", "permission is still assigned to roles")
 	case errors.Is(err, domain.ErrWeakPassword):
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, "password must be at least 8 characters")
 	case errors.Is(err, domain.ErrInvalidInput):

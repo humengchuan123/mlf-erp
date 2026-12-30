@@ -11,13 +11,19 @@ import (
 )
 
 type UserService struct {
-	users  domain.UserRepository
-	roles  domain.RoleRepository
-	tokens domain.RefreshTokenRepository
+	users       domain.UserRepository
+	roles       domain.RoleRepository
+	tokens      domain.RefreshTokenRepository
+	permissions domain.PermissionRepository
 }
 
-func NewUserService(users domain.UserRepository, roles domain.RoleRepository, tokens domain.RefreshTokenRepository) *UserService {
-	return &UserService{users: users, roles: roles, tokens: tokens}
+func NewUserService(
+	users domain.UserRepository,
+	roles domain.RoleRepository,
+	tokens domain.RefreshTokenRepository,
+	permissions domain.PermissionRepository,
+) *UserService {
+	return &UserService{users: users, roles: roles, tokens: tokens, permissions: permissions}
 }
 
 type CreateUserInput struct {
@@ -91,6 +97,9 @@ func (s *UserService) Create(ctx context.Context, input CreateUserInput) (*domai
 			return nil, err
 		}
 	}
+	if err := bumpPermissionVersion(ctx, s.permissions, input.TenantID); err != nil {
+		return nil, err
+	}
 	return user, nil
 }
 
@@ -161,6 +170,9 @@ func (s *UserService) Update(ctx context.Context, tenantID, id string, input Upd
 			return nil, err
 		}
 	}
+	if err := bumpPermissionVersion(ctx, s.permissions, tenantID); err != nil {
+		return nil, err
+	}
 	return user, nil
 }
 
@@ -188,7 +200,10 @@ func (s *UserService) Disable(ctx context.Context, tenantID, id string) error {
 	}
 
 	user.Status = domain.UserStatusDisabled
-	return s.users.Update(ctx, user)
+	if err := s.users.Update(ctx, user); err != nil {
+		return err
+	}
+	return bumpPermissionVersion(ctx, s.permissions, tenantID)
 }
 
 func (s *UserService) SetRoles(ctx context.Context, tenantID, userID string, roleIDs []string) error {
@@ -203,7 +218,10 @@ func (s *UserService) SetRoles(ctx context.Context, tenantID, userID string, rol
 	if err := s.validateRoleAssignment(ctx, actor, tenantID, roleIDs); err != nil {
 		return err
 	}
-	return s.users.SetRoles(ctx, tenantID, userID, roleIDs)
+	if err := s.users.SetRoles(ctx, tenantID, userID, roleIDs); err != nil {
+		return err
+	}
+	return bumpPermissionVersion(ctx, s.permissions, tenantID)
 }
 
 func (s *UserService) GetRoleIDs(ctx context.Context, tenantID, userID string) ([]string, error) {

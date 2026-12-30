@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mlf-erp/mlf-erp/internal/modules/system/domain"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/security"
 )
 
@@ -25,6 +26,7 @@ type AuthService struct {
 	loginLogs    domain.LoginLogRepository
 	tokenService *security.TokenService
 	refreshTTL   time.Duration
+	accessLoader fieldperm.AccessLoader
 }
 
 func NewAuthService(
@@ -34,6 +36,7 @@ func NewAuthService(
 	loginLogs domain.LoginLogRepository,
 	tokenService *security.TokenService,
 	refreshTTL time.Duration,
+	accessLoader fieldperm.AccessLoader,
 ) *AuthService {
 	return &AuthService{
 		users:        users,
@@ -42,6 +45,7 @@ func NewAuthService(
 		loginLogs:    loginLogs,
 		tokenService: tokenService,
 		refreshTTL:   refreshTTL,
+		accessLoader: accessLoader,
 	}
 }
 
@@ -54,12 +58,14 @@ type LoginInput struct {
 }
 
 type LoginResult struct {
-	AccessToken  string
-	RefreshToken string
-	ExpiresIn    int64
-	User         *domain.User
-	Roles        []string
-	Permissions  []string
+	AccessToken       string
+	RefreshToken      string
+	ExpiresIn         int64
+	User              *domain.User
+	Roles             []string
+	Permissions       []string
+	PermissionVersion int64
+	FieldAccess       []fieldperm.FieldAccess
 }
 
 type MeResult struct {
@@ -250,14 +256,40 @@ func (s *AuthService) issueTokens(ctx context.Context, user *domain.User, ip, us
 		expiresIn = 0
 	}
 
+	permissionVersion, fieldAccess, err := s.loadFieldAccess(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+
 	return &LoginResult{
-		AccessToken:  accessToken,
-		RefreshToken: rawRefresh,
-		ExpiresIn:    expiresIn,
-		User:         user,
-		Roles:        roles,
-		Permissions:  permissions,
+		AccessToken:       accessToken,
+		RefreshToken:      rawRefresh,
+		ExpiresIn:         expiresIn,
+		User:              user,
+		Roles:             roles,
+		Permissions:       permissions,
+		PermissionVersion: permissionVersion,
+		FieldAccess:       fieldAccess,
 	}, nil
+}
+
+func (s *AuthService) loadFieldAccess(ctx context.Context, user *domain.User) (int64, []fieldperm.FieldAccess, error) {
+	if s.accessLoader == nil {
+		return 1, []fieldperm.FieldAccess{}, nil
+	}
+	roleIDs, err := s.users.GetRoleIDs(ctx, user.TenantID, user.ID)
+	if err != nil {
+		return 0, nil, err
+	}
+	access, err := s.accessLoader.EffectiveFieldAccess(ctx, user.TenantID, user.ID, user.OrgID, roleIDs, user.IsSuperAdmin)
+	if err != nil {
+		return 0, nil, err
+	}
+	version, err := s.accessLoader.PermissionVersion(ctx, user.TenantID)
+	if err != nil {
+		return 0, nil, err
+	}
+	return version, access.List(), nil
 }
 
 func (s *AuthService) writeLoginLog(ctx context.Context, input LoginInput, userID, status, reason string) {

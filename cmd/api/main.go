@@ -41,6 +41,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/config"
 	"github.com/mlf-erp/mlf-erp/internal/platform/database"
+	"github.com/mlf-erp/mlf-erp/internal/platform/fieldmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/httpserver"
 	"github.com/mlf-erp/mlf-erp/internal/platform/idempotency"
 	"github.com/mlf-erp/mlf-erp/internal/platform/logger"
@@ -90,6 +91,8 @@ func main() {
 	auditRepository := systempostgres.NewAuditRepository(db)
 	loginLogRepository := systempostgres.NewLoginLogRepository(db)
 	codeRuleRepository := systempostgres.NewCodeRuleRepository(db)
+	fieldPolicyRepository := systempostgres.NewFieldPolicyRepository(db)
+	dataScopeRepository := systempostgres.NewDataScopeRepository(db)
 
 	tokenService := security.NewTokenService(cfg.Auth.JWTSecret, cfg.Auth.JWTIssuer, cfg.Auth.AccessTokenTTL)
 	authService := systemapp.NewAuthService(
@@ -99,10 +102,17 @@ func main() {
 		loginLogRepository,
 		tokenService,
 		cfg.Auth.RefreshTokenTTL,
+		fieldPolicyRepository,
 	)
-	userService := systemapp.NewUserService(userRepository, roleRepository, refreshTokenRepository)
-	roleService := systemapp.NewRoleService(roleRepository)
+	userService := systemapp.NewUserService(userRepository, roleRepository, refreshTokenRepository, permissionRepository)
+	roleService := systemapp.NewRoleService(roleRepository, permissionRepository)
 	permissionService := systemapp.NewPermissionService(permissionRepository)
+	fieldPolicyService := systemapp.NewFieldPolicyService(
+		fieldPolicyRepository, userRepository, roleRepository, orgRepository, permissionRepository,
+	)
+	dataScopeService := systemapp.NewDataScopeService(
+		dataScopeRepository, userRepository, roleRepository, orgRepository, permissionRepository,
+	)
 	orgService := systemapp.NewOrgService(orgRepository)
 	auditService := systemapp.NewAuditService(auditRepository)
 	codeRuleService := systemapp.NewCodeRuleService(codeRuleRepository)
@@ -110,6 +120,9 @@ func main() {
 	authHandler := systemhttp.NewAuthHandler(authService, cfg.App.DefaultTenantID, log)
 	userHandler := systemhttp.NewUserHandler(userService, auditService, log)
 	roleHandler := systemhttp.NewRoleHandler(roleService, permissionService, auditService, log)
+	permissionHandler := systemhttp.NewPermissionHandler(permissionService, auditService, log)
+	fieldPolicyHandler := systemhttp.NewFieldPolicyHandler(fieldPolicyService, auditService, log)
+	dataScopeHandler := systemhttp.NewDataScopeHandler(dataScopeService, auditService, log)
 	orgHandler := systemhttp.NewOrgHandler(orgService, auditService, log)
 	auditHandler := systemhttp.NewAuditHandler(auditService, log)
 	codeRuleHandler := systemhttp.NewCodeRuleHandler(codeRuleService, auditService, log)
@@ -138,7 +151,8 @@ func main() {
 	api := engine.Group("/api/v1")
 	authHandler.RegisterPublic(api)
 
-	protected := api.Group("", authmw.Auth(tokenService, userRepository, roleRepository, orgRepository))
+	protected := api.Group("", authmw.Auth(tokenService, userRepository, roleRepository, orgRepository, dataScopeRepository))
+	protected.Use(fieldmw.Middleware(fieldPolicyRepository, log))
 
 	idempotencyRepository := idempotency.NewPostgresRepository(db)
 	protected.Use(idempotency.Middleware(idempotencyRepository, log, idempotency.Config{
@@ -155,6 +169,9 @@ func main() {
 	authHandler.RegisterProtected(protected)
 	userHandler.Register(protected)
 	roleHandler.Register(protected)
+	permissionHandler.Register(protected)
+	fieldPolicyHandler.Register(protected)
+	dataScopeHandler.Register(protected)
 	orgHandler.Register(protected)
 	auditHandler.Register(protected)
 	codeRuleHandler.Register(protected)

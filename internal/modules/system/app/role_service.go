@@ -10,11 +10,12 @@ import (
 )
 
 type RoleService struct {
-	roles domain.RoleRepository
+	roles       domain.RoleRepository
+	permissions domain.PermissionRepository
 }
 
-func NewRoleService(roles domain.RoleRepository) *RoleService {
-	return &RoleService{roles: roles}
+func NewRoleService(roles domain.RoleRepository, permissions domain.PermissionRepository) *RoleService {
+	return &RoleService{roles: roles, permissions: permissions}
 }
 
 type CreateRoleInput struct {
@@ -41,6 +42,9 @@ func (s *RoleService) Create(ctx context.Context, input CreateRoleInput) (*domai
 		Name:     name,
 	}
 	if err := s.roles.Create(ctx, role); err != nil {
+		return nil, err
+	}
+	if err := bumpPermissionVersion(ctx, s.permissions, input.TenantID); err != nil {
 		return nil, err
 	}
 	return role, nil
@@ -71,6 +75,9 @@ func (s *RoleService) Update(ctx context.Context, tenantID, id, code, name strin
 	if err := s.roles.Update(ctx, role); err != nil {
 		return nil, err
 	}
+	if err := bumpPermissionVersion(ctx, s.permissions, tenantID); err != nil {
+		return nil, err
+	}
 	return role, nil
 }
 
@@ -82,7 +89,10 @@ func (s *RoleService) Delete(ctx context.Context, tenantID, id string) error {
 	if role.IsSystem {
 		return domain.ErrSystemRole
 	}
-	return s.roles.Delete(ctx, tenantID, id)
+	if err := s.roles.Delete(ctx, tenantID, id); err != nil {
+		return err
+	}
+	return bumpPermissionVersion(ctx, s.permissions, tenantID)
 }
 
 func (s *RoleService) SetPermissions(ctx context.Context, tenantID, id string, permissionCodes []string) error {
@@ -108,17 +118,8 @@ func (s *RoleService) SetPermissions(ctx context.Context, tenantID, id string, p
 		}
 	}
 
-	return s.roles.SetPermissions(ctx, tenantID, id, permissionCodes)
-}
-
-type PermissionService struct {
-	permissions domain.PermissionRepository
-}
-
-func NewPermissionService(permissions domain.PermissionRepository) *PermissionService {
-	return &PermissionService{permissions: permissions}
-}
-
-func (s *PermissionService) List(ctx context.Context) ([]*domain.Permission, error) {
-	return s.permissions.List(ctx)
+	if err := s.roles.SetPermissions(ctx, tenantID, id, permissionCodes); err != nil {
+		return err
+	}
+	return bumpPermissionVersion(ctx, s.permissions, tenantID)
 }

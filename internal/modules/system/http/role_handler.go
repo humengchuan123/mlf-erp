@@ -33,7 +33,13 @@ func (h *RoleHandler) Register(group *gin.RouterGroup) {
 	system.PUT("/roles/:id", authmw.RequirePermission("system.role.write"), h.update)
 	system.DELETE("/roles/:id", authmw.RequirePermission("system.role.write"), h.delete)
 	system.PUT("/roles/:id/permissions", authmw.RequirePermission("system.role.write"), h.setPermissions)
-	system.GET("/permissions", authmw.RequirePermission("system.role.read"), h.listPermissions)
+	system.GET("/permissions", authmw.RequireAnyPermission("system.role.read", "system.permission.read"), h.listPermissions)
+	system.GET("/role-permission-matrix", authmw.RequireAnyPermission("system.role.read", "system.permission.read"), h.rolePermissionMatrix)
+}
+
+type rolePermissionMatrixResponse struct {
+	Roles       []roleResponse       `json:"roles"`
+	Permissions []permissionResponse `json:"permissions"`
 }
 
 type createRoleRequest struct {
@@ -142,4 +148,27 @@ func (h *RoleHandler) listPermissions(c *gin.Context) {
 		items = append(items, toPermissionResponse(permission))
 	}
 	httpx.OK(c, items)
+}
+
+func (h *RoleHandler) rolePermissionMatrix(c *gin.Context) {
+	roles, err := h.roles.List(c.Request.Context(), tenantIDFrom(c))
+	if err != nil {
+		handleError(c, h.log, err)
+		return
+	}
+	permissions, err := h.permissions.List(c.Request.Context())
+	if err != nil {
+		handleError(c, h.log, err)
+		return
+	}
+
+	roleItems := make([]roleResponse, 0, len(roles))
+	for _, role := range roles {
+		roleItems = append(roleItems, toRoleResponse(role))
+	}
+	permissionItems := make([]permissionResponse, 0, len(permissions))
+	for _, permission := range permissions {
+		permissionItems = append(permissionItems, toPermissionResponse(permission))
+	}
+	httpx.OK(c, rolePermissionMatrixResponse{Roles: roleItems, Permissions: permissionItems})
 }

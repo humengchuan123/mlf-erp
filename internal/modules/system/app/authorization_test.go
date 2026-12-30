@@ -41,7 +41,7 @@ func newAuthorizationFixtures() (*fakeUserRepo, *fakeRoleRepo, *fakeRefreshToken
 
 func TestUserServiceBlocksSuperAdminEscalation(t *testing.T) {
 	users, roles, tokens := newAuthorizationFixtures()
-	service := NewUserService(users, roles, tokens)
+	service := NewUserService(users, roles, tokens, nil)
 
 	_, err := service.Create(testActorContext(), CreateUserInput{
 		TenantID:     "t1",
@@ -65,7 +65,7 @@ func TestUserServiceBlocksSuperAdminEscalation(t *testing.T) {
 
 func TestUserServiceBlocksPrivilegedRoleAssignment(t *testing.T) {
 	users, roles, tokens := newAuthorizationFixtures()
-	service := NewUserService(users, roles, tokens)
+	service := NewUserService(users, roles, tokens, nil)
 
 	if err := service.SetRoles(testActorContext(), "t1", "u1", []string{"r-purchase"}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("SetRoles(self) error = %v, want ErrForbidden", err)
@@ -82,7 +82,7 @@ func TestUserServiceBlocksPrivilegedRoleAssignment(t *testing.T) {
 
 func TestRoleServiceBlocksPermissionEscalation(t *testing.T) {
 	_, roles, _ := newAuthorizationFixtures()
-	service := NewRoleService(roles)
+	service := NewRoleService(roles, nil)
 
 	if err := service.SetPermissions(testActorContext(), "t1", "r-admin", []string{"purchase.read"}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("SetPermissions(system role) error = %v, want ErrForbidden", err)
@@ -99,7 +99,7 @@ func TestRoleServiceBlocksPermissionEscalation(t *testing.T) {
 
 func TestUserServiceProtectsLastSuperAdmin(t *testing.T) {
 	users, roles, tokens := newAuthorizationFixtures()
-	service := NewUserService(users, roles, tokens)
+	service := NewUserService(users, roles, tokens, nil)
 
 	superActor := auth.WithActor(context.Background(), auth.Actor{
 		UserID:       "u3",
