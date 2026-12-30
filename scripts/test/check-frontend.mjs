@@ -62,6 +62,30 @@ assertFile('apps/web/src/router/index.ts', [
   'ExchangeRateListView.vue',
   'finance.exchange_rate.read',
   `      {
+        path: 'inventory/transfers',
+        name: 'inventory-transfers',
+        component: () => import('@/views/inventory/TransferListView.vue'),
+        meta: { title: '库存调拨', permission: 'inventory.transfer.read' }
+      }`,
+  `      {
+        path: 'inventory/stocktakes',
+        name: 'inventory-stocktakes',
+        component: () => import('@/views/inventory/StocktakeListView.vue'),
+        meta: { title: '库存盘点', permission: 'inventory.stocktake.read' }
+      }`,
+  `      {
+        path: 'inventory/reservations',
+        name: 'inventory-reservations',
+        component: () => import('@/views/inventory/ReservationListView.vue'),
+        meta: { title: '库存预留', permission: 'inventory.reservation.read' }
+      }`,
+  `      {
+        path: 'inventory/alerts',
+        name: 'inventory-alerts',
+        component: () => import('@/views/inventory/AlertListView.vue'),
+        meta: { title: '库存预警', permission: 'inventory.alert.read' }
+      }`,
+  `      {
         path: 'inventory/cost-adjustments',
         name: 'inventory-cost-adjustments',
         component: () => import('@/views/inventory/CostAdjustmentListView.vue'),
@@ -112,6 +136,18 @@ assertFile('apps/web/src/layouts/DefaultLayout.vue', [
   'inventory.cost.read',
   'index="/inventory/cost-adjustments"',
   'index="/inventory/cost-reports"',
+  'inventory.transfer.read',
+  'inventory.stocktake.read',
+  'inventory.reservation.read',
+  'inventory.alert.read',
+  '库存调拨',
+  '库存盘点',
+  '库存预留',
+  '库存预警',
+  'index="/inventory/transfers"',
+  'index="/inventory/stocktakes"',
+  'index="/inventory/reservations"',
+  'index="/inventory/alerts"',
   '审批流程',
   '待我审批',
   'system.approval.read',
@@ -244,7 +280,10 @@ assertFile('apps/web/src/views/sales/OrderListView.vue', [
   'isPendingApproval',
   'pending_approval',
   'approval_pending',
-  '已提交发货审批，审批通过后执行'
+  '已提交发货审批，审批通过后执行',
+  'inventoryApi.reservations',
+  "status: 'active'",
+  'ownReservedByMaterial'
 ])
 
 assertFile('apps/web/src/views/purchase/OrderListView.vue', [
@@ -503,6 +542,93 @@ assertFile('apps/web/src/views/inventory/CostReportView.vue', [
   'pending_approval',
   'approval_pending',
   '已提交成本期间重开审批，审批通过后执行'
+])
+
+assertFile('apps/web/src/views/inventory/TransferListView.vue', [
+  'PageHeader',
+  'inventoryApi.transfers',
+  'inventoryApi.transfer(',
+  'inventoryApi.createTransfer',
+  'inventoryApi.balances',
+  'newIdempotencyKey',
+  'shouldRetainIdempotencyKey',
+  "const canWrite = computed(() => authStore.hasPermission('inventory.transfer.write'))",
+  ':show-close="!saving"',
+  'if (saving.value) return',
+  'ElMessageBox.confirm',
+  'createIdempotencyKey',
+  'isFutureDate',
+  '源仓可用量',
+  '提交调拨'
+])
+
+assertFile('apps/web/src/views/inventory/StocktakeListView.vue', [
+  'PageHeader',
+  'inventoryApi.stocktakes',
+  'inventoryApi.stocktake(',
+  'inventoryApi.createStocktake',
+  'inventoryApi.postStocktake',
+  'inventoryApi.cancelStocktake',
+  'newIdempotencyKey',
+  'shouldRetainIdempotencyKey',
+  "const canWrite = computed(() => authStore.hasPermission('inventory.stocktake.write'))",
+  'postIdempotencyKey',
+  'cancelIdempotencyKey',
+  'posting.value || cancelling.value',
+  '确认提交',
+  '提交盘点',
+  '取消盘点'
+])
+
+assertFile('apps/web/src/views/inventory/ReservationListView.vue', [
+  'PageHeader',
+  'inventoryApi.reservations',
+  'inventoryApi.reservation(',
+  'inventoryApi.createReservation',
+  'inventoryApi.releaseReservation',
+  'salesApi.list',
+  "status: 'approved'",
+  "status: 'partially_shipped'",
+  'newIdempotencyKey',
+  'shouldRetainIdempotencyKey',
+  "const canWrite = computed(() => authStore.hasPermission('inventory.reservation.write'))",
+  'releaseIdempotencyKey',
+  '释放预留',
+  '创建预留'
+])
+
+assertFile('apps/web/src/views/inventory/AlertListView.vue', [
+  'PageHeader',
+  'inventoryApi.stockAlerts',
+  'inventoryApi.alertRules',
+  'inventoryApi.saveAlertRule',
+  'masterDataApi.warehouses',
+  'masterDataApi.materials',
+  'newIdempotencyKey',
+  'shouldRetainIdempotencyKey',
+  "const canWrite = computed(() => authStore.hasPermission('inventory.alert.write'))",
+  'saveIdempotencyKey',
+  '最低阈值',
+  '最高阈值',
+  '预警规则'
+])
+
+assertFile('apps/web/src/views/inventory/TransactionListView.vue', [
+  'directionLabel',
+  'directionType',
+  'bizTypeLabel',
+  "direction === 'adjust'",
+  "inventory_transfer: '库存调拨'",
+  "stocktake_gain: '盘点盘盈'",
+  "stocktake_loss: '盘点盘亏'"
+])
+
+assertFile('apps/web/src/views/inventory/BalanceListView.vue', [
+  'on_hand',
+  'reserved',
+  'available',
+  'avg_cost',
+  'inventoryApi.balances'
 ])
 
 assertFile('packages/sdk/src/index.ts', ["./sales", "./finance", "./gl", "./approval"])
@@ -769,7 +895,39 @@ assertFile('packages/sdk/src/inventory.ts', [
   '/inventory/cost-periods/${id}/reopen',
   'idempotencyKey',
   'ApprovalPendingResponse',
-  'Promise<CostPeriod | ApprovalPendingResponse>'
+  'Promise<CostPeriod | ApprovalPendingResponse>',
+  'InventoryTransfer',
+  'InventoryTransferLine',
+  'CreateInventoryTransferInput',
+  'InventoryStocktake',
+  'InventoryStocktakeLine',
+  'CreateInventoryStocktakeInput',
+  'PostInventoryStocktakeInput',
+  'InventoryReservation',
+  'InventoryReservationLine',
+  'CreateInventoryReservationInput',
+  'InventoryAlertRule',
+  'SaveInventoryAlertRuleInput',
+  'InventoryStockAlert',
+  'createTransfer(',
+  'stocktakes(',
+  'stocktake(',
+  'createStocktake(',
+  'postStocktake(',
+  'cancelStocktake(',
+  'reservations(',
+  'reservation(',
+  'createReservation(',
+  'releaseReservation(',
+  'alertRules(',
+  'saveAlertRule(',
+  'stockAlerts(',
+  '/inventory/transfers',
+  '/inventory/stocktakes',
+  '/inventory/reservations',
+  '/inventory/alert-rules',
+  '/inventory/alerts',
+  'idempotencyKey'
 ])
 
 assertFile('api/openapi.yaml', [
@@ -861,7 +1019,55 @@ assertFile('api/openapi.yaml', [
   'Stage 4B-2A adds credit note refund approval flows',
   'Stage 4B-2B adds payment unallocation approval flows',
   'Stage 4B-2C adds operation approval flows for sales shipments',
-  'version: 1.9.0',
+  'Stage 4D-1 adds inventory operations',
+  'version: 1.10.0',
+  '/inventory/transfers:',
+  '/inventory/transfers/{id}:',
+  '/inventory/stocktakes:',
+  '/inventory/stocktakes/{id}:',
+  '/inventory/stocktakes/{id}/post:',
+  '/inventory/stocktakes/{id}/cancel:',
+  '/inventory/reservations:',
+  '/inventory/reservations/{id}:',
+  '/inventory/reservations/{id}/release:',
+  '/inventory/alert-rules:',
+  '/inventory/alerts:',
+  'InventoryTransferLine:',
+  'InventoryTransfer:',
+  'CreateInventoryTransferInput:',
+  'InventoryStocktakeLine:',
+  'InventoryStocktake:',
+  'CreateInventoryStocktakeInput:',
+  'PostInventoryStocktakeInput:',
+  'InventoryReservationLine:',
+  'InventoryReservation:',
+  'CreateInventoryReservationInput:',
+  'InventoryAlertRule:',
+  'SaveInventoryAlertRuleInput:',
+  'InventoryStockAlert:',
+  'InventoryTransferResponse:',
+  'InventoryStocktakeResponse:',
+  'InventoryReservationResponse:',
+  'InventoryAlertRuleResponse:',
+  'InventoryStockAlertListResponse:',
+  'inventory.transfer.read',
+  'inventory.transfer.write',
+  'inventory.stocktake.read',
+  'inventory.stocktake.write',
+  'inventory.reservation.read',
+  'inventory.reservation.write',
+  'inventory.alert.read',
+  'inventory.alert.write',
+  'CROSS_ORG_TRANSFER',
+  'WAREHOUSE_FROZEN',
+  'STOCKTAKE_IN_PROGRESS',
+  'STOCKTAKE_STALE',
+  'RESERVATION_EXISTS',
+  'inventory_transfer',
+  'stocktake_gain',
+  'stocktake_loss',
+  'avg_cost:',
+  'enum: [in, out, adjust]',
   'ApprovalPendingResponse:',
   'ApprovalPendingListResponse:',
   'GlPeriodReopenResult:',
@@ -926,7 +1132,7 @@ assertFile('packages/sdk/src/gl.ts', [
   'Promise<GlPeriodReopenResult | ApprovalPendingResponse>'
 ])
 
-assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:frontend'])
+assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:frontend'])
 
 if (failures.length > 0) {
   console.error('Frontend completeness check failed:')

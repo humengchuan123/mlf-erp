@@ -23,10 +23,13 @@
         <el-table-column prop="material_name" label="物料" min-width="180" />
         <el-table-column prop="direction" label="方向" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.direction === 'in' ? 'success' : 'warning'" size="small">
-              {{ row.direction === 'in' ? '入库' : '出库' }}
+            <el-tag :type="directionType(row.direction)" size="small">
+              {{ directionLabel(row.direction) }}
             </el-tag>
           </template>
+        </el-table-column>
+        <el-table-column prop="biz_type" label="业务类型" width="130">
+          <template #default="{ row }">{{ bizTypeLabel(row.biz_type) }}</template>
         </el-table-column>
         <el-table-column prop="quantity" label="数量" width="120" align="right" />
         <el-table-column prop="unit_cost" label="单位成本" width="120" align="right" />
@@ -96,6 +99,33 @@ function handleSizeChange() {
 
 function formatDate(value: string) {
   return value ? new Date(value).toLocaleString() : '-'
+}
+
+function directionLabel(direction: string) {
+  if (direction === 'in') return '入库'
+  if (direction === 'out') return '出库'
+  if (direction === 'adjust') return '调整'
+  return direction
+}
+
+function directionType(direction: string) {
+  if (direction === 'in') return 'success'
+  if (direction === 'adjust') return 'info'
+  return 'warning'
+}
+
+function bizTypeLabel(bizType: string) {
+  const labels: Record<string, string> = {
+    purchase_receipt: '采购收货',
+    sales_shipment: '销售发货',
+    sales_return: '销售退货',
+    purchase_return: '采购退货',
+    cost_adjustment: '成本调整',
+    inventory_transfer: '库存调拨',
+    stocktake_gain: '盘点盘盈',
+    stocktake_loss: '盘点盘亏'
+  }
+  return labels[bizType] ?? bizType
 }
 
 onMounted(load)

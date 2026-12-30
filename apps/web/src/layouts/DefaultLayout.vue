@@ -48,6 +48,22 @@
             <el-icon><List /></el-icon>
             <span>库存流水</span>
           </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.transfer.read')" index="/inventory/transfers">
+            <el-icon><Connection /></el-icon>
+            <span>库存调拨</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.stocktake.read')" index="/inventory/stocktakes">
+            <el-icon><Memo /></el-icon>
+            <span>库存盘点</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.reservation.read')" index="/inventory/reservations">
+            <el-icon><Tickets /></el-icon>
+            <span>库存预留</span>
+          </el-menu-item>
+          <el-menu-item v-if="authStore.hasPermission('inventory.alert.read')" index="/inventory/alerts">
+            <el-icon><Bell /></el-icon>
+            <span>库存预警</span>
+          </el-menu-item>
           <el-menu-item v-if="authStore.hasPermission('inventory.cost.read')" index="/inventory/cost-adjustments">
             <el-icon><Coin /></el-icon>
             <span>成本调整</span>
@@ -233,6 +249,10 @@ const canSupplyChain = computed(
     authStore.hasPermission('sales.return.read') ||
     authStore.hasPermission('inventory.balance.read') ||
     authStore.hasPermission('inventory.transaction.read') ||
+    authStore.hasPermission('inventory.transfer.read') ||
+    authStore.hasPermission('inventory.stocktake.read') ||
+    authStore.hasPermission('inventory.reservation.read') ||
+    authStore.hasPermission('inventory.alert.read') ||
     authStore.hasPermission('inventory.cost.read')
 )
 const canMasterData = computed(

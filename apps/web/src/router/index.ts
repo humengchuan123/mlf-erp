@@ -74,6 +74,30 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '库存流水', permission: 'inventory.transaction.read' }
       },
       {
+        path: 'inventory/transfers',
+        name: 'inventory-transfers',
+        component: () => import('@/views/inventory/TransferListView.vue'),
+        meta: { title: '库存调拨', permission: 'inventory.transfer.read' }
+      },
+      {
+        path: 'inventory/stocktakes',
+        name: 'inventory-stocktakes',
+        component: () => import('@/views/inventory/StocktakeListView.vue'),
+        meta: { title: '库存盘点', permission: 'inventory.stocktake.read' }
+      },
+      {
+        path: 'inventory/reservations',
+        name: 'inventory-reservations',
+        component: () => import('@/views/inventory/ReservationListView.vue'),
+        meta: { title: '库存预留', permission: 'inventory.reservation.read' }
+      },
+      {
+        path: 'inventory/alerts',
+        name: 'inventory-alerts',
+        component: () => import('@/views/inventory/AlertListView.vue'),
+        meta: { title: '库存预警', permission: 'inventory.alert.read' }
+      },
+      {
         path: 'inventory/cost-adjustments',
         name: 'inventory-cost-adjustments',
         component: () => import('@/views/inventory/CostAdjustmentListView.vue'),

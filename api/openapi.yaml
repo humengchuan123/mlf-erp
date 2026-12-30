@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.9.0
+  version: 1.10.0
   description: |
     MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
@@ -30,6 +30,13 @@ info:
     cost period list/detail endpoints under /inventory.
     Stage 4C-2B adds cost period variance carryforward on close and reversal on reopen,
     including the variance amount and variance/reversal GL voucher codes on cost periods.
+    Stage 4D-1 adds inventory operations: same-organization warehouse transfers (no GL),
+    warehouse stocktakes with counting freeze and gain/loss GL vouchers, sales order stock
+    reservations consumed on shipment and released on cancellation, and stock alert rules
+    with threshold evaluation, deduplication/suppression, and outbox events. New permissions:
+    inventory.transfer.read/write, inventory.stocktake.read/write,
+    inventory.reservation.read/write, inventory.alert.read/write. New POST endpoints are
+    protected by Idempotency-Key.
 servers:
   - url: /api/v1
 security:
@@ -2050,6 +2057,637 @@ paths:
             approval; CONFLICT when the cost period is not closed; PERIOD_CLOSED when the
             accounting period is closed; also IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or
             IDEMPOTENCY_RESPONSE_UNAVAILABLE for idempotency key reuse.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/transfers:
+    get:
+      summary: List inventory transfers
+      description: Requires inventory.transfer.read. Filters by source or destination warehouse, material, keyword, and transfer date range.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: date_from
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: date_to
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryTransferListResponse'
+        '400':
+          description: BAD_REQUEST for malformed dates or identifiers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.transfer.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Create and post an inventory transfer
+      description: >-
+        Requires inventory.transfer.write. Transfers stock between two warehouses of the same
+        organization atomically, deducts source on-hand/available at source average cost, adds
+        destination stock at the weighted average cost, and writes paired out/in inventory
+        transactions without a GL voucher. Rejects cross-organization transfers, frozen
+        warehouses, closed cost periods, and insufficient available stock.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInventoryTransferInput'
+      responses:
+        '201':
+          description: Transfer posted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryTransferResponse'
+        '400':
+          description: >-
+            BAD_REQUEST for malformed requests; REASON_REQUIRED; CROSS_ORG_TRANSFER;
+            TRANSFER_INVALID; also idempotency key validation failures.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.transfer.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Warehouse or material not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: >-
+            INSUFFICIENT_STOCK, WAREHOUSE_FROZEN, COST_PERIOD_CLOSED, CONFLICT,
+            IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS or IDEMPOTENCY_RESPONSE_UNAVAILABLE.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/transfers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get an inventory transfer with lines
+      description: Requires inventory.transfer.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryTransferResponse'
+        '400':
+          description: BAD_REQUEST when the id is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.transfer.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Transfer not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/stocktakes:
+    get:
+      summary: List inventory stocktakes
+      description: Requires inventory.stocktake.read.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [counting, posted, cancelled]
+        - in: query
+          name: date_from
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: date_to
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStocktakeListResponse'
+        '400':
+          description: BAD_REQUEST for malformed filters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.stocktake.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Create a stocktake and freeze the warehouse
+      description: >-
+        Requires inventory.stocktake.write. Snapshots all non-zero balances of the warehouse
+        into a counting stocktake and freezes inventory writes for that warehouse until the
+        stocktake is posted or cancelled. Only one counting stocktake per warehouse is allowed.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInventoryStocktakeInput'
+      responses:
+        '201':
+          description: Stocktake created in counting status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStocktakeResponse'
+        '400':
+          description: BAD_REQUEST or STOCKTAKE_INVALID when the warehouse has no stock to count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.stocktake.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Warehouse not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: STOCKTAKE_IN_PROGRESS, COST_PERIOD_CLOSED, WAREHOUSE_FROZEN or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/stocktakes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get a stocktake with snapshot lines
+      description: Requires inventory.stocktake.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStocktakeResponse'
+        '400':
+          description: BAD_REQUEST when the id is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.stocktake.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Stocktake not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/stocktakes/{id}/post:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Post a counting stocktake
+      description: >-
+        Requires inventory.stocktake.write. Applies counted quantities (omitted lines default to
+        system quantity), adjusts balances, writes stocktake_gain/stocktake_loss inventory
+        transactions, posts a balanced stocktake GL voucher for non-zero gain/loss, lifts the
+        warehouse freeze, and evaluates stock alerts. Any stale snapshot, insufficient available
+        stock for losses, closed cost period, or closed GL period rolls the whole operation back.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostInventoryStocktakeInput'
+      responses:
+        '200':
+          description: Stocktake posted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStocktakeResponse'
+        '400':
+          description: BAD_REQUEST or STOCKTAKE_INVALID for unknown/duplicate materials or invalid quantities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.stocktake.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Stocktake not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: >-
+            INVALID_STATUS, STOCKTAKE_STALE, INSUFFICIENT_STOCK, COST_PERIOD_CLOSED,
+            PERIOD_CLOSED, GL_CONFLICT or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/stocktakes/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Cancel a counting stocktake and lift the freeze
+      description: Requires inventory.stocktake.write. Only counting stocktakes can be cancelled.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Stocktake cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStocktakeResponse'
+        '400':
+          description: BAD_REQUEST when the id is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.stocktake.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Stocktake not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: INVALID_STATUS or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/reservations:
+    get:
+      summary: List stock reservations
+      description: Requires inventory.reservation.read.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Keyword'
+        - in: query
+          name: order_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [active, consumed, released]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationListResponse'
+        '400':
+          description: BAD_REQUEST for malformed filters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.reservation.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Reserve stock for an approved sales order
+      description: >-
+        Requires inventory.reservation.write. Reserves remaining quantities of all order lines
+        of an approved or partially shipped sales order, increasing reserved and decreasing
+        available stock. At most one active reservation per order is allowed.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInventoryReservationInput'
+      responses:
+        '201':
+          description: Reservation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationResponse'
+        '400':
+          description: BAD_REQUEST or RESERVATION_INVALID for order status or missing remaining quantity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.reservation.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Sales order not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: RESERVATION_EXISTS, INSUFFICIENT_STOCK, WAREHOUSE_FROZEN or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/reservations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get a stock reservation with lines
+      description: Requires inventory.reservation.read.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationResponse'
+        '400':
+          description: BAD_REQUEST when the id is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.reservation.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Reservation not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/reservations/{id}/release:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Release an active reservation
+      description: Requires inventory.reservation.write. Returns remaining reserved quantities to available stock.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Reservation released
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationResponse'
+        '400':
+          description: BAD_REQUEST when the id is not a valid UUID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.reservation.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Reservation not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: INVALID_STATUS, WAREHOUSE_FROZEN, CONFLICT or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/alert-rules:
+    get:
+      summary: List inventory alert rules
+      description: Requires inventory.alert.read.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: active
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryAlertRuleListResponse'
+        '400':
+          description: BAD_REQUEST for malformed filters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.alert.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Create or update a stock alert rule
+      description: >-
+        Requires inventory.alert.write. Upserts the rule for a warehouse/material pair and
+        evaluates it immediately against current available stock, triggering or resolving alerts
+        and emitting outbox events. Returns HTTP 200 for both insert and update.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveInventoryAlertRuleInput'
+      responses:
+        '200':
+          description: Alert rule saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryAlertRuleResponse'
+        '400':
+          description: BAD_REQUEST or ALERT_RULE_INVALID for invalid thresholds or values
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.alert.write permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Warehouse or material not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: CONFLICT or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /inventory/alerts:
+    get:
+      summary: List inventory stock alerts
+      description: Requires inventory.alert.read. Active alerts are ordered before resolved alerts.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [active, resolved]
+        - in: query
+          name: alert_type
+          schema:
+            type: string
+            enum: [low, high]
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStockAlertListResponse'
+        '400':
+          description: BAD_REQUEST for malformed filters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing inventory.alert.read permission
           content:
             application/json:
               schema:
@@ -4380,6 +5018,9 @@ components:
           type: string
         available:
           type: string
+        avg_cost:
+          type: string
+          description: Moving average unit cost, 6 decimal places.
         updated_at:
           type: string
           format: date-time
@@ -4402,9 +5043,10 @@ components:
           type: string
         direction:
           type: string
-          enum: [in, out]
+          enum: [in, out, adjust]
         biz_type:
           type: string
+          enum: [purchase_receipt, sales_shipment, sales_return, purchase_return, cost_adjustment, inventory_transfer, stocktake_gain, stocktake_loss]
         biz_id:
           type: string
         biz_code:
@@ -6287,6 +6929,500 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/ApprovalRequest'
+    InventoryTransferLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        line_no:
+          type: integer
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        quantity:
+          type: string
+        unit_cost:
+          type: string
+        amount:
+          type: string
+        remark:
+          type: string
+    InventoryTransfer:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        transfer_date:
+          type: string
+          format: date
+        from_warehouse_id:
+          type: string
+          format: uuid
+        from_warehouse_name:
+          type: string
+        to_warehouse_id:
+          type: string
+          format: uuid
+        to_warehouse_name:
+          type: string
+        status:
+          type: string
+          enum: [posted]
+        reason:
+          type: string
+        remark:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        line_count:
+          type: integer
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryTransferLine'
+    CreateInventoryTransferLineInput:
+      type: object
+      required: [material_id, quantity]
+      properties:
+        material_id:
+          type: string
+          format: uuid
+        quantity:
+          type: string
+          description: Positive quantity with at most 6 decimal places.
+        remark:
+          type: string
+    CreateInventoryTransferInput:
+      type: object
+      required: [transfer_date, from_warehouse_id, to_warehouse_id, reason, lines]
+      properties:
+        transfer_date:
+          type: string
+          format: date
+        from_warehouse_id:
+          type: string
+          format: uuid
+        to_warehouse_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          maxLength: 500
+        remark:
+          type: string
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CreateInventoryTransferLineInput'
+    InventoryTransferResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InventoryTransfer'
+    InventoryTransferListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryTransfer'
+                total:
+                  type: integer
+    InventoryStocktakeLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        line_no:
+          type: integer
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        system_qty:
+          type: string
+        counted_qty:
+          type: string
+        diff_qty:
+          type: string
+        unit_cost:
+          type: string
+        diff_amount:
+          type: string
+    InventoryStocktake:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        stocktake_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [counting, posted, cancelled]
+        remark:
+          type: string
+        gain_amount:
+          type: string
+        loss_amount:
+          type: string
+        voucher_code:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        posted_at:
+          type: [string, 'null']
+          format: date-time
+        posted_by:
+          type: string
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_by:
+          type: string
+        line_count:
+          type: integer
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryStocktakeLine'
+    CreateInventoryStocktakeInput:
+      type: object
+      required: [warehouse_id, stocktake_date]
+      properties:
+        warehouse_id:
+          type: string
+          format: uuid
+        stocktake_date:
+          type: string
+          format: date
+        remark:
+          type: string
+    PostInventoryStocktakeLineInput:
+      type: object
+      required: [material_id, counted_qty]
+      properties:
+        material_id:
+          type: string
+          format: uuid
+        counted_qty:
+          type: string
+          description: Counted quantity, at least 0 with at most 6 decimal places.
+    PostInventoryStocktakeInput:
+      type: object
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PostInventoryStocktakeLineInput'
+    InventoryStocktakeResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InventoryStocktake'
+    InventoryStocktakeListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryStocktake'
+                total:
+                  type: integer
+    InventoryReservationLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_line_id:
+          type: string
+          format: uuid
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        quantity:
+          type: string
+        remaining_qty:
+          type: string
+        consumed_qty:
+          type: string
+        released_qty:
+          type: string
+    InventoryReservation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        order_id:
+          type: string
+          format: uuid
+        order_code:
+          type: string
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        status:
+          type: string
+          enum: [active, consumed, released]
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        released_at:
+          type: [string, 'null']
+          format: date-time
+        released_by:
+          type: string
+        line_count:
+          type: integer
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryReservationLine'
+    CreateInventoryReservationInput:
+      type: object
+      required: [order_id]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+    InventoryReservationResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InventoryReservation'
+    InventoryReservationListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryReservation'
+                total:
+                  type: integer
+    InventoryAlertRule:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        min_qty:
+          type: string
+        max_qty:
+          type: [string, 'null']
+        active:
+          type: boolean
+        created_by:
+          type: string
+          format: uuid
+        updated_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SaveInventoryAlertRuleInput:
+      type: object
+      required: [warehouse_id, material_id, min_qty]
+      properties:
+        warehouse_id:
+          type: string
+          format: uuid
+        material_id:
+          type: string
+          format: uuid
+        min_qty:
+          type: string
+          description: Minimum (safety) stock threshold, at least 0.
+        max_qty:
+          type: [string, 'null']
+          description: Optional maximum stock threshold, must be greater than or equal to min_qty.
+        active:
+          type: boolean
+          description: Defaults to true when omitted.
+    InventoryStockAlert:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        rule_id:
+          type: string
+          format: uuid
+        warehouse_id:
+          type: string
+          format: uuid
+        warehouse_name:
+          type: string
+        material_id:
+          type: string
+          format: uuid
+        material_code:
+          type: string
+        material_name:
+          type: string
+        alert_type:
+          type: string
+          enum: [low, high]
+        status:
+          type: string
+          enum: [active, resolved]
+        available_qty:
+          type: string
+        min_qty:
+          type: string
+        max_qty:
+          type: [string, 'null']
+        triggered_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: [string, 'null']
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    InventoryAlertRuleResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InventoryAlertRule'
+    InventoryAlertRuleListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryAlertRule'
+                total:
+                  type: integer
+    InventoryStockAlertListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/InventoryStockAlert'
+                total:
+                  type: integer
     ApprovalPendingResponse:
       type: object
       description: >-

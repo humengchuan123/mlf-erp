@@ -809,13 +809,33 @@ async function openShip(order: SalesOrder) {
     shipOrderTarget.value = detail
     shipForm.shipment_date = today()
     shipForm.remark = ''
-    const balanceResult = await inventoryApi.balances({
-      warehouse_id: detail.warehouse_id,
-      page_size: 200
-    })
-    const availableByMaterial = new Map<string, number>(
-      balanceResult.items.map((item) => [item.material_id, Number(item.available)])
-    )
+    const [balanceResult, reservationResult] = await Promise.all([
+      inventoryApi.balances({
+        warehouse_id: detail.warehouse_id,
+        page_size: 200
+      }),
+      inventoryApi.reservations({
+        order_id: detail.id,
+        status: 'active',
+        page_size: 5
+      })
+    ])
+    // Own active reservation is consumable by this order's shipment, so include
+    // its remaining quantity in the shippable amount shown to the user.
+    const ownReservedByMaterial = new Map<string, number>()
+    for (const line of reservationResult.items[0]?.lines ?? []) {
+      ownReservedByMaterial.set(
+        line.material_id,
+        (ownReservedByMaterial.get(line.material_id) ?? 0) + Number(line.remaining_qty)
+      )
+    }
+    const availableByMaterial = new Map<string, number>()
+    for (const item of balanceResult.items) {
+      availableByMaterial.set(
+        item.material_id,
+        Number(item.available) + (ownReservedByMaterial.get(item.material_id) ?? 0)
+      )
+    }
     const remainingByMaterial = new Map(availableByMaterial)
     shipForm.lines = detail.lines
       .filter((line) => Number(line.remaining_qty) > 0)

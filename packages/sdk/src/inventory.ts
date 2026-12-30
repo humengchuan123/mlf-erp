@@ -191,7 +191,189 @@ export interface ReopenCostPeriodInput {
   reason: string
 }
 
-function queryString(params: Record<string, string | number | undefined>): string {
+export type InventoryTransferStatus = 'posted'
+
+export interface InventoryTransferLine {
+  id: string
+  line_no: number
+  material_id: string
+  material_code: string
+  material_name: string
+  quantity: string
+  unit_cost: string
+  amount: string
+  remark: string
+}
+
+export interface InventoryTransfer {
+  id: string
+  tenant_id: string
+  org_id: string
+  code: string
+  transfer_date: string
+  from_warehouse_id: string
+  from_warehouse_name: string
+  to_warehouse_id: string
+  to_warehouse_name: string
+  status: InventoryTransferStatus
+  reason: string
+  remark: string
+  created_by: string
+  created_at: string
+  line_count: number
+  lines?: InventoryTransferLine[]
+}
+
+export interface CreateInventoryTransferLineInput {
+  material_id: string
+  quantity: string
+  remark?: string
+}
+
+export interface CreateInventoryTransferInput {
+  transfer_date: string
+  from_warehouse_id: string
+  to_warehouse_id: string
+  reason: string
+  remark?: string
+  lines: CreateInventoryTransferLineInput[]
+}
+
+export type InventoryStocktakeStatus = 'counting' | 'posted' | 'cancelled'
+
+export interface InventoryStocktakeLine {
+  id: string
+  line_no: number
+  material_id: string
+  material_code: string
+  material_name: string
+  system_qty: string
+  counted_qty: string
+  diff_qty: string
+  unit_cost: string
+  diff_amount: string
+}
+
+export interface InventoryStocktake {
+  id: string
+  tenant_id: string
+  org_id: string
+  code: string
+  warehouse_id: string
+  warehouse_name: string
+  stocktake_date: string
+  status: InventoryStocktakeStatus
+  remark: string
+  gain_amount: string
+  loss_amount: string
+  voucher_code: string
+  created_by: string
+  created_at: string
+  posted_at: string | null
+  posted_by: string
+  cancelled_at: string | null
+  cancelled_by: string
+  line_count: number
+  lines?: InventoryStocktakeLine[]
+}
+
+export interface CreateInventoryStocktakeInput {
+  warehouse_id: string
+  stocktake_date: string
+  remark?: string
+}
+
+export interface PostInventoryStocktakeLineInput {
+  material_id: string
+  counted_qty: string
+}
+
+export interface PostInventoryStocktakeInput {
+  lines: PostInventoryStocktakeLineInput[]
+}
+
+export type InventoryReservationStatus = 'active' | 'consumed' | 'released'
+
+export interface InventoryReservationLine {
+  id: string
+  order_line_id: string
+  material_id: string
+  material_code: string
+  material_name: string
+  quantity: string
+  remaining_qty: string
+  consumed_qty: string
+  released_qty: string
+}
+
+export interface InventoryReservation {
+  id: string
+  tenant_id: string
+  org_id: string
+  code: string
+  order_id: string
+  order_code: string
+  warehouse_id: string
+  warehouse_name: string
+  status: InventoryReservationStatus
+  created_by: string
+  created_at: string
+  released_at: string | null
+  released_by: string
+  line_count: number
+  lines?: InventoryReservationLine[]
+}
+
+export interface CreateInventoryReservationInput {
+  order_id: string
+}
+
+export interface InventoryAlertRule {
+  id: string
+  tenant_id: string
+  org_id: string
+  warehouse_id: string
+  warehouse_name: string
+  material_id: string
+  material_code: string
+  material_name: string
+  min_qty: string
+  max_qty: string | null
+  active: boolean
+  created_by: string
+  updated_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SaveInventoryAlertRuleInput {
+  warehouse_id: string
+  material_id: string
+  min_qty: string
+  max_qty?: string | null
+  active?: boolean
+}
+
+export interface InventoryStockAlert {
+  id: string
+  tenant_id: string
+  rule_id: string
+  warehouse_id: string
+  warehouse_name: string
+  material_id: string
+  material_code: string
+  material_name: string
+  alert_type: 'low' | 'high'
+  status: 'active' | 'resolved'
+  available_qty: string
+  min_qty: string
+  max_qty: string | null
+  triggered_at: string
+  resolved_at: string | null
+  updated_at: string
+}
+
+function queryString(params: Record<string, string | number | boolean | undefined>): string {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== '') {
@@ -246,5 +428,50 @@ export const inventoryApi = {
       input,
       { idempotencyKey }
     )
+  },
+  transfers(params: { warehouse_id?: string; material_id?: string; keyword?: string; date_from?: string; date_to?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryTransfer>> {
+    return api.get<Paged<InventoryTransfer>>(`/inventory/transfers${queryString(params)}`)
+  },
+  transfer(id: string): Promise<InventoryTransfer> {
+    return api.get<InventoryTransfer>(`/inventory/transfers/${id}`)
+  },
+  createTransfer(input: CreateInventoryTransferInput, idempotencyKey?: string): Promise<InventoryTransfer> {
+    return api.post<InventoryTransfer>('/inventory/transfers', input, { idempotencyKey })
+  },
+  stocktakes(params: { warehouse_id?: string; status?: string; keyword?: string; date_from?: string; date_to?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryStocktake>> {
+    return api.get<Paged<InventoryStocktake>>(`/inventory/stocktakes${queryString(params)}`)
+  },
+  stocktake(id: string): Promise<InventoryStocktake> {
+    return api.get<InventoryStocktake>(`/inventory/stocktakes/${id}`)
+  },
+  createStocktake(input: CreateInventoryStocktakeInput, idempotencyKey?: string): Promise<InventoryStocktake> {
+    return api.post<InventoryStocktake>('/inventory/stocktakes', input, { idempotencyKey })
+  },
+  postStocktake(id: string, input: PostInventoryStocktakeInput, idempotencyKey?: string): Promise<InventoryStocktake> {
+    return api.post<InventoryStocktake>(`/inventory/stocktakes/${id}/post`, input, { idempotencyKey })
+  },
+  cancelStocktake(id: string, idempotencyKey?: string): Promise<InventoryStocktake> {
+    return api.post<InventoryStocktake>(`/inventory/stocktakes/${id}/cancel`, undefined, { idempotencyKey })
+  },
+  reservations(params: { order_id?: string; status?: string; warehouse_id?: string; keyword?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryReservation>> {
+    return api.get<Paged<InventoryReservation>>(`/inventory/reservations${queryString(params)}`)
+  },
+  reservation(id: string): Promise<InventoryReservation> {
+    return api.get<InventoryReservation>(`/inventory/reservations/${id}`)
+  },
+  createReservation(input: CreateInventoryReservationInput, idempotencyKey?: string): Promise<InventoryReservation> {
+    return api.post<InventoryReservation>('/inventory/reservations', input, { idempotencyKey })
+  },
+  releaseReservation(id: string, idempotencyKey?: string): Promise<InventoryReservation> {
+    return api.post<InventoryReservation>(`/inventory/reservations/${id}/release`, undefined, { idempotencyKey })
+  },
+  alertRules(params: { warehouse_id?: string; material_id?: string; active?: boolean; page?: number; page_size?: number } = {}): Promise<Paged<InventoryAlertRule>> {
+    return api.get<Paged<InventoryAlertRule>>(`/inventory/alert-rules${queryString(params)}`)
+  },
+  saveAlertRule(input: SaveInventoryAlertRuleInput, idempotencyKey?: string): Promise<InventoryAlertRule> {
+    return api.post<InventoryAlertRule>('/inventory/alert-rules', input, { idempotencyKey })
+  },
+  stockAlerts(params: { status?: string; alert_type?: string; warehouse_id?: string; material_id?: string; page?: number; page_size?: number } = {}): Promise<Paged<InventoryStockAlert>> {
+    return api.get<Paged<InventoryStockAlert>>(`/inventory/alerts${queryString(params)}`)
   }
 }
