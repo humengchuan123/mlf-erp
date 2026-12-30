@@ -643,6 +643,9 @@ function canAllocateNote(note: CreditNoteSummary) {
 
 function statusLabel(note: { status: string; refunded_amount?: string }) {
   if (note.status === 'applied') {
+    if (!canUseAmounts.value) {
+      return '已核销'
+    }
     const refunded = note.refunded_amount
     if (refunded === undefined || refunded === '***' || !Number.isFinite(Number(refunded))) {
       return '已核销'

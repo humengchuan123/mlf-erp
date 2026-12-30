@@ -104,6 +104,8 @@
               v-if="canReverse && canReversePayment(row)"
               link
               type="danger"
+              :disabled="!canReadPaymentAmount"
+              :title="!canReadPaymentAmount ? '缺少收付款金额读取权限，无法反核销' : undefined"
               @click="openReversal(row)"
             >
               反核销
@@ -220,7 +222,12 @@
       </template>
       <template #footer>
         <el-button @click="allocateVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="allocateLines.length === 0" @click="saveAllocate">
+        <el-button
+          type="primary"
+          :loading="saving"
+          :disabled="allocateLines.length === 0 || !canAllocate"
+          @click="saveAllocate"
+        >
           确认核销
         </el-button>
       </template>
@@ -443,7 +450,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
@@ -491,6 +498,9 @@ const canAllocate = computed(
     canWrite.value &&
     authStore.fieldMode('finance.payment', 'amount') === 'allow' &&
     authStore.fieldMode('finance.invoice', 'total_amount') === 'allow'
+)
+const canReadPaymentAmount = computed(
+  () => authStore.fieldMode('finance.payment', 'amount') === 'allow'
 )
 const canReverse = computed(() => authStore.hasPermission('finance.payment.reverse'))
 
@@ -557,6 +567,22 @@ function invalidateReverseRequest() {
 function invalidateAllocateRequest() {
   allocateRequest += 1
 }
+
+watch(canAllocate, (allowed) => {
+  if (!allowed) {
+    invalidateAllocateRequest()
+    allocateVisible.value = false
+    allocateTarget.value = null
+    allocateLines.value = []
+  }
+})
+
+watch(canReadPaymentAmount, (allowed) => {
+  if (!allowed) {
+    invalidateReverseRequest()
+    reverseVisible.value = false
+  }
+})
 
 function closeReversal() {
   if (saving.value) return
@@ -771,6 +797,10 @@ function setAllReversalSelected(selected: boolean) {
 }
 
 async function openReversal(payment: Payment) {
+  if (!canReadPaymentAmount.value) {
+    ElMessage.warning('缺少收付款金额字段的读取权限，无法反核销')
+    return
+  }
   const request = ++reverseRequest
   reverseIdempotencyKey.value = newIdempotencyKey()
   reverseVisible.value = true
@@ -799,6 +829,11 @@ async function openReversal(payment: Payment) {
 }
 
 async function saveReverse() {
+  if (!canReadPaymentAmount.value) {
+    ElMessage.warning('缺少收付款金额字段的读取权限，无法反核销')
+    reverseVisible.value = false
+    return
+  }
   const target = reverseTarget.value
   if (!target || reverseTarget.value?.id !== target.id) return
   if (!reverseForm.reversal_date) {
@@ -905,6 +940,11 @@ async function openAllocate(payment: Payment) {
 }
 
 async function saveAllocate() {
+  if (!canAllocate.value) {
+    ElMessage.warning('缺少收付款或发票金额字段的读取权限，无法核销')
+    allocateVisible.value = false
+    return
+  }
   if (!allocateTarget.value) {
     return
   }

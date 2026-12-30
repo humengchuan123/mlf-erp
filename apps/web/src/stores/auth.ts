@@ -23,6 +23,7 @@ export const useAuthStore = defineStore('auth', () => {
   const refreshToken = ref('')
   let refreshPromise: Promise<string | null> | null = null
   let sessionEpoch = 0
+  let loadMeSequence = 0
 
   const hasToken = computed(() => Boolean(accessToken.value))
   const isAuthenticated = computed(() => Boolean(user.value))
@@ -75,6 +76,8 @@ export const useAuthStore = defineStore('auth', () => {
       ...(tenantId ? { tenant_id: tenantId } : {})
     })
     sessionEpoch += 1
+    loadMeSequence += 1
+    refreshPromise = null
     applySession(result)
   }
 
@@ -83,15 +86,20 @@ export const useAuthStore = defineStore('auth', () => {
       return false
     }
     const epoch = sessionEpoch
+    const request = ++loadMeSequence
     try {
       const result = await authApi.me()
-      if (sessionEpoch !== epoch || !accessToken.value) {
+      if (sessionEpoch !== epoch || !accessToken.value || request !== loadMeSequence) {
+        return false
+      }
+      const incomingVersion = result.permission_version ?? 0
+      if (permissionVersion.value > 0 && incomingVersion < permissionVersion.value) {
         return false
       }
       user.value = result.user
       roles.value = result.roles
       permissions.value = result.permissions
-      permissionVersion.value = result.permission_version ?? 0
+      permissionVersion.value = incomingVersion
       fieldAccess.value = result.field_access ?? []
       setPermissionVersion(result.permission_version ?? null)
       return true
@@ -188,6 +196,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function restoreFromStorage(): void {
     sessionEpoch += 1
+    loadMeSequence += 1
     refreshPromise = null
     const previousAccessToken = accessToken.value
     const previousRefreshToken = refreshToken.value
@@ -214,6 +223,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clear(): void {
     sessionEpoch += 1
+    loadMeSequence += 1
     refreshPromise = null
     accessToken.value = ''
     refreshToken.value = ''

@@ -164,7 +164,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
@@ -202,6 +202,18 @@ const form = reactive({
   subjectId: '',
   dataScope: 'self' as DataScope
 })
+
+let previewSequence = 0
+let effectiveSequence = 0
+
+watch(
+  () => [form.subjectType, form.subjectId, form.dataScope],
+  () => {
+    previewSequence += 1
+    preview.value = null
+    previewLoading.value = false
+  }
+)
 
 const subjectOptions = computed(() => {
   if (form.subjectType === 'role') {
@@ -284,7 +296,6 @@ async function loadAll() {
 
 function onSubjectTypeChange() {
   form.subjectId = ''
-  preview.value = null
 }
 
 function openCreate() {
@@ -310,17 +321,23 @@ async function runPreview() {
     ElMessage.warning('请选择主体')
     return
   }
+  const request = ++previewSequence
   previewLoading.value = true
   try {
-    preview.value = await systemApi.dataScope.preview({
+    const result = await systemApi.dataScope.preview({
       subject_type: form.subjectType,
       subject_id: form.subjectId,
       data_scope: form.dataScope
     })
+    if (request !== previewSequence) return
+    preview.value = result
   } catch (error) {
+    if (request !== previewSequence) return
     ElMessage.error(error instanceof Error ? error.message : '预览影响失败')
   } finally {
-    previewLoading.value = false
+    if (request === previewSequence) {
+      previewLoading.value = false
+    }
   }
 }
 
@@ -372,18 +389,26 @@ async function removeRule(rule: DataScopeRule) {
 }
 
 async function loadEffective(userId: string | undefined) {
+  const request = ++effectiveSequence
   if (!userId) {
     effective.value = null
+    effectiveLoading.value = false
     return
   }
+  const requestedUserID = userId
   effectiveLoading.value = true
   try {
-    effective.value = await systemApi.dataScope.userEffective(userId)
+    const result = await systemApi.dataScope.userEffective(userId)
+    if (request !== effectiveSequence || selectedUserId.value !== requestedUserID) return
+    effective.value = result
   } catch (error) {
+    if (request !== effectiveSequence || selectedUserId.value !== requestedUserID) return
     effective.value = null
     ElMessage.error(error instanceof Error ? error.message : '查询生效范围失败')
   } finally {
-    effectiveLoading.value = false
+    if (request === effectiveSequence) {
+      effectiveLoading.value = false
+    }
   }
 }
 

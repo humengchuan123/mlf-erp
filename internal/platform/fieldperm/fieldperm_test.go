@@ -385,10 +385,17 @@ func TestFilterDerivedFieldsAuditAndSearch(t *testing.T) {
 }
 
 func TestCreditNoteReferenceUsesPaymentReferencePolicy(t *testing.T) {
-	allowInvoiceDenyReference := BuildAccess([]Policy{
+	invoiceAllowPolicies := []Policy{
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "net_amount", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "tax_amount", ReadMode: ReadAllow},
 		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadAllow},
-		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadDeny},
-	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "vat_invoice_no", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "buyer_tax_no", ReadMode: ReadAllow},
+		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "seller_tax_no", ReadMode: ReadAllow},
+	}
+	allowInvoiceDenyReference := BuildAccess(append(append([]Policy{}, invoiceAllowPolicies...),
+		Policy{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadDeny},
+	), Subject{UserID: "u1", RoleIDs: []string{"r1"}})
 	body := []byte(`{"code":"OK","message":"ok","data":{"code":"CN-1","amount":"50.00","refunds":[{"amount":"10.00","reference":"REF-SECRET","method":"bank"}]}}`)
 	filtered, changed := FilterEnvelope(allowInvoiceDenyReference, "/api/v1/finance/credit-notes/cn-1", body)
 	if !changed {
@@ -401,10 +408,9 @@ func TestCreditNoteReferenceUsesPaymentReferencePolicy(t *testing.T) {
 		t.Fatalf("credit note allowed fields missing: %s", filtered)
 	}
 
-	allowInvoiceMaskReference := BuildAccess([]Policy{
-		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.invoice", Field: "total_amount", ReadMode: ReadAllow},
-		{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadMask},
-	}, Subject{UserID: "u1", RoleIDs: []string{"r1"}})
+	allowInvoiceMaskReference := BuildAccess(append(append([]Policy{}, invoiceAllowPolicies...),
+		Policy{SubjectType: SubjectRole, SubjectID: "r1", Resource: "finance.payment", Field: "reference", ReadMode: ReadMask},
+	), Subject{UserID: "u1", RoleIDs: []string{"r1"}})
 	masked, changed := FilterEnvelope(allowInvoiceMaskReference, "/api/v1/finance/credit-notes/cn-1", body)
 	if !changed || !strings.Contains(string(masked), `"reference":"***"`) || strings.Contains(string(masked), "REF-SECRET") {
 		t.Fatalf("credit note refund reference not masked: changed=%v body=%s", changed, masked)

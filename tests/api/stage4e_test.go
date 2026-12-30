@@ -1137,6 +1137,58 @@ func TestStage4E(t *testing.T) {
 		}
 	})
 
+	t.Run("credit note reference follows payment reference policy even when all invoice fields are allowed", func(t *testing.T) {
+		for _, field := range []string{"net_amount", "tax_amount", "total_amount", "vat_invoice_no", "buyer_tax_no", "seller_tax_no"} {
+			stage4EUpsertPolicy(t, admin, "role", roleID, "finance.invoice", field, "allow", false)
+		}
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "reference", "deny", false)
+
+		deniedNote := custom.mustGet("/finance/credit-notes/"+creditNoteID, http.StatusOK)
+		stage4ERequirePresent(t, deniedNote, "amount", "remaining_amount", "exchange_rate")
+		if text(deniedNote, "amount") != "113.0000" || text(deniedNote, "remaining_amount") != "103.0000" {
+			t.Fatalf("allowed credit note amounts = %v, want amount 113 and remaining 103", deniedNote)
+		}
+		deniedRefunds := stage4EArrayField(t, deniedNote, "refunds")
+		if len(deniedRefunds) == 0 || text(deniedRefunds[0], "amount") != "10.0000" {
+			t.Fatalf("allowed credit note refunds = %v", deniedRefunds)
+		}
+		stage4ERequireAbsent(t, deniedRefunds[0], "reference")
+		deniedAudit := stage4EFindAudit(t, custom, "finance.credit_note.refund", creditNoteID)
+		if deniedAudit == nil {
+			t.Fatal("finance.credit_note.refund audit log not found")
+		}
+		deniedAuditAfter := stage4EDecodeJSONField(t, deniedAudit, "after_data")
+		deniedAuditRefunds, ok := deniedAuditAfter["refunds"].([]any)
+		if !ok || len(deniedAuditRefunds) == 0 {
+			t.Fatalf("allowed credit note audit refunds = %v", deniedAuditAfter["refunds"])
+		}
+		deniedAuditRefund, ok := deniedAuditRefunds[0].(map[string]any)
+		if !ok || text(deniedAuditRefund, "amount") != "10.0000" {
+			t.Fatalf("allowed credit note audit refund = %v", deniedAuditRefunds[0])
+		}
+		stage4ERequireAbsent(t, deniedAuditRefund, "reference")
+
+		stage4EUpsertPolicy(t, admin, "role", roleID, "finance.payment", "reference", "mask", false)
+		maskedNote := custom.mustGet("/finance/credit-notes/"+creditNoteID, http.StatusOK)
+		maskedRefunds := stage4EArrayField(t, maskedNote, "refunds")
+		if len(maskedRefunds) == 0 || text(maskedRefunds[0], "reference") != "***" || text(maskedRefunds[0], "amount") != "10.0000" {
+			t.Fatalf("masked credit note refunds = %v", maskedRefunds)
+		}
+		maskedAudit := stage4EFindAudit(t, custom, "finance.credit_note.refund", creditNoteID)
+		if maskedAudit == nil {
+			t.Fatal("finance.credit_note.refund audit log not found for mask check")
+		}
+		maskedAuditAfter := stage4EDecodeJSONField(t, maskedAudit, "after_data")
+		maskedAuditRefunds, ok := maskedAuditAfter["refunds"].([]any)
+		if !ok || len(maskedAuditRefunds) == 0 {
+			t.Fatalf("masked credit note audit refunds = %v", maskedAuditAfter["refunds"])
+		}
+		maskedAuditRefund, ok := maskedAuditRefunds[0].(map[string]any)
+		if !ok || text(maskedAuditRefund, "reference") != "***" || text(maskedAuditRefund, "amount") != "10.0000" {
+			t.Fatalf("masked credit note audit refund = %v", maskedAuditRefunds[0])
+		}
+	})
+
 	t.Run("permission crud matrix and immediate permission change", func(t *testing.T) {
 		permissionVersionBefore := stage4EVersion(t, admin)
 		matrix, _ := stage4EMustDo(t, admin, http.MethodGet, "/system/role-permission-matrix", nil, http.StatusOK)

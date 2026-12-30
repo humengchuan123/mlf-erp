@@ -174,6 +174,9 @@ func (a Access) hasRestrictedRead(resource string) bool {
 	if a.super {
 		return false
 	}
+	if resource == "finance.invoice" && a.ReadMode("finance.payment", "reference") != ReadAllow {
+		return true
+	}
 	for _, item := range catalogItems {
 		if item.Resource != resource {
 			continue

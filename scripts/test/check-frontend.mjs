@@ -1304,6 +1304,9 @@ assertFile('apps/web/src/stores/auth.ts', [
   'setPermissionVersion',
   'resetSessionState',
   'sessionEpoch !== epoch',
+  'loadMeSequence',
+  'incomingVersion < permissionVersion.value',
+  'refreshPromise = null',
   'field_access',
   'function canReadField'
 ])
@@ -1329,6 +1332,7 @@ assertFile('apps/web/src/views/finance/CreditNoteListView.vue', [
   'canUseAmounts',
   "row.status === 'open'",
   'watch(canUseAmounts',
+  'if (!canUseAmounts.value)',
   'finance.invoice'
 ])
 
@@ -1346,8 +1350,24 @@ assertFile('apps/web/src/views/inventory/StocktakeListView.vue', [
 
 assertFile('apps/web/src/views/finance/PaymentListView.vue', [
   'canAllocate',
+  'canReadPaymentAmount',
+  'watch(canAllocate',
+  'watch(canReadPaymentAmount',
+  'if (!canAllocate.value)',
   'fieldMode',
   'finance.invoice'
+])
+
+assertFile('apps/web/src/views/finance/InvoiceListView.vue', [
+  'watch(canIssueInvoice',
+  'if (!canIssueInvoice.value)'
+])
+
+assertFile('apps/web/src/views/system/DataScopeView.vue', [
+  'previewSequence',
+  'effectiveSequence',
+  'request !== previewSequence',
+  'request !== effectiveSequence'
 ])
 
 assertFile('apps/web/src/views/system/PermissionListView.vue', [
@@ -1486,7 +1506,9 @@ assertFile('scripts/test/check-sdk-permission-version.mjs', [
   'new-session',
   'lower-version',
   'equal-version',
-  'old session refresh failed'
+  'old session refresh failed',
+  'app-like refresh probe',
+  'setPermissionVersion(me.permission_version)'
 ])
 
 assertFile('api/openapi.yaml', [

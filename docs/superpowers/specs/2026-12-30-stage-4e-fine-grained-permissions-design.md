@@ -145,6 +145,7 @@
   - 记录当前 `permission_version`；响应头版本更高时记录 pending 并触发注册的刷新回调（并发串行、重入立即返回由外层循环处理、失败保留 pending 等待后续响应重试）。
   - 回调调用 `/auth/me` 更新 Pinia 中的 `user/roles/permissions/field_access/permission_version`，随后提示“权限已更新”，并按当前路由 `permission` 或 `permissionsAny` 判断是否跳转 403；回调非 401 失败继续抛错以触发重试。无需重新登录。
   - 清除会话或登录切换（`setPermissionVersion(null)` 或非空版本替换）递增 reset epoch，阻止旧会话在途刷新回写。
+- 会话隔离：`loadMe` 捕获会话 epoch 与请求序号，过期/乱序或低版本响应直接丢弃；登录切换清理在途 refreshPromise；`restoreFromStorage` 在 token 变化时重置用户/权限/字段访问与 SDK 版本；SDK 请求在 access token 已变化时跳过版本同步/401 刷新/登出回调，避免旧会话响应污染新会话。
 - 由于后端每请求实时从数据库组装权限和数据范围，角色/权限/数据范围变更天然在下一请求生效；版本号只用于客户端菜单/按钮/列缓存失效。
 
 ## 6. 权限目录 CRUD 与角色-权限矩阵
@@ -172,6 +173,7 @@
   - `system/DataScopeView.vue`：数据范围规则列表/编辑/删除、预览影响（受影响用户当前/预览范围）、按用户查看生效范围与可访问组织。
 - 受保护字段的列/控件按 `field_access` 隐藏：`PartnerListView`（电话/邮箱/税号）、`MaterialListView`（条码）、`InvoiceListView`（金额/派生金额/税号/发票号列与详情项，写入控件禁用）、`PaymentListView`（金额/派生金额/汇率/参考号列与详情，创建/核销入口按写/读权限控制）、`CreditNoteListView`（金额列/详情及抵用/退款入口）、`BalanceListView`（平均成本）、`TransactionListView`（单位成本/金额）、`CostAdjustmentListView`（调整总额与依赖平均成本的新建入口）、`CostReportView`（估值/COGS/对账/成本期间/期间明细列与汇总）、`TransferListView`/`StocktakeListView`（单位成本与金额/差异列）、`UserListView`（邮箱）。脱敏值 `"***"` 原样展示；读取非 `allow` 时新建/编辑/核销/抵用/退款等依赖精确金额的操作被禁用并给出原因提示，贷项单在权限刷新离开 `allow` 时关闭已打开的抵用/退款对话框；贷项单退款记录状态在金额不可读时使用中性“已核销”标签。
 - 路由/菜单新增 `system/permissions`、`system/permission-matrix`、`system/field-policies`、`system/data-scope`；权限矩阵路由/菜单允许 `system.role.read` 或 `system.permission.read`；`scripts/test/check-frontend.mjs` 增加检查项。
+- 异步竞态：字段策略/权限刷新导致金额读取权限丧失时，收付款核销/反核销与发票开票对话框关闭并禁用提交；数据范围预览与用户生效范围查询带请求序号并在输入/选择变化时丢弃过期响应、清空预览。
 
 ## 8. 错误与兼容性
 

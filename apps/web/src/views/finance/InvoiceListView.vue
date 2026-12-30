@@ -356,7 +356,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import { financeApi, type Invoice, type InvoiceDetail, type IssueInvoiceInput, type PaymentAllocationReversal } from '@mlf-erp/sdk'
@@ -489,7 +489,17 @@ function reversalVoucherCodes(reversal: PaymentAllocationReversal) {
   return codes.length > 0 ? codes.join('、') : '-'
 }
 
+watch(canIssueInvoice, (allowed) => {
+  if (!allowed) {
+    issueVisible.value = false
+  }
+})
+
 function openIssue(invoice: Invoice) {
+  if (!canIssueInvoice.value) {
+    ElMessage.warning('缺少开票所需的字段写权限，无法开票')
+    return
+  }
   issueInvoiceID.value = invoice.id
   Object.assign(issueForm, {
     vat_invoice_no: '',
@@ -502,6 +512,11 @@ function openIssue(invoice: Invoice) {
 }
 
 async function saveIssue() {
+  if (!canIssueInvoice.value) {
+    ElMessage.warning('缺少开票所需的字段写权限，无法开票')
+    issueVisible.value = false
+    return
+  }
   if (!issueForm.vat_invoice_no || !issueForm.vat_invoice_date) {
     ElMessage.warning('请填写发票号和开票日期')
     return
