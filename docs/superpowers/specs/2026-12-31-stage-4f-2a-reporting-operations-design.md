@@ -147,7 +147,7 @@
   - 201 返回 `ReportSchedule`（含服务端计算的 `next_run_at`）。
 - `GET /api/v1/report-schedules/:id`（`report.read`）：本人或超管，否则 404 `NOT_FOUND`。
 - `PUT /api/v1/report-schedules/:id`（`report.read` + `report.export`）：全量替换请求同 POST（`enabled` 缺省 true）；仅本人或超管（否则 404）；重名 409；重新计算 `next_run_at`（禁用 → null）。更新不影响已存在 pending/running 运行的快照。
-- `DELETE /api/v1/report-schedules/:id`（`report.read` + `report.export`）：仅本人或超管；删除前取出该方案所有运行 `storage_key`，数据库删除运行与方案（级联），随后 best-effort 删除存储文件；200 `{id}`。
+- `DELETE /api/v1/report-schedules/:id`（`report.read` + `report.export`）：仅本人或超管；事务内先 `FOR UPDATE` 锁定方案行再锁定该方案全部运行行（含尚未写入 storage_key 的 running/pending 运行，避免与 Worker 完成写入竞态），收集非空 `storage_key` 后级联删除运行与方案，提交后 best-effort 删除存储文件；被并发删除的运行在 Worker 完成更新时返回未找到，Worker 负责清理自己刚写入的文件；200 `{id}`。
 - `POST /api/v1/report-schedules/:id/run-now`（`report.read` + `report.export`）：仅本人或超管；以方案当前 `report_key/format/params` 快照插入 `trigger='manual'`、`status='pending'`、`scheduled_for=NULL` 的运行；不修改 `next_run_at`；即使方案 `enabled=false` 也允许；202 返回运行对象（`status:"pending"`）。
 - `GET /api/v1/report-schedules/:id/runs?page=&page_size=`（`report.read`）：仅本人或超管（否则 404）；分页（默认 page=1、page_size=20、范围 1–200，非法 400），按 `created_at DESC, id DESC`；返回 `{items:[ReportRun...], total, page, page_size}`。
 - `GET /api/v1/report-runs/:id/download`（`report.read` + `report.export`）：仅运行所有者或超管（否则 404）；要求 `status='succeeded'` 且文件存在，否则 404 `NOT_FOUND`（不泄露文件缺失细节）；成功直接返回文件二进制：`Content-Type=run.content_type`、`Content-Disposition: attachment; filename="<run.filename>"`、`Content-Length=run.size_bytes`，经 `fieldmw` 保留 `X-Permission-Version`；错误返回 JSON 信封。
