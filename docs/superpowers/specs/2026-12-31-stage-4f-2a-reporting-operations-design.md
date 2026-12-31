@@ -100,7 +100,7 @@
 | `last_run_at` | `timestamptz NULL`（最近一次入队 scheduled run 的时间） |
 | `created_at` / `updated_at` | `timestamptz NOT NULL DEFAULT now()` |
 
-约束/索引：`UNIQUE (tenant_id, owner_id, name)`；`INDEX (enabled, next_run_at)`（可加 `WHERE enabled`）；`INDEX (tenant_id, owner_id)`；`INDEX (tenant_id, report_key)`。检查约束保证 weekly 时 `day_of_week IS NOT NULL AND day_of_month IS NULL`、monthly 时 `day_of_month IS NOT NULL AND day_of_week IS NULL`、daily 时两者均为 NULL。
+约束/索引：`UNIQUE (tenant_id, owner_id, name)`；`UNIQUE (tenant_id, id)`（供运行表按租户复合外键引用）；`INDEX (enabled, next_run_at)`（可加 `WHERE enabled`）；`INDEX (tenant_id, owner_id)`；`INDEX (tenant_id, report_key)`。检查约束保证 weekly 时 `day_of_week IS NOT NULL AND day_of_month IS NULL`、monthly 时 `day_of_month IS NOT NULL AND day_of_week IS NULL`、daily 时两者均为 NULL。
 
 **`erp.report_schedule_runs`**
 
@@ -108,7 +108,7 @@
 |---|---|
 | `id` | `uuid PRIMARY KEY` |
 | `tenant_id` | `uuid NOT NULL REFERENCES erp.tenants(id)` |
-| `schedule_id` | `uuid NOT NULL REFERENCES erp.report_schedules(id) ON DELETE CASCADE` |
+| `schedule_id` | `uuid NOT NULL`；与 `tenant_id` 组成复合外键 `FOREIGN KEY (tenant_id, schedule_id) REFERENCES erp.report_schedules(tenant_id, id) ON DELETE CASCADE` |
 | `owner_id` | `uuid NOT NULL` |
 | `report_key` / `format` / `params` | 运行创建时快照（`text`/`text`/`jsonb`） |
 | `trigger` | `text NOT NULL CHECK (trigger IN ('scheduled','manual'))` |

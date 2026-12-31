@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS erp.report_schedules (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT report_schedules_owner_name_key UNIQUE (tenant_id, owner_id, name),
+    CONSTRAINT report_schedules_tenant_id_key UNIQUE (tenant_id, id),
     CONSTRAINT report_schedules_frequency_fields_check CHECK (
         (frequency = 'daily' AND day_of_week IS NULL AND day_of_month IS NULL) OR
         (frequency = 'weekly' AND day_of_week IS NOT NULL AND day_of_month IS NULL) OR
@@ -114,7 +115,7 @@ CREATE INDEX IF NOT EXISTS report_schedules_report_idx
 CREATE TABLE IF NOT EXISTS erp.report_schedule_runs (
     id uuid PRIMARY KEY,
     tenant_id uuid NOT NULL REFERENCES erp.tenants (id),
-    schedule_id uuid NOT NULL REFERENCES erp.report_schedules (id) ON DELETE CASCADE,
+    schedule_id uuid NOT NULL,
     owner_id uuid NOT NULL,
     report_key text NOT NULL,
     format text NOT NULL CHECK (format IN ('csv', 'xlsx')),
@@ -133,7 +134,9 @@ CREATE TABLE IF NOT EXISTS erp.report_schedule_runs (
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT report_schedule_runs_scheduled_for_check CHECK (
         (trigger = 'scheduled' AND scheduled_for IS NOT NULL) OR (trigger = 'manual' AND scheduled_for IS NULL)
-    )
+    ),
+    CONSTRAINT report_schedule_runs_schedule_fk FOREIGN KEY (tenant_id, schedule_id)
+        REFERENCES erp.report_schedules (tenant_id, id) ON DELETE CASCADE
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS report_schedule_runs_scheduled_key
@@ -505,7 +508,7 @@ git commit -m "feat(stage-4f-2a): add reporting operations domain types and next
 - `EnqueueDueSchedules(ctx, now, limit)`：
   - `tx := r.db.BeginTx(ctx, pgx.TxOptions{})`；defer Rollback。
   - `SELECT id::text, tenant_id::text, owner_id::text, report_key, format, params::text, frequency, hour, minute, day_of_week, day_of_month, next_run_at FROM erp.report_schedules WHERE enabled = true AND next_run_at IS NOT NULL AND next_run_at <= $1 ORDER BY next_run_at ASC, id ASC LIMIT $2 FOR UPDATE SKIP LOCKED`。
-  - 对每行：调用 `domain.NextRun(...)`（`now` 为参数；失败 return wrapped error 回滚）；插入 run（`uuid.NewString()`, trigger `scheduled`, scheduled_for=*oldNext, status pending, created_at=now）；更新 schedule `SET next_run_at=$newNext, last_run_at=$now, updated_at=$now WHERE tenant_id=$t AND id=$id`；统计插入数。commit 返回 count。
+  - 对每行：调用 `domain.NextRun(...)`（`now` 为参数；失败 return wrapped error 回滚）；插入 run（`uuid.NewString()`, trigger `scheduled`, scheduled_for=*oldNext, status pending, created_at=now），SQL 必须使用 `INSERT ... ON CONFLICT (schedule_id, scheduled_for) WHERE trigger = 'scheduled' DO NOTHING`（重复 scheduled_for 不阻塞同批其它方案，绝不因 23505 让批次回滚）；无论插入是否冲突仍更新 schedule `SET next_run_at=$newNext, last_run_at=$now, updated_at=$now WHERE tenant_id=$t AND id=$id`；仅统计实际插入数。commit 返回 count。
   - 注意参数顺序/大小写及 `day_of_week`/`day_of_month` null 扫描为 `*int`。
 - `ClaimPendingRuns(ctx, now, limit)`：tx 内 `SELECT ... FROM erp.report_schedule_runs WHERE status='pending' ORDER BY created_at ASC, id ASC LIMIT $1 FOR UPDATE SKIP LOCKED`；逐行 `UPDATE ... SET status='running', started_at=$now WHERE id=$id AND tenant_id=$tenant AND status='pending'`；将内存 run 的 Status/StartedAt 更新；commit 返回。使用相同 scanRun 列顺序。
 - `CompleteRunSuccess(ctx, runID, completion)`：`UPDATE erp.report_schedule_runs SET status='succeeded', storage_key=$2, filename=$3, content_type=$4, size_bytes=$5, row_count=$6, error_message=NULL, finished_at=$7 WHERE id=$1 AND status='running'`；rows 0 返回 ErrNotFound（或错误）。
