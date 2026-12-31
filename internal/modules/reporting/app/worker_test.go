@@ -21,6 +21,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/authmw"
 	"github.com/mlf-erp/mlf-erp/internal/platform/fieldperm"
 	"github.com/mlf-erp/mlf-erp/internal/platform/storage"
+	"github.com/mlf-erp/mlf-erp/internal/platform/tenant"
 )
 
 // workerTestSchedules implements domain.ScheduleRepository for worker tests.
@@ -51,12 +52,15 @@ type workerTestSchedules struct {
 
 	completeSuccessCalls      int
 	completeSuccessCtx        context.Context
+	completeSuccessCtxErr     error
 	completeSuccessRunID      string
 	completeSuccessCompletion domain.RunCompletion
 	completeSuccessErr        error
+	onCompleteSuccess         func()
 
 	completeFailureCalls      int
 	completeFailureCtx        context.Context
+	completeFailureCtxErr     error
 	completeFailureRunID      string
 	completeFailureMessage    string
 	completeFailureFinishedAt time.Time
@@ -64,6 +68,7 @@ type workerTestSchedules struct {
 
 	pruneCalls      int
 	pruneCtx        context.Context
+	pruneCtxErr     error
 	pruneTenant     string
 	pruneScheduleID string
 	pruneRetention  int
@@ -108,14 +113,19 @@ func (f *workerTestSchedules) ClaimPendingRuns(_ context.Context, now time.Time,
 func (f *workerTestSchedules) CompleteRunSuccess(ctx context.Context, runID string, completion domain.RunCompletion) error {
 	f.completeSuccessCalls++
 	f.completeSuccessCtx = ctx
+	f.completeSuccessCtxErr = ctx.Err()
 	f.completeSuccessRunID = runID
 	f.completeSuccessCompletion = completion
+	if f.onCompleteSuccess != nil {
+		f.onCompleteSuccess()
+	}
 	return f.completeSuccessErr
 }
 
 func (f *workerTestSchedules) CompleteRunFailure(ctx context.Context, runID, message string, finishedAt time.Time) error {
 	f.completeFailureCalls++
 	f.completeFailureCtx = ctx
+	f.completeFailureCtxErr = ctx.Err()
 	f.completeFailureRunID = runID
 	f.completeFailureMessage = message
 	f.completeFailureFinishedAt = finishedAt
@@ -125,6 +135,7 @@ func (f *workerTestSchedules) CompleteRunFailure(ctx context.Context, runID, mes
 func (f *workerTestSchedules) PruneRuns(ctx context.Context, tenantID, scheduleID string, retention int) ([]string, error) {
 	f.pruneCalls++
 	f.pruneCtx = ctx
+	f.pruneCtxErr = ctx.Err()
 	f.pruneTenant, f.pruneScheduleID, f.pruneRetention = tenantID, scheduleID, retention
 	if f.pruneErr != nil {
 		return nil, f.pruneErr
@@ -137,6 +148,7 @@ type fakeOwnerLoader struct {
 	tenantID string
 	userID   string
 	ctx      context.Context
+	ctxFn    func(parent context.Context) context.Context
 	err      error
 	onLoad   func()
 }
@@ -149,6 +161,9 @@ func (f *fakeOwnerLoader) LoadOwnerContext(ctx context.Context, tenantID, userID
 	}
 	if f.err != nil {
 		return ctx, f.err
+	}
+	if f.ctxFn != nil {
+		return f.ctxFn(ctx), nil
 	}
 	if f.ctx != nil {
 		return f.ctx, nil
@@ -190,9 +205,11 @@ type fakeWorkerStore struct {
 	putSize        int64
 	putContentType string
 	putErr         error
+	onPut          func()
 
 	deleteCalls   int
 	deleted       []string
+	deleteCtxs    []context.Context
 	deleteCtxErrs []error
 	deleteErrs    map[string]error
 	deleteDefault error
@@ -206,6 +223,9 @@ func (f *fakeWorkerStore) Put(ctx context.Context, key string, reader io.Reader,
 	f.putKey = key
 	f.putSize = size
 	f.putContentType = contentType
+	if f.onPut != nil {
+		f.onPut()
+	}
 	body, err := io.ReadAll(reader)
 	if err != nil {
 		return err
@@ -222,6 +242,7 @@ func (f *fakeWorkerStore) Get(context.Context, string) (io.ReadCloser, error) {
 func (f *fakeWorkerStore) Delete(ctx context.Context, key string) error {
 	f.deleteCalls++
 	f.deleted = append(f.deleted, key)
+	f.deleteCtxs = append(f.deleteCtxs, ctx)
 	f.deleteCtxErrs = append(f.deleteCtxErrs, ctx.Err())
 	if f.deleteErrs != nil {
 		if err, ok := f.deleteErrs[key]; ok && err != nil {
@@ -232,15 +253,17 @@ func (f *fakeWorkerStore) Delete(ctx context.Context, key string) error {
 }
 
 type fakeWorkerAudit struct {
-	calls int
-	ctx   context.Context
-	input systemapp.AuditInput
-	err   error
+	calls  int
+	ctx    context.Context
+	ctxErr error
+	input  systemapp.AuditInput
+	err    error
 }
 
 func (f *fakeWorkerAudit) Record(ctx context.Context, input systemapp.AuditInput) error {
 	f.calls++
 	f.ctx = ctx
+	f.ctxErr = ctx.Err()
 	f.input = input
 	return f.err
 }
@@ -256,6 +279,38 @@ func workerTestActor(perms ...string) auth.Actor {
 func workerOwnerContext(actor auth.Actor, access fieldperm.Access) context.Context {
 	ctx := auth.WithActor(context.Background(), actor)
 	return fieldperm.WithAccess(ctx, access)
+}
+
+// workerDerivedOwnerContext mirrors authmw.ResolveActorContext: the returned
+// context inherits parent cancellation and carries tenant/actor/field access.
+func workerDerivedOwnerContext(parent context.Context, actor auth.Actor, access fieldperm.Access) context.Context {
+	ctx := tenant.With(parent, tenant.Info{ID: actor.TenantID, OrgID: actor.OrgID})
+	ctx = auth.WithActor(ctx, actor)
+	return fieldperm.WithAccess(ctx, access)
+}
+
+func assertWorkerDetachedOwnerContext(t *testing.T, name string, ctx context.Context, callTimeErr error) {
+	t.Helper()
+	if ctx == nil {
+		t.Fatalf("%s context = nil, want detached context", name)
+	}
+	if callTimeErr != nil {
+		t.Fatalf("%s ctx.Err() at call time = %v, want non-canceled detached context", name, callTimeErr)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatalf("%s context has no deadline, want bounded detached context", name)
+	}
+	actor, ok := auth.ActorFrom(ctx)
+	if !ok || actor.UserID != "u1" || actor.TenantID != "t1" {
+		t.Fatalf("%s actor = %+v (ok=%v), want u1/t1 preserved", name, actor, ok)
+	}
+	if access, ok := fieldperm.AccessFrom(ctx); !ok || !access.Super() {
+		t.Fatalf("%s field access = %+v (ok=%v), want preserved allow-all fieldperm snapshot", name, access, ok)
+	}
+	info, ok := tenant.From(ctx)
+	if !ok || info.ID != "t1" {
+		t.Fatalf("%s tenant = %+v (ok=%v), want t1 preserved", name, info, ok)
+	}
 }
 
 func workerTestRun() *domain.ReportScheduleRun {
@@ -366,6 +421,9 @@ func TestWorkerTickRunsStepsInOrder(t *testing.T) {
 	}
 	if env.schedules.claimNow != wantNow || env.schedules.claimLimit != 4 {
 		t.Fatalf("claim now/limit = %v/%d, want %v/4", env.schedules.claimNow, env.schedules.claimLimit, wantNow)
+	}
+	if logs := env.logs.String(); !strings.Contains(logs, "claimed report runs") || !strings.Contains(logs, "count=1") {
+		t.Fatalf("logs = %q, want claimed report runs count=1", logs)
 	}
 }
 
@@ -1086,4 +1144,390 @@ func TestWorkerNilLoggerIsSafe(t *testing.T) {
 	if schedules.recoverCalls != 1 {
 		t.Fatalf("recover calls = %d, want 1", schedules.recoverCalls)
 	}
+}
+
+func TestWorkerExecuteRunCancellationLeavesRunRunning(t *testing.T) {
+	actor := workerTestActor("report.read", "report.export")
+	cases := []struct {
+		name         string
+		setup        func(env *workerTestEnv) (context.Context, context.CancelFunc)
+		wantLoader   int
+		wantExporter int
+		wantPut      int
+	}{
+		{
+			name: "parent context canceled before executeRun",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx, cancel
+			},
+		},
+		{
+			name: "during owner load with cancellation error",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.loader.onLoad = cancel
+				env.loader.err = fmt.Errorf("load owner: %w", context.Canceled)
+				return ctx, cancel
+			},
+			wantLoader: 1,
+		},
+		{
+			name: "during owner load with canceled parent and successful load",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.loader.onLoad = cancel
+				env.loader.ctx = workerOwnerContext(actor, fieldperm.AllowAll())
+				return ctx, cancel
+			},
+			wantLoader: 1,
+		},
+		{
+			name: "during export with cancellation error",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+					cancel()
+					return nil, fmt.Errorf("export %s: %w", key, context.Canceled)
+				}
+				return ctx, cancel
+			},
+			wantLoader: 1, wantExporter: 1,
+		},
+		{
+			name: "during export with canceled parent and non-cancellation error",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+					cancel()
+					return nil, errors.New("driver aborted")
+				}
+				return ctx, cancel
+			},
+			wantLoader: 1, wantExporter: 1,
+		},
+		{
+			name: "during export with deadline exceeded error",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.exporter.err = fmt.Errorf("query: %w", context.DeadlineExceeded)
+				return ctx, cancel
+			},
+			wantLoader: 1, wantExporter: 1,
+		},
+		{
+			name: "during storage put with cancellation error",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.store.onPut = cancel
+				env.store.putErr = fmt.Errorf("write: %w", context.Canceled)
+				return ctx, cancel
+			},
+			wantLoader: 1, wantExporter: 1, wantPut: 1,
+		},
+		{
+			name: "during storage put with canceled parent and non-cancellation error",
+			setup: func(env *workerTestEnv) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				env.store.onPut = cancel
+				env.store.putErr = errors.New("disk full")
+				return ctx, cancel
+			},
+			wantLoader: 1, wantExporter: 1, wantPut: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newWorkerTestEnv(t)
+			ctx, cancel := tc.setup(env)
+			defer cancel()
+			env.worker.executeRun(ctx, env.run)
+
+			if env.loader.calls != tc.wantLoader || env.exporter.calls != tc.wantExporter || env.store.putCalls != tc.wantPut {
+				t.Fatalf("calls loader=%d exporter=%d put=%d, want %d/%d/%d",
+					env.loader.calls, env.exporter.calls, env.store.putCalls,
+					tc.wantLoader, tc.wantExporter, tc.wantPut)
+			}
+			if env.schedules.completeFailureCalls != 0 {
+				t.Fatalf("CompleteRunFailure calls = %d (message %q), want 0 on shutdown cancellation",
+					env.schedules.completeFailureCalls, env.schedules.completeFailureMessage)
+			}
+			if env.schedules.completeSuccessCalls != 0 {
+				t.Fatalf("CompleteRunSuccess calls = %d, want 0 on shutdown cancellation", env.schedules.completeSuccessCalls)
+			}
+			if env.store.deleteCalls != 0 || env.audit.calls != 0 || env.schedules.pruneCalls != 0 {
+				t.Fatalf("delete=%d audit=%d prune=%d, want 0/0/0",
+					env.store.deleteCalls, env.audit.calls, env.schedules.pruneCalls)
+			}
+			if env.run.Status != domain.RunRunning {
+				t.Fatalf("run status = %q, want running for stale recovery", env.run.Status)
+			}
+			logs := env.logs.String()
+			if !strings.Contains(logs, "interrupted") {
+				t.Fatalf("logs = %q, want interruption log", logs)
+			}
+			for _, misleading := range []string{
+				"owner unavailable or inactive",
+				"owner permission load failed",
+				"owner lacks report permission",
+				"report not found",
+				"invalid report params",
+				"export failed",
+				"storage write failed",
+				"report export run failed",
+			} {
+				if strings.Contains(logs, misleading) {
+					t.Fatalf("logs = %q, must not contain misleading failure %q", logs, misleading)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerTickStopsMidBatchWhenContextCanceled(t *testing.T) {
+	env := newWorkerTestEnv(t)
+	run1 := workerTestRun()
+	run2 := workerTestRun()
+	run2.ID = "run-2"
+	run1.ReportKey = "report-one"
+	env.schedules.claimRuns = []*domain.ReportScheduleRun{run1, run2}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+		if key == "report-one" {
+			cancel()
+			return nil, context.Canceled
+		}
+		return workerTestExportFile(), nil
+	}
+
+	if err := env.worker.Tick(ctx); err != nil {
+		t.Fatalf("Tick error = %v, want nil", err)
+	}
+	if env.loader.calls != 1 || env.exporter.calls != 1 {
+		t.Fatalf("loader calls=%d exporter calls=%d, want 1/1 (second claimed run must stay untouched)",
+			env.loader.calls, env.exporter.calls)
+	}
+	if env.schedules.completeSuccessCalls != 0 || env.schedules.completeFailureCalls != 0 {
+		t.Fatalf("complete success/failure calls = %d/%d, want 0/0",
+			env.schedules.completeSuccessCalls, env.schedules.completeFailureCalls)
+	}
+	if env.store.putCalls != 0 || env.audit.calls != 0 || env.schedules.pruneCalls != 0 {
+		t.Fatalf("put=%d audit=%d prune=%d, want 0/0/0", env.store.putCalls, env.audit.calls, env.schedules.pruneCalls)
+	}
+	if run1.Status != domain.RunRunning || run2.Status != domain.RunRunning {
+		t.Fatalf("run statuses = %q/%q, want both running for stale recovery", run1.Status, run2.Status)
+	}
+}
+
+func TestWorkerTickWithAlreadyCanceledContextSkipsClaimedRuns(t *testing.T) {
+	env := newWorkerTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := env.worker.Tick(ctx); err != nil {
+		t.Fatalf("Tick error = %v, want nil", err)
+	}
+	if env.loader.calls != 0 || env.exporter.calls != 0 || env.store.putCalls != 0 {
+		t.Fatalf("loader=%d exporter=%d put=%d, want 0/0/0", env.loader.calls, env.exporter.calls, env.store.putCalls)
+	}
+	if env.schedules.completeSuccessCalls != 0 || env.schedules.completeFailureCalls != 0 {
+		t.Fatalf("complete success/failure calls = %d/%d, want 0/0",
+			env.schedules.completeSuccessCalls, env.schedules.completeFailureCalls)
+	}
+	if !strings.Contains(env.logs.String(), "interrupted") {
+		t.Fatalf("logs = %q, want tick interruption log", env.logs.String())
+	}
+}
+
+func TestWorkerExecuteRunSuccessUsesDetachedContextAfterCancel(t *testing.T) {
+	actor := workerTestActor("report.read", "report.export")
+	access := fieldperm.AllowAll()
+
+	newEnv := func(t *testing.T) (*workerTestEnv, context.Context, context.CancelFunc) {
+		t.Helper()
+		env := newWorkerTestEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		env.loader.ctx = nil
+		env.loader.ctxFn = func(parent context.Context) context.Context {
+			return workerDerivedOwnerContext(parent, actor, access)
+		}
+		env.schedules.pruneKeys = []string{"", "pruned-1", "pruned-2"}
+		return env, ctx, cancel
+	}
+	assertDetachedSuccess := func(t *testing.T, env *workerTestEnv, ctx context.Context) {
+		t.Helper()
+		if ctx.Err() == nil {
+			t.Fatal("test setup: parent context was not canceled")
+		}
+		if env.schedules.completeSuccessCalls != 1 || env.schedules.completeFailureCalls != 0 {
+			t.Fatalf("complete success/failure calls = %d/%d, want 1/0",
+				env.schedules.completeSuccessCalls, env.schedules.completeFailureCalls)
+		}
+		if env.schedules.completeSuccessRunID != "run-1" {
+			t.Fatalf("complete success runID = %q, want run-1", env.schedules.completeSuccessRunID)
+		}
+		assertWorkerDetachedOwnerContext(t, "CompleteRunSuccess", env.schedules.completeSuccessCtx, env.schedules.completeSuccessCtxErr)
+		if env.audit.calls != 1 || env.audit.input.Action != "report.export" {
+			t.Fatalf("audit calls=%d action=%q, want 1/report.export", env.audit.calls, env.audit.input.Action)
+		}
+		assertWorkerDetachedOwnerContext(t, "Audit.Record", env.audit.ctx, env.audit.ctxErr)
+		if env.schedules.pruneCalls != 1 {
+			t.Fatalf("prune calls = %d, want 1", env.schedules.pruneCalls)
+		}
+		assertWorkerDetachedOwnerContext(t, "PruneRuns", env.schedules.pruneCtx, env.schedules.pruneCtxErr)
+		wantDeleted := []string{"pruned-1", "pruned-2"}
+		if !reflect.DeepEqual(env.store.deleted, wantDeleted) {
+			t.Fatalf("store deleted = %v, want %v", env.store.deleted, wantDeleted)
+		}
+		for i, deleteCtx := range env.store.deleteCtxs {
+			assertWorkerDetachedOwnerContext(t, fmt.Sprintf("Storage.Delete[%d]", i), deleteCtx, env.store.deleteCtxErrs[i])
+		}
+	}
+
+	t.Run("exporter cancels parent and returns success", func(t *testing.T) {
+		env, ctx, cancel := newEnv(t)
+		defer cancel()
+		env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+			cancel()
+			return workerTestExportFile(), nil
+		}
+		if err := env.worker.Tick(ctx); err != nil {
+			t.Fatalf("Tick error = %v, want nil", err)
+		}
+		assertDetachedSuccess(t, env, ctx)
+	})
+
+	t.Run("parent canceled during CompleteRunSuccess", func(t *testing.T) {
+		env, ctx, cancel := newEnv(t)
+		defer cancel()
+		env.schedules.onCompleteSuccess = cancel
+		if err := env.worker.Tick(ctx); err != nil {
+			t.Fatalf("Tick error = %v, want nil", err)
+		}
+		assertDetachedSuccess(t, env, ctx)
+	})
+
+	t.Run("parent canceled during storage put before completion", func(t *testing.T) {
+		env, ctx, cancel := newEnv(t)
+		defer cancel()
+		env.store.onPut = cancel
+		if err := env.worker.Tick(ctx); err != nil {
+			t.Fatalf("Tick error = %v, want nil", err)
+		}
+		assertDetachedSuccess(t, env, ctx)
+	})
+
+	t.Run("audit failure with canceled parent still completes prune", func(t *testing.T) {
+		env, ctx, cancel := newEnv(t)
+		defer cancel()
+		env.audit.err = errors.New("audit down")
+		env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+			cancel()
+			return workerTestExportFile(), nil
+		}
+		if err := env.worker.Tick(ctx); err != nil {
+			t.Fatalf("Tick error = %v, want nil", err)
+		}
+		assertDetachedSuccess(t, env, ctx)
+		if !strings.Contains(env.logs.String(), "audit down") {
+			t.Fatalf("logs = %q, want audit failure logged", env.logs.String())
+		}
+	})
+
+	t.Run("prune failure with canceled parent only logs", func(t *testing.T) {
+		env, ctx, cancel := newEnv(t)
+		defer cancel()
+		env.schedules.pruneErr = errors.New("prune down")
+		env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+			cancel()
+			return workerTestExportFile(), nil
+		}
+		if err := env.worker.Tick(ctx); err != nil {
+			t.Fatalf("Tick error = %v, want nil", err)
+		}
+		if ctx.Err() == nil {
+			t.Fatal("test setup: parent context was not canceled")
+		}
+		if env.schedules.completeSuccessCalls != 1 || env.schedules.completeFailureCalls != 0 {
+			t.Fatalf("complete success/failure calls = %d/%d, want 1/0",
+				env.schedules.completeSuccessCalls, env.schedules.completeFailureCalls)
+		}
+		assertWorkerDetachedOwnerContext(t, "CompleteRunSuccess", env.schedules.completeSuccessCtx, env.schedules.completeSuccessCtxErr)
+		if env.audit.calls != 1 {
+			t.Fatalf("audit calls = %d, want 1", env.audit.calls)
+		}
+		assertWorkerDetachedOwnerContext(t, "Audit.Record", env.audit.ctx, env.audit.ctxErr)
+		if env.schedules.pruneCalls != 1 {
+			t.Fatalf("prune calls = %d, want 1", env.schedules.pruneCalls)
+		}
+		assertWorkerDetachedOwnerContext(t, "PruneRuns", env.schedules.pruneCtx, env.schedules.pruneCtxErr)
+		if env.store.deleteCalls != 0 {
+			t.Fatalf("store delete calls = %d, want 0", env.store.deleteCalls)
+		}
+		if !strings.Contains(env.logs.String(), "prune down") {
+			t.Fatalf("logs = %q, want prune failure logged", env.logs.String())
+		}
+	})
+}
+
+func TestWorkerCompleteRunSuccessFailureCleanupUsesDetachedContext(t *testing.T) {
+	actor := workerTestActor("report.read", "report.export")
+	access := fieldperm.AllowAll()
+	env := newWorkerTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.loader.ctx = nil
+	env.loader.ctxFn = func(parent context.Context) context.Context {
+		return workerDerivedOwnerContext(parent, actor, access)
+	}
+	env.exporter.exportFn = func(key, format string) (*ExportFile, error) {
+		cancel()
+		return workerTestExportFile(), nil
+	}
+	env.schedules.completeSuccessErr = fmt.Errorf("%w: run removed", domain.ErrNotFound)
+
+	if err := env.worker.Tick(ctx); err != nil {
+		t.Fatalf("Tick error = %v, want nil", err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("test setup: parent context was not canceled")
+	}
+	if env.schedules.completeSuccessCalls != 1 || env.schedules.completeFailureCalls != 0 {
+		t.Fatalf("complete success/failure calls = %d/%d, want 1/0",
+			env.schedules.completeSuccessCalls, env.schedules.completeFailureCalls)
+	}
+	assertWorkerDetachedOwnerContext(t, "CompleteRunSuccess", env.schedules.completeSuccessCtx, env.schedules.completeSuccessCtxErr)
+	if env.audit.calls != 0 || env.schedules.pruneCalls != 0 {
+		t.Fatalf("audit calls=%d prune calls=%d, want 0/0 after completion failure",
+			env.audit.calls, env.schedules.pruneCalls)
+	}
+	wantKey := "tenant/t1/reports/sched-1/run-1.csv"
+	if env.store.deleteCalls != 1 || !reflect.DeepEqual(env.store.deleted, []string{wantKey}) {
+		t.Fatalf("store deleted = %v (calls=%d), want [%s]", env.store.deleted, env.store.deleteCalls, wantKey)
+	}
+	assertWorkerDetachedOwnerContext(t, "cleanup Storage.Delete", env.store.deleteCtxs[0], env.store.deleteCtxErrs[0])
+}
+
+func TestWorkerFailRunUsesDetachedContext(t *testing.T) {
+	env := newWorkerTestEnv(t)
+	actor := workerTestActor("report.read", "report.export")
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx = workerDerivedOwnerContext(ctx, actor, fieldperm.AllowAll())
+	cancel()
+
+	env.worker.failRun(ctx, env.run, "owner lacks report permission")
+
+	if env.schedules.completeFailureCalls != 1 || env.schedules.completeFailureRunID != "run-1" ||
+		env.schedules.completeFailureMessage != "owner lacks report permission" {
+		t.Fatalf("complete failure calls=%d run=%q message=%q, want 1/run-1/owner lacks report permission",
+			env.schedules.completeFailureCalls, env.schedules.completeFailureRunID, env.schedules.completeFailureMessage)
+	}
+	if env.schedules.completeFailureFinishedAt.Location() != time.UTC ||
+		!env.schedules.completeFailureFinishedAt.Equal(workerTestNow()) {
+		t.Fatalf("failure finished_at = %v, want %v UTC", env.schedules.completeFailureFinishedAt, workerTestNow())
+	}
+	assertWorkerDetachedOwnerContext(t, "CompleteRunFailure", env.schedules.completeFailureCtx, env.schedules.completeFailureCtxErr)
 }
