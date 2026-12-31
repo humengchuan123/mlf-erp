@@ -188,6 +188,26 @@ WHERE tenant_id = $1 AND id = $2`,
 	return r.FindByID(ctx, schedule.TenantID, schedule.ID)
 }
 
+// scanStorageKeys collects non-empty storage keys from a single-column key
+// query and closes rows.
+func scanStorageKeys(rows pgx.Rows) ([]string, error) {
+	defer rows.Close()
+	keys := make([]string, 0)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		if key != "" {
+			keys = append(keys, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
 func (r *ScheduleRepository) Delete(ctx context.Context, tenantID, id string) ([]string, error) {
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -195,29 +215,33 @@ func (r *ScheduleRepository) Delete(ctx context.Context, tenantID, id string) ([
 	}
 	defer tx.Rollback(ctx)
 
+	// Lock the schedule row first, then all of its runs, so concurrent
+	// enqueue, claim and completion updates serialize with deletion. Locking
+	// every run (not only rows that already have a storage_key) makes an
+	// in-flight CompleteRunSuccess wait and exposes its new storage key,
+	// preventing an orphaned file after the schedule cascade commits.
+	var locked int
+	err = tx.QueryRow(ctx, `
+SELECT 1 FROM erp.report_schedules WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock report schedule: %w", err)
+	}
+
 	rows, err := tx.Query(ctx, `
 SELECT COALESCE(storage_key, '')
 FROM erp.report_schedule_runs
-WHERE tenant_id = $1 AND schedule_id = $2 AND storage_key IS NOT NULL`, tenantID, id)
+WHERE tenant_id = $1 AND schedule_id = $2
+FOR UPDATE`, tenantID, id)
 	if err != nil {
-		return nil, fmt.Errorf("list report schedule run storage keys: %w", err)
+		return nil, fmt.Errorf("lock report schedule run storage keys: %w", err)
 	}
-	keys := make([]string, 0)
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan report schedule run storage key: %w", err)
-		}
-		if key != "" {
-			keys = append(keys, key)
-		}
+	keys, err := scanStorageKeys(rows)
+	if err != nil {
+		return nil, fmt.Errorf("scan report schedule run storage keys: %w", err)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, fmt.Errorf("iterate report schedule run storage keys: %w", err)
-	}
-	rows.Close()
 
 	tag, err := tx.Exec(ctx, `DELETE FROM erp.report_schedules WHERE tenant_id = $1 AND id = $2`, tenantID, id)
 	if err != nil {
@@ -265,33 +289,47 @@ INSERT INTO erp.report_schedule_runs (
 }
 
 func (r *ScheduleRepository) ListRuns(ctx context.Context, tenantID, scheduleID string, offset, limit int) ([]*domain.ReportScheduleRun, int, error) {
+	// Count and page share one read-only snapshot so totals stay consistent
+	// with the returned items while workers update runs.
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin list report schedule runs: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
 	var total int
-	if err := r.db.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 SELECT count(*)::int
 FROM erp.report_schedule_runs
 WHERE tenant_id = $1 AND schedule_id = $2`, tenantID, scheduleID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count report schedule runs: %w", err)
 	}
 
-	rows, err := r.db.Query(ctx, runSelectSQL+`
+	rows, err := tx.Query(ctx, runSelectSQL+`
 WHERE r.tenant_id = $1 AND r.schedule_id = $2
 ORDER BY r.created_at DESC, r.id DESC
 LIMIT $3 OFFSET $4`, tenantID, scheduleID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list report schedule runs: %w", err)
 	}
-	defer rows.Close()
 
 	runs := make([]*domain.ReportScheduleRun, 0)
 	for rows.Next() {
 		run, err := scanRun(rows)
 		if err != nil {
+			rows.Close()
 			return nil, 0, fmt.Errorf("scan report schedule run: %w", err)
 		}
 		runs = append(runs, run)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, 0, fmt.Errorf("iterate report schedule runs: %w", err)
+	}
+	rows.Close()
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, fmt.Errorf("commit list report schedule runs: %w", err)
 	}
 	return runs, total, nil
 }
@@ -524,20 +562,9 @@ RETURNING COALESCE(r.storage_key, '')`, tenantID, scheduleID, retention)
 	if err != nil {
 		return nil, fmt.Errorf("prune report schedule runs: %w", err)
 	}
-	defer rows.Close()
-
-	keys := make([]string, 0)
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, fmt.Errorf("scan pruned report run storage key: %w", err)
-		}
-		if key != "" {
-			keys = append(keys, key)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate pruned report run storage keys: %w", err)
+	keys, err := scanStorageKeys(rows)
+	if err != nil {
+		return nil, fmt.Errorf("scan pruned report run storage keys: %w", err)
 	}
 	return keys, nil
 }
