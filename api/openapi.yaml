@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.13.0
+  version: 1.14.0
   description: |
     MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B + Stage 4D-1 + Stage 4D-2 + Stage 4E + Stage 4F-1 API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
@@ -67,6 +67,19 @@ info:
     `Content-Disposition` and `X-Permission-Version` headers; exceeding 50,000 data rows
     returns HTTP 400 `REPORT_EXPORT_TOO_LARGE` in the standard JSON `ApiResponse` envelope.
     Successful exports are audited as `report.export`.
+    Stage 4F-2A adds reporting operations: saved report views under `/report-views`,
+    fixed-frequency (daily/weekly/monthly, UTC) export schedules and runs under
+    `/report-schedules` (including `run-now`, run history, and authenticated binary
+    downloads under `/report-runs/{id}/download`), and the permission/field/scope-aware
+    `/dashboard/summary` endpoint. `POST /report-schedules` and
+    `POST /report-schedules/{id}/run-now` are protected by `Idempotency-Key`. A separate
+    `cmd/worker` process claims due schedules/pending runs and writes exports to local
+    storage configured by `REPORT_STORAGE_DIR`, `REPORT_WORKER_INTERVAL`,
+    `REPORT_WORKER_BATCH_SIZE`, `REPORT_RUN_RETENTION`, and `REPORT_RUN_STALE_AFTER`.
+    No new permission codes are added; endpoints reuse `report.read`, `report.export`,
+    and existing module read permissions. Dashboard protected amounts omit keys when
+    denied and return `"***"` when masked; sections without module read permission
+    are returned as `null`.
 servers:
   - url: /api/v1
 security:
@@ -5228,6 +5241,648 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
+  /report-views:
+    get:
+      summary: List saved report views
+      description: |
+        Requires `report.read`. Returns the current user's own views plus shared views from
+        the same tenant (super administrators receive all tenant views). Optional `report_key`
+        filters the list; an unknown report key returns an empty list rather than 404.
+        Sorted by `report_key ASC, is_owner DESC, name ASC, id ASC`.
+      parameters:
+        - in: query
+          name: report_key
+          required: false
+          description: Optional report key filter.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [items]
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/ReportView'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Create a saved report view
+      description: |
+        Requires `report.read`. Validates the name, report key and params (params may only
+        contain declared report parameters; `page`/`page_size` and unknown keys are rejected
+        with HTTP 400) and stores only explicitly supplied normalized parameters. A duplicate
+        name for the same owner and report key returns HTTP 409 `CONFLICT`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportViewInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportView'
+        '400':
+          description: Invalid name, report_key, params, or request body (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: Duplicate view name for the same owner and report key (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-views/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    put:
+      summary: Update a saved report view
+      description: |
+        Requires `report.read`. Full replacement of name, report key, params and sharing flag.
+        Only the owner or a super administrator may update the view; invisible or missing
+        views return HTTP 404 `NOT_FOUND`, while another user's visible shared view returns
+        HTTP 403 `FORBIDDEN`. Duplicate names return HTTP 409 `CONFLICT`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportViewInput'
+      responses:
+        '200':
+          description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportView'
+        '400':
+          description: Invalid id, name, report_key, params, or request body (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: View belongs to another user and is shared (`FORBIDDEN`), or missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: View not found or not visible (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: Duplicate view name for the same owner and report key (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      summary: Delete a saved report view
+      description: |
+        Requires `report.read`. Only the owner or a super administrator may delete the view;
+        invisible or missing views return HTTP 404 `NOT_FOUND`, and another user's visible
+        shared view returns HTTP 403 `FORBIDDEN`.
+      responses:
+        '200':
+          description: Deleted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [id]
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: View belongs to another user and is shared (`FORBIDDEN`), or missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: View not found or not visible (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-schedules:
+    get:
+      summary: List report export schedules
+      description: |
+        Requires `report.read`. Regular users receive only their own schedules; super
+        administrators receive all schedules in the tenant. Sorted by `created_at DESC, id DESC`.
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [items]
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/ReportSchedule'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    post:
+      summary: Create a report export schedule
+      description: |
+        Requires `report.read` and `report.export`. Creates a fixed-frequency UTC export
+        schedule and computes `next_run_at` (or null when disabled). Format must be `csv` or
+        `xlsx`; frequency must be `daily`, `weekly` (with `day_of_week` 1-7) or `monthly`
+        (with `day_of_month` 1-28). Duplicate names for the same owner return HTTP 409
+        `CONFLICT`. Idempotency is enforced via `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportScheduleInput'
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportSchedule'
+        '400':
+          description: Invalid name, report_key, params, format, frequency, hour, minute, day field, or request body (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read or report.export permission (`FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: Duplicate schedule name for the same owner (`CONFLICT`), or idempotency key reuse conflict (`IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS`, `IDEMPOTENCY_RESPONSE_UNAVAILABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-schedules/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get a report export schedule
+      description: Requires `report.read`. Only the owner or a super administrator may read the schedule; otherwise HTTP 404 `NOT_FOUND`.
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportSchedule'
+        '400':
+          description: Invalid id (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Schedule not found or not owned by the actor (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    put:
+      summary: Update a report export schedule
+      description: |
+        Requires `report.read` and `report.export`. Full replacement of the schedule
+        definition; only the owner or a super administrator may update it (otherwise HTTP
+        404 `NOT_FOUND`). Recomputes `next_run_at` (null when disabled) and does not alter
+        snapshots of existing pending or running runs. Duplicate names return HTTP 409
+        `CONFLICT`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportScheduleInput'
+      responses:
+        '200':
+          description: Updated
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportSchedule'
+        '400':
+          description: Invalid id or schedule input (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read or report.export permission (`FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Schedule not found or not owned by the actor (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: Duplicate schedule name for the same owner (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+    delete:
+      summary: Delete a report export schedule
+      description: |
+        Requires `report.read` and `report.export`. Only the owner or a super administrator
+        may delete the schedule (otherwise HTTP 404 `NOT_FOUND`). The schedule and all of its
+        runs are deleted together and stored export files are removed best-effort.
+      responses:
+        '200':
+          description: Deleted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [id]
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+        '400':
+          description: Invalid id (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read or report.export permission (`FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Schedule not found or not owned by the actor (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-schedules/{id}/run-now:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Trigger a manual report export run
+      description: |
+        Requires `report.read` and `report.export`. Inserts a `manual` trigger run with
+        `status: pending` snapshotting the schedule's current report key, format and params,
+        without changing `next_run_at`. Allowed even when the schedule is disabled. The
+        worker executes the run asynchronously. Idempotency is enforced via
+        `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Accepted
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportScheduleRun'
+        '400':
+          description: Invalid id (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read or report.export permission (`FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Schedule not found or not owned by the actor (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '409':
+          description: Idempotency key reuse conflict (`IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS`, `IDEMPOTENCY_RESPONSE_UNAVAILABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-schedules/{id}/runs:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: List runs for a report export schedule
+      description: |
+        Requires `report.read`. Only the schedule owner or a super administrator may list
+        runs (otherwise HTTP 404 `NOT_FOUND`). Sorted by `created_at DESC, id DESC`.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportScheduleRunList'
+        '400':
+          description: Invalid id or pagination parameter (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Schedule not found or not owned by the actor (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-runs/{id}/download:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Download a succeeded report export run
+      description: |
+        Requires `report.read` and `report.export`. Only the run owner or a super
+        administrator may download the file (otherwise HTTP 404 `NOT_FOUND`). The run must
+        be `succeeded` and its stored file must exist; otherwise HTTP 404 `NOT_FOUND` is
+        returned without leaking whether the database row or the file is missing. Success
+        streams the export binary with the run's content type, `Content-Disposition`, and
+        `X-Permission-Version`.
+      responses:
+        '200':
+          description: Report export file binary
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+            Content-Disposition:
+              description: Attachment filename from the completed run.
+              schema:
+                type: string
+            Content-Length:
+              description: File size in bytes when known.
+              schema:
+                type: integer
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read or report.export permission (`FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Run not found, not owned, not succeeded, or file unavailable (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /dashboard/summary:
+    get:
+      summary: Get the permission-aware dashboard summary
+      description: |
+        Requires authentication only; no new permission code is added. Each section is
+        returned only when the actor holds the corresponding module read permission
+        (`sales.order.read`, `purchase.order.read`, `inventory.balance.read`,
+        `inventory.alert.read`, `finance.invoice.read`, `finance.payment.read`), otherwise
+        the section is `null`. Queries apply the actor's data scope and protected amounts
+        are omitted when denied or returned as `"***"` when masked; finance keys are
+        omitted when the actor lacks permission for that finance module.
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/DashboardSummary'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -9782,3 +10437,322 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ReportOptionItem'
+    ReportView:
+      type: object
+      required: [id, owner_id, owner_name, name, report_key, params, is_shared, is_owner, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        owner_name:
+          type: string
+          description: Display name of the view owner; empty string when the user is missing.
+        name:
+          type: string
+        report_key:
+          type: string
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: Normalized explicitly supplied report parameters; empty object when none.
+        is_shared:
+          type: boolean
+        is_owner:
+          type: boolean
+          description: True when `owner_id` equals the current actor's user ID.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ReportViewInput:
+      type: object
+      required: [name, report_key]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        report_key:
+          type: string
+          description: Must exist in the report catalog.
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: Optional declared report parameters; page, page_size and unknown keys are rejected.
+        is_shared:
+          type: boolean
+          default: false
+    ReportSchedule:
+      type: object
+      required: [id, owner_id, owner_name, name, report_key, params, format, frequency, hour, minute, day_of_week, day_of_month, enabled, next_run_at, last_run_at, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        owner_name:
+          type: string
+          description: Display name of the schedule owner; empty string when the user is missing.
+        name:
+          type: string
+        report_key:
+          type: string
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: Normalized explicitly supplied report parameters; empty object when none.
+        format:
+          type: string
+          enum: [csv, xlsx]
+        frequency:
+          type: string
+          enum: [daily, weekly, monthly]
+        hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+        minute:
+          type: integer
+          minimum: 0
+          maximum: 59
+        day_of_week:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 7
+          description: ISO weekday (1=Monday..7=Sunday) for weekly schedules; null otherwise.
+        day_of_month:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 28
+          description: Day of month for monthly schedules; null otherwise.
+        enabled:
+          type: boolean
+        next_run_at:
+          type: [string, 'null']
+          format: date-time
+          description: Next UTC run time; null when disabled.
+        last_run_at:
+          type: [string, 'null']
+          format: date-time
+          description: Time the schedule last enqueued a scheduled run; null when never run.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ReportScheduleInput:
+      type: object
+      required: [name, report_key, format, frequency, hour, minute]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        report_key:
+          type: string
+          description: Must exist in the report catalog.
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: Optional declared report parameters; page, page_size and unknown keys are rejected.
+        format:
+          type: string
+          enum: [csv, xlsx]
+        frequency:
+          type: string
+          enum: [daily, weekly, monthly]
+        hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+        minute:
+          type: integer
+          minimum: 0
+          maximum: 59
+        day_of_week:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 7
+          description: Required for weekly schedules (1=Monday..7=Sunday); must be omitted or null otherwise.
+        day_of_month:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 28
+          description: Required for monthly schedules; must be omitted or null otherwise.
+        enabled:
+          type: boolean
+          default: true
+    ReportScheduleRun:
+      type: object
+      required: [id, schedule_id, owner_id, report_key, format, params, trigger, status, scheduled_for, started_at, finished_at, row_count, size_bytes, filename, content_type, error_message, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        schedule_id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        report_key:
+          type: string
+        format:
+          type: string
+          enum: [csv, xlsx]
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: Parameter snapshot captured when the run was created.
+        trigger:
+          type: string
+          enum: [scheduled, manual]
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed]
+        scheduled_for:
+          type: [string, 'null']
+          format: date-time
+          description: Scheduled next_run_at for scheduled runs; null for manual runs.
+        started_at:
+          type: [string, 'null']
+          format: date-time
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+        row_count:
+          type: [integer, 'null']
+        size_bytes:
+          type: [integer, 'null']
+          format: int64
+        filename:
+          type: [string, 'null']
+        content_type:
+          type: [string, 'null']
+        error_message:
+          type: [string, 'null']
+          description: Sanitized failure reason; null unless the run failed.
+        created_at:
+          type: string
+          format: date-time
+    ReportScheduleRunList:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportScheduleRun'
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+    SalesOrderMetric:
+      type: object
+      required: [count, base_total]
+      properties:
+        count:
+          type: integer
+          description: Non-cancelled sales orders with order_date in the current UTC month.
+        base_total:
+          type: string
+          description: Sum of base_total_amount rounded to 4 decimal places.
+    PurchaseOrderMetric:
+      type: object
+      required: [count, base_total]
+      properties:
+        count:
+          type: integer
+          description: Non-cancelled purchase orders with order_date in the current UTC month.
+        base_total:
+          type: string
+          description: Sum of base_total_amount rounded to 4 decimal places.
+    InventoryMetric:
+      type: object
+      required: [material_count]
+      properties:
+        material_count:
+          type: integer
+          description: Distinct materials with on_hand greater than zero.
+        total_value:
+          type: string
+          description: Inventory value rounded to 4 decimal places; omitted when denied by field permission, `"***"` when masked.
+    InventoryAlertMetric:
+      type: object
+      required: [open_count]
+      properties:
+        open_count:
+          type: integer
+          description: Active inventory stock alerts.
+    FinanceMetric:
+      type: object
+      description: Finance keys are only present for modules the actor may read; keys are omitted when denied by field permission, and protected amounts are `"***"` when masked.
+      properties:
+        ar_outstanding:
+          type: string
+          description: Outstanding receivable balance (finance.invoice.read, protected by finance.invoice.total_amount).
+        ap_outstanding:
+          type: string
+          description: Outstanding payable balance (finance.invoice.read, protected by finance.invoice.total_amount).
+        receipt_count:
+          type: integer
+          description: Count of receipt payments in the current UTC month (finance.payment.read).
+        receipts_base:
+          type: string
+          description: Sum of receipt base amounts rounded to 4 decimal places (finance.payment.read, protected by finance.payment.amount).
+        payment_count:
+          type: integer
+          description: Count of payment disbursements in the current UTC month (finance.payment.read).
+        payments_base:
+          type: string
+          description: Sum of payment base amounts rounded to 4 decimal places (finance.payment.read, protected by finance.payment.amount).
+    DashboardSummary:
+      type: object
+      required: [generated_at, month, sales_orders, purchase_orders, inventory, inventory_alerts, finance]
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        month:
+          type: string
+          description: Current UTC month in YYYY-MM format.
+        sales_orders:
+          oneOf:
+            - $ref: '#/components/schemas/SalesOrderMetric'
+            - type: 'null'
+          description: Null without sales.order.read.
+        purchase_orders:
+          oneOf:
+            - $ref: '#/components/schemas/PurchaseOrderMetric'
+            - type: 'null'
+          description: Null without purchase.order.read.
+        inventory:
+          oneOf:
+            - $ref: '#/components/schemas/InventoryMetric'
+            - type: 'null'
+          description: Null without inventory.balance.read.
+        inventory_alerts:
+          oneOf:
+            - $ref: '#/components/schemas/InventoryAlertMetric'
+            - type: 'null'
+          description: Null without inventory.alert.read.
+        finance:
+          oneOf:
+            - $ref: '#/components/schemas/FinanceMetric'
+            - type: 'null'
+          description: Null without finance.invoice.read and finance.payment.read.
