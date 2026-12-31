@@ -69,25 +69,7 @@ func stage4FQueryInt(t *testing.T, db *pgxpool.Pool, query string, args ...any) 
 	return value
 }
 
-func stage4FQueryRow(t *testing.T, db *pgxpool.Pool, query string, args ...any) []string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	rows, err := db.Query(ctx, query, args...)
-	if err != nil {
-		t.Fatalf("stage4f query row failed: %v\nquery: %s", err, query)
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			t.Fatalf("stage4f query row failed: %v\nquery: %s", err, query)
-		}
-		t.Fatalf("stage4f query row returned no rows\nquery: %s", query)
-	}
-	values, err := rows.Values()
-	if err != nil {
-		t.Fatalf("stage4f scan query row: %v\nquery: %s", err, query)
-	}
+func stage4FStringValues(values []any) []string {
 	result := make([]string, len(values))
 	for i, value := range values {
 		switch v := value.(type) {
@@ -109,8 +91,53 @@ func stage4FQueryRow(t *testing.T, db *pgxpool.Pool, query string, args ...any) 
 			result[i] = fmt.Sprint(v)
 		}
 	}
+	return result
+}
+
+func stage4FQueryRow(t *testing.T, db *pgxpool.Pool, query string, args ...any) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := db.Query(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("stage4f query row failed: %v\nquery: %s", err, query)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			t.Fatalf("stage4f query row failed: %v\nquery: %s", err, query)
+		}
+		t.Fatalf("stage4f query row returned no rows\nquery: %s", query)
+	}
+	values, err := rows.Values()
+	if err != nil {
+		t.Fatalf("stage4f scan query row: %v\nquery: %s", err, query)
+	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("stage4f iterate query row: %v", err)
+	}
+	return stage4FStringValues(values)
+}
+
+func stage4FQueryRows(t *testing.T, db *pgxpool.Pool, query string, args ...any) [][]string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := db.Query(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("stage4f query rows failed: %v\nquery: %s", err, query)
+	}
+	defer rows.Close()
+	result := make([][]string, 0)
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatalf("stage4f scan query rows: %v\nquery: %s", err, query)
+		}
+		result = append(result, stage4FStringValues(values))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("stage4f iterate query rows: %v", err)
 	}
 	return result
 }
@@ -738,6 +765,9 @@ func stage4FReconGL(
 	tenantID, orgFilter, asOf, account, code string,
 ) decimal.Decimal {
 	t.Helper()
+	// Spec §3.2.10: AR/AP GL amounts are cut off at as_of, while the inventory
+	// GL balance is cumulative over all posted/reversed vouchers regardless of
+	// voucher_date (matching the existing /inventory/reconciliation endpoint).
 	raw := stage4FQueryString(t, db, `
 SELECT round(COALESCE(SUM(CASE WHEN $3 THEN l.credit - l.debit ELSE l.debit - l.credit END), 0), 4)::text
 FROM erp.gl_accounts a
@@ -745,22 +775,27 @@ JOIN erp.gl_voucher_lines l ON l.tenant_id = a.tenant_id AND l.account_id = a.id
 JOIN erp.gl_vouchers v ON v.tenant_id = l.tenant_id AND v.id = l.voucher_id
 WHERE a.tenant_id = $1 AND a.code = $4 AND v.status IN ('posted', 'reversed')
   AND ($2 = '' OR v.org_id::text = $2)
-  AND ($3 OR v.voucher_date <= $5::date)`,
-		tenantID, orgFilter, account == "ap", code, asOf)
+  AND ($6 = 'inventory' OR v.voucher_date <= $5::date)`,
+		tenantID, orgFilter, account == "ap", code, asOf, account)
 	return stage4FParseDecimalString(t, raw, account+" gl")
+}
+
+func stage4FFindMaster(t *testing.T, admin *client, path, code string) map[string]any {
+	t.Helper()
+	item := findItem(listItems(admin, path, http.StatusOK), "code", code)
+	if item == nil {
+		t.Fatalf("master data %s not found via %s", code, path)
+	}
+	return item
 }
 
 func stage4FEnsureEastData(t *testing.T, admin *client, today string) {
 	t.Helper()
-	warehouse := findItem(listItems(admin, "/masterdata/warehouses?keyword=WH-EAST&page_size=20", http.StatusOK), "code", "WH-EAST")
-	material := findItem(listItems(admin, "/masterdata/materials?keyword=MAT-DEMO-011&page_size=20", http.StatusOK), "code", "MAT-DEMO-011")
-	customer := findItem(listItems(admin, "/masterdata/partners?keyword=CUS-EAST-001&page_size=20", http.StatusOK), "code", "CUS-EAST-001")
-	supplier := findItem(listItems(admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", http.StatusOK), "code", "SUP-DEMO-001")
-	taxRate := findItem(listItems(admin, "/masterdata/tax-rates?keyword=VAT13&page_size=20", http.StatusOK), "code", "VAT13")
-	if warehouse == nil || material == nil || customer == nil || supplier == nil || taxRate == nil {
-		t.Fatalf("east fixture master data missing: warehouse=%v material=%v customer=%v supplier=%v tax=%v",
-			warehouse, material, customer, supplier, taxRate)
-	}
+	warehouse := stage4FFindMaster(t, admin, "/masterdata/warehouses?keyword=WH-EAST&page_size=20", "WH-EAST")
+	material := stage4FFindMaster(t, admin, "/masterdata/materials?keyword=MAT-DEMO-011&page_size=20", "MAT-DEMO-011")
+	customer := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=CUS-EAST-001&page_size=20", "CUS-EAST-001")
+	supplier := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", "SUP-DEMO-001")
+	taxRate := stage4FFindMaster(t, admin, "/masterdata/tax-rates?keyword=VAT13&page_size=20", "VAT13")
 	warehouseID := text(warehouse, "id")
 	materialID := text(material, "id")
 	taxRateID := text(taxRate, "id")
@@ -768,6 +803,150 @@ func stage4FEnsureEastData(t *testing.T, admin *client, today string) {
 		"10", "20.00", false, "CNY", "", today, today, stage4BUnique("stage4f-east-purchase"))
 	createShippedOrder(t, admin, text(customer, "id"), warehouseID, materialID, taxRateID,
 		"2", "30.00", false, stage4BUnique("stage4f-east-sale"))
+}
+
+func stage4FPostPostedRefund(t *testing.T, admin *client, creditNoteID, expectedType, today, reference string) {
+	t.Helper()
+	response := admin.mustPost("/finance/credit-notes/"+creditNoteID+"/refunds", map[string]any{
+		"refund_date": today,
+		"amount":      "10.00",
+		"method":      "bank",
+		"reference":   reference,
+		"remark":      "stage4f fixture refund",
+	}, http.StatusOK)
+	if got := text(response, "credit_type"); got != expectedType {
+		t.Fatalf("refunded credit note credit_type = %q, want %q", got, expectedType)
+	}
+	found := false
+	for _, refund := range stage4EArrayField(t, response, "refunds") {
+		if text(refund, "status") == "posted" && text(refund, "credit_note_id") == creditNoteID {
+			if amount := stage4FDecimal(t, refund, "amount"); amount.Equal(decimal.RequireFromString("10")) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("credit note %s missing posted refund of 10.00: %v", creditNoteID, response)
+	}
+}
+
+func stage4FCreateSalesReturnFixture(t *testing.T, admin *client, today string) {
+	t.Helper()
+	customer := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=CUS-DEMO-001&page_size=20", "CUS-DEMO-001")
+	supplier := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", "SUP-DEMO-001")
+	warehouse := stage4FFindMaster(t, admin, "/masterdata/warehouses?keyword=WH-SH&page_size=20", "WH-SH")
+	material := stage4FFindMaster(t, admin, "/masterdata/materials?keyword=MAT-DEMO-004&page_size=20", "MAT-DEMO-004")
+	tax := stage4FFindMaster(t, admin, "/masterdata/tax-rates?keyword=VAT13&page_size=20", "VAT13")
+	customerID, supplierID := text(customer, "id"), text(supplier, "id")
+	warehouseID, materialID, taxID := text(warehouse, "id"), text(material, "id"), text(tax, "id")
+	ensureStage3HStock(t, admin, supplierID, warehouseID, materialID, today)
+	_, shipmentID, lineID, invoiceID, _ := createShippedOrder(t, admin, customerID, warehouseID, materialID, taxID,
+		"1", "113.00", true, stage4BUnique("4F-SALE-RET-SHIP"))
+	if shipmentID == "" || lineID == "" || invoiceID == "" {
+		t.Fatalf("sales return fixture incomplete: shipment=%q line=%q invoice=%q", shipmentID, lineID, invoiceID)
+	}
+	payment := admin.mustPost("/finance/payments", map[string]any{
+		"payment_type": "receipt", "partner_id": customerID, "payment_date": today,
+		"currency": "CNY", "amount": "113.00", "method": "bank",
+		"reference": stage4BUnique("4F-SALE-RET-PAY"), "remark": "stage4f sales return fixture settle",
+	}, http.StatusCreated)
+	admin.mustPost("/finance/payments/"+text(payment, "id")+"/allocate", map[string]any{
+		"allocations": []map[string]any{{"invoice_id": invoiceID, "amount": "113.00"}},
+	}, http.StatusOK)
+	returned := postReturn(t, admin, shipmentID, lineID, "1", today, stage4BUnique("4F-SALE-RET"))
+	returnID, creditNoteID := text(returned, "id"), text(returned, "credit_note_id")
+	if returnID == "" || creditNoteID == "" {
+		t.Fatalf("sales return fixture missing return/credit note id: %v", returned)
+	}
+	stage4FPostPostedRefund(t, admin, creditNoteID, "sales_return", today, stage4BUnique("4F-SALE-RET-REFUND"))
+}
+
+func stage4FCreatePurchaseReturnFixture(t *testing.T, admin *client, today string) {
+	t.Helper()
+	supplier := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", "SUP-DEMO-001")
+	warehouse := stage4FFindMaster(t, admin, "/masterdata/warehouses?keyword=WH-SH&page_size=20", "WH-SH")
+	material := stage4FFindMaster(t, admin, "/masterdata/materials?keyword=MAT-DEMO-005&page_size=20", "MAT-DEMO-005")
+	tax := stage4FFindMaster(t, admin, "/masterdata/tax-rates?keyword=VAT13&page_size=20", "VAT13")
+	supplierID, warehouseID := text(supplier, "id"), text(warehouse, "id")
+	materialID, taxID := text(material, "id"), text(tax, "id")
+	receiptID, lineID, _, invoiceID, _ := stage3ICreatePurchaseReceipt(t, admin, supplierID, warehouseID, materialID, taxID,
+		"1", "113.00", true, "CNY", "", today, today, stage4BUnique("4F-PUR-RET-RECEIPT"))
+	if receiptID == "" || lineID == "" || invoiceID == "" {
+		t.Fatalf("purchase return fixture incomplete: receipt=%q line=%q invoice=%q", receiptID, lineID, invoiceID)
+	}
+	payment := admin.mustPost("/finance/payments", map[string]any{
+		"payment_type": "payment", "partner_id": supplierID, "payment_date": today,
+		"currency": "CNY", "amount": "113.00", "method": "bank",
+		"reference": stage4BUnique("4F-PUR-RET-PAY"), "remark": "stage4f purchase return fixture settle",
+	}, http.StatusCreated)
+	admin.mustPost("/finance/payments/"+text(payment, "id")+"/allocate", map[string]any{
+		"allocations": []map[string]any{{"invoice_id": invoiceID, "amount": "113.00"}},
+	}, http.StatusOK)
+	returned := stage3IPostPurchaseReturn(t, admin, receiptID, lineID, "1", today,
+		"stage4f purchase return fixture", stage4BUnique("4F-PUR-RET"))
+	returnID, creditNoteID := text(returned, "id"), text(returned, "credit_note_id")
+	if returnID == "" || creditNoteID == "" {
+		t.Fatalf("purchase return fixture missing return/credit note id: %v", returned)
+	}
+	stage4FPostPostedRefund(t, admin, creditNoteID, "purchase_return", today, stage4BUnique("4F-PUR-RET-REFUND"))
+}
+
+func stage4FBackdateInvoiceDueDate(t *testing.T, db *pgxpool.Pool, tenantID, invoiceID, today string, days int) {
+	t.Helper()
+	stage4FExec(t, db, `
+UPDATE erp.finance_invoices
+SET due_date = ($3::date - $4::int), updated_at = now()
+WHERE tenant_id = $1 AND id = $2::uuid`, tenantID, invoiceID, today, days)
+}
+
+func stage4FSetupAgingFixtures(t *testing.T, admin *client, db *pgxpool.Pool, tenantID, today string) {
+	t.Helper()
+	customer := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=CUS-DEMO-001&page_size=20", "CUS-DEMO-001")
+	supplier := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", "SUP-DEMO-001")
+	warehouse := stage4FFindMaster(t, admin, "/masterdata/warehouses?keyword=WH-SH&page_size=20", "WH-SH")
+	arMaterial := stage4FFindMaster(t, admin, "/masterdata/materials?keyword=MAT-DEMO-004&page_size=20", "MAT-DEMO-004")
+	apMaterial := stage4FFindMaster(t, admin, "/masterdata/materials?keyword=MAT-DEMO-005&page_size=20", "MAT-DEMO-005")
+	tax := stage4FFindMaster(t, admin, "/masterdata/tax-rates?keyword=VAT13&page_size=20", "VAT13")
+	customerID, supplierID := text(customer, "id"), text(supplier, "id")
+	warehouseID := text(warehouse, "id")
+	arMaterialID, apMaterialID, taxID := text(arMaterial, "id"), text(apMaterial, "id"), text(tax, "id")
+	ensureStage3HStock(t, admin, supplierID, warehouseID, arMaterialID, today)
+	offsets := []int{10, 45, 75, 100}
+	for _, days := range offsets {
+		_, _, _, invoiceID, _ := createShippedOrder(t, admin, customerID, warehouseID, arMaterialID, taxID,
+			"1", "100.00", false, stage4BUnique("4F-AGE-AR"))
+		if invoiceID == "" {
+			t.Fatalf("AR aging fixture did not return an invoice id for offset %d", days)
+		}
+		stage4FBackdateInvoiceDueDate(t, db, tenantID, invoiceID, today, days)
+	}
+	for _, days := range offsets {
+		_, _, _, invoiceID, _ := stage3ICreatePurchaseReceipt(t, admin, supplierID, warehouseID, apMaterialID, taxID,
+			"1", "100.00", false, "CNY", "", today, today, stage4BUnique("4F-AGE-AP"))
+		if invoiceID == "" {
+			t.Fatalf("AP aging fixture did not return an invoice id for offset %d", days)
+		}
+		stage4FBackdateInvoiceDueDate(t, db, tenantID, invoiceID, today, days)
+	}
+}
+
+func stage4FSetupBatchAgingFixtures(t *testing.T, admin *client, db *pgxpool.Pool, tenantID, today string) {
+	t.Helper()
+	unit := stage4FFindMaster(t, admin, "/masterdata/units?keyword=PCS&page_size=20", "PCS")
+	supplier := stage4FFindMaster(t, admin, "/masterdata/partners?keyword=SUP-DEMO-001&page_size=20", "SUP-DEMO-001")
+	warehouse := stage4FFindMaster(t, admin, "/masterdata/warehouses?keyword=WH-SH&page_size=20", "WH-SH")
+	tax := stage4FFindMaster(t, admin, "/masterdata/tax-rates?keyword=VAT0&page_size=20", "VAT0")
+	material := stage4D2CreateMaterial(t, admin, text(unit, "id"), text(tax, "id"), "4F-AGE-BK", true, false, 0)
+	materialID := text(material, "id")
+	for _, days := range []int{15, 45, 75, 100} {
+		batchNo := stage4BUnique("4F-AGE-BK")
+		stage4D2CreateBatchStock(t, admin, text(supplier, "id"), text(warehouse, "id"), materialID,
+			text(tax, "id"), "1", "10", batchNo, "", "")
+		stage4FExec(t, db, `
+UPDATE erp.inventory_batches
+SET created_at = ($3::date - $4::int)::timestamp + interval '12 hours', updated_at = now()
+WHERE tenant_id = $1 AND batch_no = $2`, tenantID, batchNo, today, days)
+	}
 }
 
 // TestStage4F exercises the reporting center catalog, permissions, report
@@ -794,6 +973,14 @@ func TestStage4F(t *testing.T) {
 	}
 	eastID := text(east, "id")
 	tenantID := stage4FQueryString(t, db, `SELECT id::text FROM erp.tenants LIMIT 1`)
+
+	// Shared fixtures are created before any subtest so each subtest (including
+	// standalone runs via -run 'TestStage4F/<subtest>') sees the same dataset.
+	stage4FEnsureEastData(t, admin, today)
+	stage4FCreateSalesReturnFixture(t, admin, today)
+	stage4FCreatePurchaseReturnFixture(t, admin, today)
+	stage4FSetupAgingFixtures(t, admin, db, tenantID, today)
+	stage4FSetupBatchAgingFixtures(t, admin, db, tenantID, today)
 
 	t.Run("catalog_permissions_and_parameter_validation", func(t *testing.T) {
 		catalog, headers := stage4EMustDo(t, admin, http.MethodGet, "/reports", nil, http.StatusOK)
@@ -891,8 +1078,39 @@ func TestStage4F(t *testing.T) {
 			}
 		}
 		allCustomers := stage4EArrayField(t, optionsData, "customers")
+		assertOptionsMatch := func(label string, entries []map[string]any, keyword string) {
+			needle := strings.ToLower(keyword)
+			for _, entry := range entries {
+				haystack := strings.ToLower(text(entry, "code") + " " + text(entry, "name"))
+				if !strings.Contains(haystack, needle) {
+					t.Fatalf("%s entry %v does not match keyword %q", label, entry, keyword)
+				}
+			}
+		}
+		demoData, _ := stage4EMustDo(t, admin, http.MethodGet, "/report-options?keyword=DEMO", nil, http.StatusOK)
+		demoCustomers := stage4EArrayField(t, demoData, "customers")
+		demoSuppliers := stage4EArrayField(t, demoData, "suppliers")
+		demoMaterials := stage4EArrayField(t, demoData, "materials")
+		assertOptionsMatch("DEMO customers", demoCustomers, "DEMO")
+		assertOptionsMatch("DEMO suppliers", demoSuppliers, "DEMO")
+		assertOptionsMatch("DEMO warehouses", stage4EArrayField(t, demoData, "warehouses"), "DEMO")
+		assertOptionsMatch("DEMO materials", demoMaterials, "DEMO")
+		if len(demoCustomers) == 0 || len(demoSuppliers) == 0 || len(demoMaterials) == 0 {
+			t.Fatalf("keyword=DEMO options unexpectedly empty: customers=%d suppliers=%d materials=%d",
+				len(demoCustomers), len(demoSuppliers), len(demoMaterials))
+		}
+		if len(demoCustomers) >= len(allCustomers) {
+			t.Fatalf("keyword=DEMO customers = %d, want fewer than all customers %d", len(demoCustomers), len(allCustomers))
+		}
+		if findItem(demoCustomers, "code", "CUS-DEMO-001") == nil || findItem(demoSuppliers, "code", "SUP-DEMO-001") == nil {
+			t.Fatalf("keyword=DEMO options missing demo customer/supplier: customers=%v suppliers=%v", demoCustomers, demoSuppliers)
+		}
+
 		filteredData, _ := stage4EMustDo(t, admin, http.MethodGet, "/report-options?keyword=CUS-DEMO-001", nil, http.StatusOK)
 		filteredCustomers := stage4EArrayField(t, filteredData, "customers")
+		filteredSuppliers := stage4EArrayField(t, filteredData, "suppliers")
+		assertOptionsMatch("CUS-DEMO-001 customers", filteredCustomers, "CUS-DEMO-001")
+		assertOptionsMatch("CUS-DEMO-001 suppliers", filteredSuppliers, "CUS-DEMO-001")
 		if findItem(filteredCustomers, "code", "CUS-DEMO-001") == nil {
 			t.Fatalf("filtered customers missing CUS-DEMO-001: %v", filteredCustomers)
 		}
@@ -902,8 +1120,20 @@ func TestStage4F(t *testing.T) {
 		if findItem(filteredCustomers, "code", "SUP-DEMO-001") != nil {
 			t.Fatal("filtered customers unexpectedly include SUP-DEMO-001")
 		}
-		if findItem(stage4EArrayField(t, filteredData, "suppliers"), "code", "CUS-DEMO-001") != nil {
+		if findItem(filteredSuppliers, "code", "CUS-DEMO-001") != nil {
 			t.Fatal("filtered suppliers unexpectedly include CUS-DEMO-001")
+		}
+
+		supplierFilterData, _ := stage4EMustDo(t, admin, http.MethodGet, "/report-options?keyword=SUP-DEMO-001", nil, http.StatusOK)
+		supplierFilteredCustomers := stage4EArrayField(t, supplierFilterData, "customers")
+		supplierFilteredSuppliers := stage4EArrayField(t, supplierFilterData, "suppliers")
+		assertOptionsMatch("SUP-DEMO-001 customers", supplierFilteredCustomers, "SUP-DEMO-001")
+		assertOptionsMatch("SUP-DEMO-001 suppliers", supplierFilteredSuppliers, "SUP-DEMO-001")
+		if findItem(supplierFilteredSuppliers, "code", "SUP-DEMO-001") == nil {
+			t.Fatalf("filtered suppliers missing SUP-DEMO-001: %v", supplierFilteredSuppliers)
+		}
+		if findItem(supplierFilteredCustomers, "code", "SUP-DEMO-001") != nil {
+			t.Fatal("filtered customers unexpectedly include SUP-DEMO-001")
 		}
 
 		const (
@@ -1082,6 +1312,20 @@ SELECT
 		wantReturnNet := stage4FParseDecimalString(t, salesExpected[5], "sales return net")
 		wantReturnTax := stage4FParseDecimalString(t, salesExpected[6], "sales return tax")
 		wantReturnTotal := stage4FParseDecimalString(t, salesExpected[7], "sales return total")
+		if wantReturnCount <= 0 || !wantReturnNet.IsPositive() {
+			t.Fatalf("sales-summary return fixture not reflected: return_count=%d return_base_net=%s", wantReturnCount, wantReturnNet.String())
+		}
+		returnLineAgg := stage4FQueryRow(t, db, `
+SELECT round(COALESCE(SUM(l.base_amount), 0), 4)::text,
+       round(COALESCE(SUM(l.cost_amount), 0), 4)::text
+FROM erp.sales_returns r
+JOIN erp.sales_return_lines l ON l.tenant_id = r.tenant_id AND l.return_id = r.id
+WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::date AND $3::date`,
+			tenantID, salesStart, salesEnd)
+		wantReturnCost := stage4FParseDecimalString(t, returnLineAgg[1], "sales return cost_amount")
+		if !wantReturnCost.IsPositive() {
+			t.Fatalf("sales return line cost_amount = %s, want >0", wantReturnCost.String())
+		}
 		if got := stage4BInt(t, summaryTotals, "shipment_count"); got != wantShipCount {
 			t.Fatalf("sales-summary totals.shipment_count = %d, want %d", got, wantShipCount)
 		}
@@ -1095,6 +1339,12 @@ SELECT
 		stage4FRequireDecimalEqual(t, "sales-summary return_base_tax", stage4FDecimal(t, summaryTotals, "return_base_tax"), wantReturnTax)
 		stage4FRequireDecimalEqual(t, "sales-summary return_base_total", stage4FDecimal(t, summaryTotals, "return_base_total"), wantReturnTotal)
 		stage4FRequireDecimalEqual(t, "sales-summary net_sales_base", stage4FDecimal(t, summaryTotals, "net_sales_base"), wantShipNet.Sub(wantReturnNet))
+		if got := stage4BInt(t, summaryTotals, "return_count"); got <= 0 {
+			t.Fatalf("sales-summary totals.return_count = %d, want >0", got)
+		}
+		if got := stage4FDecimal(t, summaryTotals, "return_base_net"); !got.IsPositive() {
+			t.Fatalf("sales-summary totals.return_base_net = %s, want >0", got.String())
+		}
 
 		rowSums := map[string]decimal.Decimal{
 			"shipment_base_net": {}, "shipment_base_tax": {}, "shipment_base_total": {},
@@ -1223,12 +1473,18 @@ WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::dat
 		}
 		returnItems, returnRes := stage4FFetchAll(t, admin, "sales-detail",
 			stage4FParams("start_date", salesStart, "end_date", salesEnd, "doc_type", "return"))
+		if returnCount <= 0 || len(returnItems) == 0 {
+			t.Fatalf("sales-detail doc_type=return rows = %d (total sql %d), want >0 return fixture rows", len(returnItems), returnCount)
+		}
 		if total := stage4BInt(t, returnRes, "total"); total != returnCount || len(returnItems) != returnCount {
 			t.Fatalf("sales-detail doc_type=return total=%d len=%d, want %d", total, len(returnItems), returnCount)
 		}
 		for _, item := range returnItems {
 			if text(item, "doc_type") != "return" {
 				t.Fatalf("sales-detail doc_type=return returned %q", text(item, "doc_type"))
+			}
+			if cost := stage4FDecimal(t, item, "cost_amount"); !cost.IsPositive() {
+				t.Fatalf("sales-detail doc_type=return cost_amount = %s, want >0", cost.String())
 			}
 		}
 		customerItems, customerRes := stage4FFetchAll(t, admin, "sales-detail", stage4FParamsFromMap(firstDrillParams))
@@ -1247,6 +1503,9 @@ WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::dat
 		// Sales gross profit
 		gpItems, gpRes := stage4FFetchAll(t, admin, "sales-gross-profit",
 			stage4FParams("start_date", salesStart, "end_date", salesEnd))
+		if len(gpItems) == 0 {
+			t.Fatal("sales-gross-profit returned no rows")
+		}
 		gpTotals := stage4FTotals(t, gpRes)
 		gpExpected := stage4FQueryRow(t, db, `
 WITH ship AS (
@@ -1271,14 +1530,74 @@ FROM ship, ret`, tenantID, salesStart, salesEnd)
 		if got := stage4FDecimal(t, gpTotals, "gross_margin_pct").StringFixed(2); got != stage4FMarginPercent(wantRevenue, wantGrossProfit) {
 			t.Fatalf("sales-gross-profit totals.gross_margin_pct = %s, want %s", got, stage4FMarginPercent(wantRevenue, wantGrossProfit))
 		}
+		gpExpectedRows := stage4FQueryRows(t, db, `
+WITH lines AS (
+  SELECT to_char(s.shipment_date, 'YYYY-MM') AS month, o.customer_id, l.material_id,
+         l.base_amount AS revenue, l.cost_amount AS cost
+  FROM erp.sales_shipments s
+  JOIN erp.sales_orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id
+  JOIN erp.sales_shipment_lines l ON l.tenant_id = s.tenant_id AND l.shipment_id = s.id
+  WHERE s.tenant_id = $1 AND s.status = 'posted' AND s.shipment_date BETWEEN $2::date AND $3::date
+  UNION ALL
+  SELECT to_char(r.return_date, 'YYYY-MM'), r.customer_id, l.material_id,
+         -l.base_amount, -l.cost_amount
+  FROM erp.sales_returns r
+  JOIN erp.sales_return_lines l ON l.tenant_id = r.tenant_id AND l.return_id = r.id
+  WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::date AND $3::date
+), grouped AS (
+  SELECT month, customer_id, material_id, SUM(revenue) AS revenue, SUM(cost) AS cost
+  FROM lines
+  GROUP BY month, customer_id, material_id
+)
+SELECT g.month, p.code, m.code,
+       round(g.revenue, 4)::text, round(g.cost, 4)::text,
+       round(g.revenue - g.cost, 4)::text
+FROM grouped g
+JOIN erp.partners p ON p.tenant_id = $1 AND p.id = g.customer_id
+JOIN erp.materials m ON m.tenant_id = $1 AND m.id = g.material_id
+ORDER BY g.month, p.code, m.code, g.customer_id, g.material_id`, tenantID, salesStart, salesEnd)
+		type stage4FExpectedGrossProfit struct {
+			revenue decimal.Decimal
+			cost    decimal.Decimal
+			gross   decimal.Decimal
+		}
+		expectedGP := make(map[string]stage4FExpectedGrossProfit, len(gpExpectedRows))
+		for _, row := range gpExpectedRows {
+			key := row[0] + "|" + row[1] + "|" + row[2]
+			expectedGP[key] = stage4FExpectedGrossProfit{
+				revenue: stage4FParseDecimalString(t, row[3], "gross profit row revenue"),
+				cost:    stage4FParseDecimalString(t, row[4], "gross profit row cost"),
+				gross:   stage4FParseDecimalString(t, row[5], "gross profit row gross"),
+			}
+		}
+		if len(expectedGP) != len(gpItems) {
+			t.Fatalf("sales-gross-profit rows = %d, SQL grouped rows = %d", len(gpItems), len(expectedGP))
+		}
+		seenGP := make(map[string]bool, len(gpItems))
+		rowRevenueSum, rowCostSum := decimal.Zero, decimal.Zero
 		for _, item := range gpItems {
+			key := text(item, "month") + "|" + text(item, "customer_code") + "|" + text(item, "material_code")
+			expected, ok := expectedGP[key]
+			if !ok {
+				t.Fatalf("sales-gross-profit row %s not found in SQL grouped expectations", key)
+			}
+			if seenGP[key] {
+				t.Fatalf("sales-gross-profit returned duplicate grouped row %s", key)
+			}
+			seenGP[key] = true
 			revenue := stage4FDecimal(t, item, "net_revenue_base")
 			cost := stage4FDecimal(t, item, "cost_base")
 			gross := stage4FDecimal(t, item, "gross_profit_base")
+			stage4FRequireDecimalEqual(t, "sales-gross-profit row "+key+" revenue vs SQL", revenue, expected.revenue)
+			stage4FRequireDecimalEqual(t, "sales-gross-profit row "+key+" cost vs SQL", cost, expected.cost)
+			stage4FRequireDecimalEqual(t, "sales-gross-profit row "+key+" gross vs SQL", gross, expected.gross)
 			stage4FRequireDecimalEqual(t, "sales-gross-profit row gross", gross, revenue.Sub(cost))
-			if got := stage4FDecimal(t, item, "gross_margin_pct").StringFixed(2); got != stage4FMarginPercent(revenue, gross) {
-				t.Fatalf("sales-gross-profit row margin = %s, want %s", got, stage4FMarginPercent(revenue, gross))
+			wantMargin := stage4FMarginPercent(revenue, gross)
+			if got := stage4FDecimal(t, item, "gross_margin_pct").StringFixed(2); got != wantMargin {
+				t.Fatalf("sales-gross-profit row margin = %s, want %s", got, wantMargin)
 			}
+			rowRevenueSum = rowRevenueSum.Add(revenue)
+			rowCostSum = rowCostSum.Add(cost)
 			target, params := stage4FDrilldown(t, item)
 			if target != "sales-detail" {
 				t.Fatalf("sales-gross-profit drilldown = %q, want sales-detail", target)
@@ -1288,6 +1607,11 @@ FROM ship, ret`, tenantID, salesStart, salesEnd)
 				t.Fatalf("sales-gross-profit drilldown params = %v", params)
 			}
 		}
+		if len(seenGP) != len(expectedGP) {
+			t.Fatalf("sales-gross-profit matched rows = %d, want %d", len(seenGP), len(expectedGP))
+		}
+		stage4FRequireDecimalEqual(t, "sales-gross-profit row revenue sum", rowRevenueSum, stage4FDecimal(t, gpTotals, "net_revenue_base"))
+		stage4FRequireDecimalEqual(t, "sales-gross-profit row cost sum", rowCostSum, stage4FDecimal(t, gpTotals, "cost_base"))
 
 		// (b) Purchase
 		pSumItems, pSumRes := stage4FFetchAll(t, admin, "purchase-summary",
@@ -1334,6 +1658,20 @@ SELECT
 		wantPReturnNet := stage4FParseDecimalString(t, pExpected[5], "purchase return net")
 		wantPReturnTax := stage4FParseDecimalString(t, pExpected[6], "purchase return tax")
 		wantPReturnTotal := stage4FParseDecimalString(t, pExpected[7], "purchase return total")
+		if wantPReturnCount <= 0 || !wantPReturnNet.IsPositive() {
+			t.Fatalf("purchase-summary return fixture not reflected: return_count=%d return_base_net=%s", wantPReturnCount, wantPReturnNet.String())
+		}
+		pReturnLineAgg := stage4FQueryRow(t, db, `
+SELECT round(COALESCE(SUM(l.base_amount), 0), 4)::text,
+       round(COALESCE(SUM(l.cost_amount), 0), 4)::text
+FROM erp.purchase_returns r
+JOIN erp.purchase_return_lines l ON l.tenant_id = r.tenant_id AND l.return_id = r.id
+WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::date AND $3::date`,
+			tenantID, purchaseStart, purchaseEnd)
+		wantPReturnCost := stage4FParseDecimalString(t, pReturnLineAgg[1], "purchase return cost_amount")
+		if !wantPReturnCost.IsPositive() {
+			t.Fatalf("purchase return line cost_amount = %s, want >0", wantPReturnCost.String())
+		}
 		if got := stage4BInt(t, pSumTotals, "receipt_count"); got != wantReceiptCount {
 			t.Fatalf("purchase-summary receipt_count = %d, want %d", got, wantReceiptCount)
 		}
@@ -1347,6 +1685,12 @@ SELECT
 		stage4FRequireDecimalEqual(t, "purchase-summary return_base_tax", stage4FDecimal(t, pSumTotals, "return_base_tax"), wantPReturnTax)
 		stage4FRequireDecimalEqual(t, "purchase-summary return_base_total", stage4FDecimal(t, pSumTotals, "return_base_total"), wantPReturnTotal)
 		stage4FRequireDecimalEqual(t, "purchase-summary net_purchase_base", stage4FDecimal(t, pSumTotals, "net_purchase_base"), wantReceiptNet.Sub(wantPReturnNet))
+		if got := stage4BInt(t, pSumTotals, "return_count"); got <= 0 {
+			t.Fatalf("purchase-summary totals.return_count = %d, want >0", got)
+		}
+		if got := stage4FDecimal(t, pSumTotals, "return_base_net"); !got.IsPositive() {
+			t.Fatalf("purchase-summary totals.return_base_net = %s, want >0", got.String())
+		}
 		for _, item := range pSumItems {
 			stage4FRequireDecimalEqual(t, "purchase-summary row net_purchase_base",
 				stage4FDecimal(t, item, "net_purchase_base"),
@@ -1448,12 +1792,18 @@ WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::dat
 		}
 		pReturnItems, pReturnRes := stage4FFetchAll(t, admin, "purchase-detail",
 			stage4FParams("start_date", purchaseStart, "end_date", purchaseEnd, "doc_type", "return"))
+		if pReturnCount <= 0 || len(pReturnItems) == 0 {
+			t.Fatalf("purchase-detail doc_type=return rows = %d (total sql %d), want >0 return fixture rows", len(pReturnItems), pReturnCount)
+		}
 		if total := stage4BInt(t, pReturnRes, "total"); total != pReturnCount || len(pReturnItems) != pReturnCount {
 			t.Fatalf("purchase-detail doc_type=return total=%d len=%d, want %d", total, len(pReturnItems), pReturnCount)
 		}
 		for _, item := range pReturnItems {
 			if text(item, "doc_type") != "return" {
 				t.Fatalf("purchase-detail doc_type=return returned %q", text(item, "doc_type"))
+			}
+			if cost := stage4FDecimal(t, item, "cost_amount"); !cost.IsPositive() {
+				t.Fatalf("purchase-detail doc_type=return cost_amount = %s, want >0", cost.String())
 			}
 		}
 
@@ -1523,6 +1873,7 @@ WHERE t.tenant_id = $1`, tenantID)
 		hasBatch, hasFallback := false, false
 		var batchAging map[string]any
 		agingOnHandSum, agingValueSum := decimal.Zero, decimal.Zero
+		bucketCounts := map[string]int{"0-30": 0, "31-60": 0, "61-90": 0, "90+": 0}
 		for _, item := range agingItems {
 			if text(item, "batch_no") != "" {
 				hasBatch = true
@@ -1548,6 +1899,7 @@ WHERE t.tenant_id = $1`, tenantID)
 			if got := text(item, "bucket"); got != wantBucket {
 				t.Fatalf("inventory-aging bucket = %q for age_days=%d, want %q", got, ageDays, wantBucket)
 			}
+			bucketCounts[wantBucket]++
 			target, params := stage4FDrilldown(t, item)
 			if target != "inventory-transactions" || params["warehouse_id"] == "" || params["material_id"] == "" {
 				t.Fatalf("inventory-aging drilldown = %q %v", target, params)
@@ -1560,6 +1912,11 @@ WHERE t.tenant_id = $1`, tenantID)
 		}
 		if !hasFallback {
 			t.Fatal("inventory-aging missing non-batch fallback rows")
+		}
+		for _, bucket := range []string{"0-30", "31-60", "61-90", "90+"} {
+			if bucketCounts[bucket] == 0 {
+				t.Fatalf("inventory-aging bucket %q has no rows (counts=%v)", bucket, bucketCounts)
+			}
 		}
 		stage4FRequireDecimalEqual(t, "inventory-aging row on_hand sum", agingOnHandSum, stage4FDecimal(t, agingTotals, "on_hand"))
 		stage4FRequireDecimalEqual(t, "inventory-aging row inventory_value sum", agingValueSum, stage4FDecimal(t, agingTotals, "inventory_value"))
@@ -1642,6 +1999,14 @@ FROM f`, tenantID, report.invoiceType, today)
 				wantBuckets[key] = want
 				stage4FRequireDecimalEqual(t, report.key+" totals."+key, stage4FDecimal(t, totals, key), want)
 			}
+			for _, key := range []string{"days_1_30", "days_31_60", "days_61_90", "days_90_plus"} {
+				if !wantBuckets[key].IsPositive() {
+					t.Fatalf("%s expected bucket %s = %s, want >0 from aging bucket fixture", report.key, key, wantBuckets[key].String())
+				}
+				if got := stage4FDecimal(t, totals, key); !got.IsPositive() {
+					t.Fatalf("%s totals.%s = %s, want >0", report.key, key, got.String())
+				}
+			}
 			wantOutstanding := stage4FParseDecimalString(t, expected[2], report.key+" outstanding")
 			stage4FRequireDecimalEqual(t, report.key+" totals.total_outstanding",
 				stage4FDecimal(t, totals, "total_outstanding"), wantOutstanding)
@@ -1667,6 +2032,11 @@ FROM f`, tenantID, report.invoiceType, today)
 			for _, key := range bucketKeys {
 				stage4FRequireDecimalEqual(t, report.key+" row bucket sum "+key, rowBuckets[key], wantBuckets[key])
 			}
+			for _, key := range []string{"days_1_30", "days_31_60", "days_61_90", "days_90_plus"} {
+				if !rowBuckets[key].IsPositive() {
+					t.Fatalf("%s row bucket %s sum = %s, want >0", report.key, key, rowBuckets[key].String())
+				}
+			}
 			sqlPartners := stage4FQueryColumn(t, db, `
 SELECT DISTINCT p.code
 FROM erp.finance_invoices i
@@ -1685,6 +2055,22 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 		}
 
 		// (e) Reconciliation
+		for _, creditType := range []string{"sales_return", "purchase_return"} {
+			creditSum := stage4FParseDecimalString(t, stage4FQueryString(t, db, `
+SELECT COALESCE(SUM(base_amount), 0)::text FROM erp.finance_credit_notes
+WHERE tenant_id = $1 AND credit_type = $2`, tenantID, creditType), creditType+" credit notes")
+			if !creditSum.IsPositive() {
+				t.Fatalf("%s credit note sum = %s, want >0 fixture credit note", creditType, creditSum.String())
+			}
+			refundSum := stage4FParseDecimalString(t, stage4FQueryString(t, db, `
+SELECT COALESCE(SUM(rf.base_amount), 0)::text
+FROM erp.finance_credit_note_refunds rf
+JOIN erp.finance_credit_notes c ON c.tenant_id = rf.tenant_id AND c.id = rf.credit_note_id
+WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenantID, creditType), creditType+" posted refunds")
+			if !refundSum.IsPositive() {
+				t.Fatalf("%s posted refund sum = %s, want >0 fixture posted refund", creditType, refundSum.String())
+			}
+		}
 		reconData := stage4FMustData(t, admin, "subledger-gl-reconciliation", stage4FParams("as_of", today))
 		reconItems := stage4EArrayField(t, reconData, "items")
 		if len(reconItems) != 3 {
@@ -1749,8 +2135,6 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 	})
 
 	t.Run("field_permissions_mask_and_deny_api_and_exports", func(t *testing.T) {
-		stage4FEnsureEastData(t, admin, today)
-
 		const (
 			roleCode     = "stage4f_field_role"
 			username     = "stage4f_field_user"
@@ -1816,6 +2200,10 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 		if len(balanceItems) == 0 {
 			t.Fatal("limited inventory-balance returned no rows for DEPT-EAST")
 		}
+		balanceDataColumns := stage4FMetaColumnKeys(t, balanceRes)
+		if !balanceDataColumns["avg_cost"] || !balanceDataColumns["inventory_value"] {
+			t.Fatalf("limited inventory-balance data.columns missing protected columns: %v", balanceDataColumns)
+		}
 		balanceTotals := stage4FTotals(t, balanceRes)
 		for _, item := range balanceItems {
 			if text(item, "avg_cost") != "***" || text(item, "inventory_value") != "***" {
@@ -1836,6 +2224,10 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 		if len(txItems) == 0 {
 			t.Fatal("limited inventory-transactions returned no rows for DEPT-EAST")
 		}
+		txDataColumns := stage4FMetaColumnKeys(t, txRes)
+		if !txDataColumns["unit_cost"] || txDataColumns["amount"] {
+			t.Fatalf("limited inventory-transactions data.columns = %v, want unit_cost present and amount absent", txDataColumns)
+		}
 		txTotals := stage4FTotals(t, txRes)
 		for _, item := range txItems {
 			if text(item, "unit_cost") != "***" {
@@ -1850,6 +2242,10 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 		if len(salesDetailItems) == 0 {
 			t.Fatal("limited sales-detail returned no rows for DEPT-EAST")
 		}
+		sdDataColumns := stage4FMetaColumnKeys(t, salesDetailRes)
+		if !sdDataColumns["unit_cost"] || sdDataColumns["cost_amount"] {
+			t.Fatalf("limited sales-detail data.columns = %v, want unit_cost present and cost_amount absent", sdDataColumns)
+		}
 		sdTotals := stage4FTotals(t, salesDetailRes)
 		for _, item := range salesDetailItems {
 			if text(item, "unit_cost") != "***" {
@@ -1862,6 +2258,10 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 		gpItems, gpRes := stage4FFetchAll(t, limited, "sales-gross-profit", nil)
 		if len(gpItems) == 0 {
 			t.Fatal("limited sales-gross-profit returned no rows for DEPT-EAST")
+		}
+		gpDataColumns := stage4FMetaColumnKeys(t, gpRes)
+		if gpDataColumns["cost_base"] || gpDataColumns["gross_profit_base"] || gpDataColumns["gross_margin_pct"] || !gpDataColumns["net_revenue_base"] {
+			t.Fatalf("limited sales-gross-profit data.columns = %v", gpDataColumns)
 		}
 		gpTotals := stage4FTotals(t, gpRes)
 		for _, item := range gpItems {
@@ -2100,6 +2500,12 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 			}
 		}
 		reconAllDenyData := stage4FMustData(t, limited, "subledger-gl-reconciliation", stage4FParams("as_of", today))
+		reconAllDenyColumns := stage4FMetaColumnKeys(t, reconAllDenyData)
+		for _, key := range reconProtected {
+			if reconAllDenyColumns[key] {
+				t.Fatalf("reconciliation data.columns still contains %s after both denies: %v", key, reconAllDenyColumns)
+			}
+		}
 		for _, item := range stage4EArrayField(t, reconAllDenyData, "items") {
 			if text(item, "account") == "" {
 				t.Fatalf("reconciliation all-deny row missing account: %v", item)
@@ -2112,6 +2518,10 @@ ORDER BY p.code`, tenantID, report.invoiceType, today)
 			t.Fatalf("inventory-balance metadata still contains protected columns after deny: %v", balanceKeysDeny)
 		}
 		balanceDenyData := stage4FMustData(t, limited, "inventory-balance", nil)
+		balanceDenyColumns := stage4FMetaColumnKeys(t, balanceDenyData)
+		if balanceDenyColumns["avg_cost"] || balanceDenyColumns["inventory_value"] {
+			t.Fatalf("inventory-balance data.columns still contains protected columns after deny: %v", balanceDenyColumns)
+		}
 		for _, item := range stage4EArrayField(t, balanceDenyData, "items") {
 			stage4ERequireAbsent(t, item, "avg_cost", "inventory_value")
 		}
@@ -2176,6 +2586,9 @@ WHERE tenant_id = $1 AND org_id = $2`, tenantID, eastID)
 		selfBalanceTotal := stage4BInt(t, selfBalanceRes, "total")
 		if want := stage4FAtoi(t, selfBalanceExpected[0], "east balance count"); selfBalanceTotal != want || len(selfBalanceItems) != want {
 			t.Fatalf("self inventory-balance total=%d len=%d, want %d", selfBalanceTotal, len(selfBalanceItems), want)
+		}
+		if selfBalanceTotal <= 0 {
+			t.Fatalf("self inventory-balance total = %d, want >0 from DEPT-EAST fixture", selfBalanceTotal)
 		}
 		stage4FRequireDecimalEqual(t, "self inventory-balance totals.on_hand",
 			stage4FDecimal(t, selfBalanceTotals, "on_hand"), stage4FParseDecimalString(t, selfBalanceExpected[1], "east on_hand"))
@@ -2349,9 +2762,14 @@ WHERE tenant_id = $1 AND org_id::text = ANY($2::text[])`, tenantID, accessibleID
 		for _, org := range stage4EArrayField(t, effectiveDept, "accessible_organizations") {
 			deptAccessibleIDs = append(deptAccessibleIDs, text(org, "id"))
 		}
+		if len(deptAccessibleIDs) == 0 {
+			t.Fatal("dept accessible_organizations empty")
+		}
 		eastPath := stage4FQueryString(t, db, `SELECT path FROM erp.organizations WHERE tenant_id = $1 AND id = $2`, tenantID, eastID)
-		deptPathSQL := stage4FQueryString(t, db, `
-SELECT count(*)::text
+		deptPathExpected := stage4FQueryRow(t, db, `
+SELECT count(*)::text,
+       round(COALESCE(SUM(b.on_hand), 0), 6)::text,
+       round(COALESCE(SUM(round(b.on_hand * b.avg_cost, 4)), 0), 4)::text
 FROM erp.inventory_balances b
 WHERE b.tenant_id = $1
   AND EXISTS (
@@ -2359,22 +2777,30 @@ WHERE b.tenant_id = $1
     WHERE o.tenant_id = b.tenant_id AND o.id = b.org_id
       AND (o.path = $2 OR o.path LIKE $2 || '/%')
   )`, tenantID, eastPath)
-		deptIDsSQL := stage4FQueryString(t, db, `
-SELECT count(*)::text
+		deptIDsExpected := stage4FQueryRow(t, db, `
+SELECT count(*)::text,
+       round(COALESCE(SUM(b.on_hand), 0), 6)::text,
+       round(COALESCE(SUM(round(b.on_hand * b.avg_cost, 4)), 0), 4)::text
 FROM erp.inventory_balances b
 WHERE b.tenant_id = $1 AND b.org_id::text = ANY($2::text[])`, tenantID, deptAccessibleIDs)
-		if deptPathSQL != deptIDsSQL {
-			t.Fatalf("dept accessible org count %s != path count %s", deptIDsSQL, deptPathSQL)
+		for i := range deptPathExpected {
+			if deptPathExpected[i] != deptIDsExpected[i] {
+				t.Fatalf("dept accessible org SQL %v != path SQL %v", deptIDsExpected, deptPathExpected)
+			}
 		}
 		deptItems, deptRes := stage4FFetchAll(t, scoped, "inventory-balance", nil)
+		deptTotals := stage4FTotals(t, deptRes)
 		deptTotal := stage4BInt(t, deptRes, "total")
-		if want := stage4FAtoi(t, deptPathSQL, "dept balance count"); deptTotal != want || len(deptItems) != want {
+		if want := stage4FAtoi(t, deptPathExpected[0], "dept balance count"); deptTotal != want || len(deptItems) != want {
 			t.Fatalf("dept inventory-balance total=%d len=%d, want %d", deptTotal, len(deptItems), want)
 		}
-		if deptTotal != selfBalanceTotal {
-			t.Fatalf("dept inventory-balance total = %d, want self total %d for DEPT-EAST subtree", deptTotal, selfBalanceTotal)
+		if deptTotal <= 0 {
+			t.Fatalf("dept inventory-balance total = %d, want >0 from DEPT-EAST subtree fixture", deptTotal)
 		}
-		_ = deptAccessibleIDs
+		stage4FRequireDecimalEqual(t, "dept inventory-balance totals.on_hand",
+			stage4FDecimal(t, deptTotals, "on_hand"), stage4FParseDecimalString(t, deptPathExpected[1], "dept on_hand"))
+		stage4FRequireDecimalEqual(t, "dept inventory-balance totals.inventory_value",
+			stage4FDecimal(t, deptTotals, "inventory_value"), stage4FParseDecimalString(t, deptPathExpected[2], "dept inventory_value"))
 	})
 
 	t.Run("pagination_export_drilldown_empty_and_errors", func(t *testing.T) {
