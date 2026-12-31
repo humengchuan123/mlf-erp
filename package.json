@@ -39,6 +39,7 @@
     "test:api:stage4d2": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4d2-api.ps1",
     "test:api:stage4e": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4e-api.ps1",
     "test:api:stage4f": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4f-api.ps1",
+    "test:api:stage4f2": "powershell -ExecutionPolicy Bypass -File ./scripts/test/stage4f2-api.ps1",
     "test:sdk:permission-version": "node ./scripts/test/check-sdk-permission-version.mjs",
     "test:frontend": "node ./scripts/test/check-frontend.mjs",
     "vet:go": "go vet ./...",
