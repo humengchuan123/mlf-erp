@@ -16,6 +16,21 @@ type reportQueries struct {
 	rows   string // does not include LIMIT/OFFSET
 }
 
+// normalizeUTCTime converts PostgreSQL timestamptz values (which pgx decodes
+// into the process local zone) back to UTC so reporting operations APIs always
+// emit RFC3339 UTC timestamps as required by the design spec.
+func normalizeUTCTime(value time.Time) time.Time {
+	return value.UTC()
+}
+
+func normalizeUTCTimePtr(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	converted := value.UTC()
+	return &converted
+}
+
 func (r *ReportRepository) runReport(
 	ctx context.Context,
 	query reportQueries,

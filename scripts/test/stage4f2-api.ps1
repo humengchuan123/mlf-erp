@@ -173,9 +173,17 @@ try {
 } catch {
     $testFailed = $true
     Write-Host "Test run failed: $($_.Exception.Message)"
+    if (Test-Path $apiStdout) {
+        Write-Host '--- API stdout ---'
+        Get-Content $apiStdout | Select-Object -Last 40
+    }
     if (Test-Path $apiStderr) {
         Write-Host '--- API stderr ---'
         Get-Content $apiStderr | Select-Object -Last 40
+    }
+    if (Test-Path $workerStdout) {
+        Write-Host '--- Worker stdout ---'
+        Get-Content $workerStdout | Select-Object -Last 40
     }
     if (Test-Path $workerStderr) {
         Write-Host '--- Worker stderr ---'

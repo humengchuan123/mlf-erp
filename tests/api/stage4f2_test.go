@@ -262,6 +262,19 @@ func stage4F2AssertNextRun(
 	return next
 }
 
+// stage4F2RequireFarFutureNextRun guards positive schedule fixtures from ever
+// becoming due during a subtest (worker ticks every 200ms), which would add
+// unexpected runs and break run-count assertions.
+func stage4F2RequireFarFutureNextRun(t *testing.T, label string, m map[string]any, minLead time.Duration) time.Time {
+	t.Helper()
+	next := stage4F2RequiredTime(t, m, "next_run_at")
+	if !next.After(time.Now().UTC().Add(minLead)) {
+		t.Fatalf("%s next_run_at = %s, want at least %s in the future",
+			label, next.Format(time.RFC3339Nano), minLead)
+	}
+	return next
+}
+
 func stage4F2ViewBody(name, reportKey string, params any, isShared bool) map[string]any {
 	body := map[string]any{
 		"name":       name,
@@ -274,15 +287,19 @@ func stage4F2ViewBody(name, reportKey string, params any, isShared bool) map[str
 	return body
 }
 
-func stage4F2BaseScheduleBody() map[string]any {
+// stage4F2BaseScheduleBody returns an enabled daily schedule body whose UTC
+// time is guaranteed to be at least one hour ahead of the captured now, so the
+// external worker cannot pick it up while a subtest is running.
+func stage4F2BaseScheduleBody(now time.Time) map[string]any {
+	now = now.UTC()
 	return map[string]any{
 		"name":       "stage4f2-基础方案",
 		"report_key": "inventory-transactions",
 		"params":     map[string]string{},
 		"format":     "csv",
 		"frequency":  "daily",
-		"hour":       8,
-		"minute":     30,
+		"hour":       (now.Hour() + 2) % 24,
+		"minute":     now.Minute(),
 	}
 }
 
@@ -493,6 +510,43 @@ func stage4F2FindAuditWhere(
 	}
 	t.Fatalf("audit log not found: action=%s resource_id=%s", action, resourceID)
 	return nil, nil
+}
+
+// stage4F2WaitReportExportAudit polls for a worker-written report.export audit
+// entry. The worker marks a run succeeded before writing its audit record, so
+// a single-shot lookup immediately after observing success can race.
+func stage4F2WaitReportExportAudit(
+	t *testing.T,
+	admin *client,
+	resourceID, format, userID string,
+	match func(after map[string]any) bool,
+	timeout time.Duration,
+) (map[string]any, map[string]any) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, item := range stage4EAuditLogs(t, admin) {
+			if text(item, "action") != "report.export" || text(item, "resource_id") != resourceID {
+				continue
+			}
+			if userID != "" && text(item, "user_id") != userID {
+				continue
+			}
+			after := stage4EDecodeJSONField(t, item, "after_data")
+			if text(after, "format") != format {
+				continue
+			}
+			if match != nil && !match(after) {
+				continue
+			}
+			return item, after
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("report.export audit log not found within %s: resource_id=%s format=%s user_id=%s",
+				timeout, resourceID, format, userID)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func stage4F2RequireNoRowData(t *testing.T, after map[string]any, extra ...string) {
@@ -1148,12 +1202,12 @@ func TestStage4F2(t *testing.T) {
 		if isoWeekday == 0 {
 			isoWeekday = 7
 		}
-		createHour := now.Hour()
+		createHour := (now.Hour() + 2) % 24
 		createMinute := now.Minute()
 
 		// Create daily schedule and verify next_run_at.
 		beforeCreate := time.Now().UTC()
-		dailyBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+		dailyBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 			"name":       "stage4f2-每日库存流水",
 			"report_key": "inventory-transactions",
 			"params":     map[string]string{"warehouse_id": warehouseID},
@@ -1190,6 +1244,7 @@ func TestStage4F2(t *testing.T) {
 			t.Fatalf("daily params = %v, want warehouse_id %s", params, warehouseID)
 		}
 		stage4F2AssertNextRun(t, "daily", daily, "daily", createHour, createMinute, nil, nil, beforeCreate, afterCreate)
+		stage4F2RequireFarFutureNextRun(t, "daily schedule", daily, 30*time.Minute)
 		stage4F2RequireNilFields(t, daily, "last_run_at")
 
 		createAudit, createAfter := stage4F2FindAuditWhere(t, admin, "report.schedule.create", dailyID, nil)
@@ -1205,13 +1260,13 @@ func TestStage4F2(t *testing.T) {
 
 		// Duplicate name conflict.
 		stage4EExpectError(t, admin, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(dailyBody, map[string]any{"hour": (createHour + 1) % 24}), http.StatusConflict, "CONFLICT")
+			dailyBody, http.StatusConflict, "CONFLICT")
 
 		// Validation matrix.
-		weeklyBase := stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+		weeklyBase := stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 			"name": "stage4f2-校验", "frequency": "weekly", "day_of_week": 1,
 		})
-		monthlyBase := stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+		monthlyBase := stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 			"name": "stage4f2-校验", "frequency": "monthly", "day_of_month": 1,
 		})
 		validationCases := []struct {
@@ -1219,22 +1274,22 @@ func TestStage4F2(t *testing.T) {
 			body    map[string]any
 			mention string
 		}{
-			{"empty name", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": " "}), "name"},
-			{"long name", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": strings.Repeat("名", 101)}), "name"},
-			{"unknown report", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"report_key": "nope"}), "report_key"},
-			{"unknown param", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"params": map[string]string{"unknown_param": "x"}}), "unknown_param"},
-			{"page param", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"params": map[string]string{"page": "1"}}), "page"},
-			{"invalid param value", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"params": map[string]string{"warehouse_id": "bad"}}), "warehouse_id"},
-			{"invalid param date", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"params": map[string]string{"start_date": "2026-13-40"}}), "start_date"},
-			{"format pdf", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"format": "pdf"}), "format"},
-			{"format empty", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"format": ""}), "format"},
-			{"frequency hourly", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"frequency": "hourly"}), "frequency"},
-			{"hour missing", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"hour": nil}), "hour"},
-			{"hour 24", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"hour": 24}), "hour"},
-			{"hour -1", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"hour": -1}), "hour"},
-			{"minute missing", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"minute": nil}), "minute"},
-			{"minute 60", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"minute": 60}), "minute"},
-			{"minute -1", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"minute": -1}), "minute"},
+			{"empty name", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": " "}), "name"},
+			{"long name", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": strings.Repeat("名", 101)}), "name"},
+			{"unknown report", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"report_key": "nope"}), "report_key"},
+			{"unknown param", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"params": map[string]string{"unknown_param": "x"}}), "unknown_param"},
+			{"page param", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"params": map[string]string{"page": "1"}}), "page"},
+			{"invalid param value", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"params": map[string]string{"warehouse_id": "bad"}}), "warehouse_id"},
+			{"invalid param date", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"params": map[string]string{"start_date": "2026-13-40"}}), "start_date"},
+			{"format pdf", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"format": "pdf"}), "format"},
+			{"format empty", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"format": ""}), "format"},
+			{"frequency hourly", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"frequency": "hourly"}), "frequency"},
+			{"hour missing", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"hour": nil}), "hour"},
+			{"hour 24", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"hour": 24}), "hour"},
+			{"hour -1", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"hour": -1}), "hour"},
+			{"minute missing", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"minute": nil}), "minute"},
+			{"minute 60", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"minute": 60}), "minute"},
+			{"minute -1", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"minute": -1}), "minute"},
 			{"weekly missing day", stage4F2WithOverrides(weeklyBase, map[string]any{"day_of_week": nil}), "day_of_week"},
 			{"weekly day 0", stage4F2WithOverrides(weeklyBase, map[string]any{"day_of_week": 0}), "day_of_week"},
 			{"weekly day 8", stage4F2WithOverrides(weeklyBase, map[string]any{"day_of_week": 8}), "day_of_week"},
@@ -1243,8 +1298,8 @@ func TestStage4F2(t *testing.T) {
 			{"monthly day 0", stage4F2WithOverrides(monthlyBase, map[string]any{"day_of_month": 0}), "day_of_month"},
 			{"monthly day 29", stage4F2WithOverrides(monthlyBase, map[string]any{"day_of_month": 29}), "day_of_month"},
 			{"monthly with week day", stage4F2WithOverrides(monthlyBase, map[string]any{"day_of_week": 1}), "day_of_week"},
-			{"daily with week day", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"day_of_week": 1}), "day_of_week"},
-			{"daily with month day", stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"day_of_month": 1}), "day_of_month"},
+			{"daily with week day", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"day_of_week": 1}), "day_of_week"},
+			{"daily with month day", stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"day_of_month": 1}), "day_of_month"},
 		}
 		for _, tc := range validationCases {
 			stage4EExpectErrorMention(t, admin, http.MethodPost, "/report-schedules", tc.body, http.StatusBadRequest, "BAD_REQUEST", tc.mention)
@@ -1252,7 +1307,7 @@ func TestStage4F2(t *testing.T) {
 
 		// Disabled schedule -> next_run_at null.
 		disabled, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 				"name": "stage4f2-禁用方案", "format": "xlsx", "enabled": false,
 			}), nil, http.StatusCreated)
 		disabledID := stage4F2RequireNonEmptyString(t, disabled, "id")
@@ -1268,7 +1323,7 @@ func TestStage4F2(t *testing.T) {
 		weeklyMinute := (now.Minute() + 11) % 60
 		beforeWeekly := time.Now().UTC()
 		weekly, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 				"name": "stage4f2-每周方案", "format": " XLSX ", "frequency": "weekly",
 				"day_of_week": weeklyDow, "hour": weeklyHour, "minute": weeklyMinute,
 			}), nil, http.StatusCreated)
@@ -1292,7 +1347,7 @@ func TestStage4F2(t *testing.T) {
 		monthlyMinute := (now.Minute() + 17) % 60
 		beforeMonthly := time.Now().UTC()
 		monthly, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 				"name": "stage4f2-每月方案", "frequency": "monthly",
 				"day_of_month": monthlyDay, "hour": monthlyHour, "minute": monthlyMinute,
 			}), nil, http.StatusCreated)
@@ -1363,10 +1418,11 @@ func TestStage4F2(t *testing.T) {
 
 		// Duplicate name conflict on PUT + update disable/enable.
 		conflictSchedule, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": "stage4f2-冲突方案"}),
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": "stage4f2-冲突方案"}),
 			nil, http.StatusCreated)
 		conflictID := stage4F2RequireNonEmptyString(t, conflictSchedule, "id")
 		stage4F2TrackSchedule(t, admin, conflictID)
+		stage4F2RequireFarFutureNextRun(t, "conflict schedule", conflictSchedule, 30*time.Minute)
 		stage4EExpectError(t, admin, http.MethodPut, "/report-schedules/"+conflictID,
 			stage4F2WithOverrides(stage4F2ScheduleBodyFromResponse(t, conflictSchedule), map[string]any{"name": updateName}),
 			http.StatusConflict, "CONFLICT")
@@ -1408,10 +1464,11 @@ func TestStage4F2(t *testing.T) {
 
 		// Owner isolation: another report.read+report.export user only sees own schedules.
 		ownerSchedule, _ := stage4F2WithHeaders(t, owner, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": "stage4f2-所有者方案"}),
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": "stage4f2-所有者方案"}),
 			nil, http.StatusCreated)
 		ownerScheduleID := stage4F2RequireNonEmptyString(t, ownerSchedule, "id")
 		stage4F2TrackSchedule(t, admin, ownerScheduleID)
+		stage4F2RequireFarFutureNextRun(t, "owner schedule", ownerSchedule, 30*time.Minute)
 		if text(ownerSchedule, "owner_id") != ownerID {
 			t.Fatalf("owner schedule owner_id = %q, want %q", text(ownerSchedule, "owner_id"), ownerID)
 		}
@@ -1442,10 +1499,11 @@ func TestStage4F2(t *testing.T) {
 
 		// report.read-only user can GET own schedule/runs but not mutate/run/download.
 		readerSchedule, _ := stage4F2WithHeaders(t, reader, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": "stage4f2-只读用户方案"}),
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": "stage4f2-只读用户方案"}),
 			nil, http.StatusCreated)
 		readerScheduleID := stage4F2RequireNonEmptyString(t, readerSchedule, "id")
 		stage4F2TrackSchedule(t, admin, readerScheduleID)
+		stage4F2RequireFarFutureNextRun(t, "reader schedule", readerSchedule, 30*time.Minute)
 		readerRunResponse, _ := stage4F2WithHeaders(t, reader, http.MethodPost, "/report-schedules/"+readerScheduleID+"/run-now", nil, nil, http.StatusAccepted)
 		readerRunID := stage4F2RequireNonEmptyString(t, readerRunResponse, "id")
 		finishedReaderRun := stage4F2WaitRun(t, admin, readerScheduleID, readerRunID, 10*time.Second)
@@ -1466,7 +1524,7 @@ func TestStage4F2(t *testing.T) {
 			t.Fatalf("reader runs = %v total=%d, want own succeeded run", readerRuns, readerRunsTotal)
 		}
 		stage4EExpectError(t, reader, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": "stage4f2-只读禁止创建"}),
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": "stage4f2-只读禁止创建"}),
 			http.StatusForbidden, "FORBIDDEN")
 		stage4EExpectError(t, reader, http.MethodPut, "/report-schedules/"+readerScheduleID, readerSnapshot, http.StatusForbidden, "FORBIDDEN")
 		stage4EExpectError(t, reader, http.MethodDelete, "/report-schedules/"+readerScheduleID, nil, http.StatusForbidden, "FORBIDDEN")
@@ -1480,12 +1538,13 @@ func TestStage4F2(t *testing.T) {
 
 		// Idempotency: POST /report-schedules replay.
 		idemName := "stage4f2-幂等方案"
-		idemBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{"name": idemName})
+		idemBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{"name": idemName})
 		idemKey := stage4BUnique("stage4f2-schedule-idem")
 		firstIdem, firstHeaders := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules", idemBody,
 			http.Header{"Idempotency-Key": []string{idemKey}}, http.StatusCreated)
 		idemScheduleID := stage4F2RequireNonEmptyString(t, firstIdem, "id")
 		stage4F2TrackSchedule(t, admin, idemScheduleID)
+		stage4F2RequireFarFutureNextRun(t, "idempotent schedule", firstIdem, 30*time.Minute)
 		if got := firstHeaders.Get("Idempotency-Replayed"); got != "" {
 			t.Fatalf("first idempotent schedule response Idempotency-Replayed = %q, want empty", got)
 		}
@@ -1570,14 +1629,12 @@ func TestStage4F2(t *testing.T) {
 		_, _, readOnlyUser := makeUser("exec_ro", "Stage 4F2 Exec Read Only", []string{"report.read"})
 
 		// CSV schedule (next_run deliberately in the future so worker does not run it automatically).
-		csvBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+		csvBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 			"name":       "stage4f2-库存余额导出",
 			"report_key": "inventory-balance",
 			"params":     map[string]string{},
 			"format":     "csv",
 			"frequency":  "daily",
-			"hour":       now.Hour(),
-			"minute":     now.Minute(),
 		})
 		csvSchedule, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules", csvBody, nil, http.StatusCreated)
 		csvScheduleID := stage4F2RequireNonEmptyString(t, csvSchedule, "id")
@@ -1585,6 +1642,7 @@ func TestStage4F2(t *testing.T) {
 		if text(csvSchedule, "frequency") != "daily" || text(csvSchedule, "format") != "csv" {
 			t.Fatalf("csv schedule = %v", csvSchedule)
 		}
+		stage4F2RequireFarFutureNextRun(t, "csv schedule", csvSchedule, 30*time.Minute)
 		csvHour := stage4F2JSONInt(t, csvSchedule, "hour")
 		csvMinute := stage4F2JSONInt(t, csvSchedule, "minute")
 
@@ -1659,9 +1717,9 @@ func TestStage4F2(t *testing.T) {
 		}
 
 		// Audit: worker report.export and handler report.schedule.run.
-		exportAudit, exportAfter := stage4FFindReportExportAudit(t, admin, "inventory-balance", "csv", adminID, func(after map[string]any) bool {
+		exportAudit, exportAfter := stage4F2WaitReportExportAudit(t, admin, "inventory-balance", "csv", adminID, func(after map[string]any) bool {
 			return text(after, "run_id") == manualRunID
-		})
+		}, 5*time.Second)
 		if text(exportAudit, "resource_type") != "report" {
 			t.Fatalf("worker export audit resource_type = %q, want report", text(exportAudit, "resource_type"))
 		}
@@ -1688,18 +1746,17 @@ func TestStage4F2(t *testing.T) {
 		}
 
 		// XLSX schedule: run-now, download, compare to sync export.
-		xlsxBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+		xlsxBody := stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 			"name":       "stage4f2-库存流水导出",
 			"report_key": "inventory-transactions",
 			"params":     map[string]string{"direction": "in"},
 			"format":     "xlsx",
 			"frequency":  "daily",
-			"hour":       now.Hour(),
-			"minute":     now.Minute(),
 		})
 		xlsxSchedule, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules", xlsxBody, nil, http.StatusCreated)
 		xlsxScheduleID := stage4F2RequireNonEmptyString(t, xlsxSchedule, "id")
 		stage4F2TrackSchedule(t, admin, xlsxScheduleID)
+		stage4F2RequireFarFutureNextRun(t, "xlsx schedule", xlsxSchedule, 30*time.Minute)
 		xlsxRunNow, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules/"+xlsxScheduleID+"/run-now", nil, nil, http.StatusAccepted)
 		xlsxRunID := stage4F2RequireNonEmptyString(t, xlsxRunNow, "id")
 		xlsxRun := stage4F2WaitRun(t, admin, xlsxScheduleID, xlsxRunID, 10*time.Second)
@@ -1850,13 +1907,13 @@ func TestStage4F2(t *testing.T) {
 
 		// Restricted user creates a schedule; permission revocation fails later runs with a sanitized error.
 		execSchedule, _ := stage4F2WithHeaders(t, execUser, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 				"name": "stage4f2-受限用户方案", "report_key": "inventory-balance",
 				"params": map[string]string{}, "format": "csv", "frequency": "daily",
-				"hour": now.Hour(), "minute": now.Minute(),
 			}), nil, http.StatusCreated)
 		execScheduleID := stage4F2RequireNonEmptyString(t, execSchedule, "id")
 		stage4F2TrackSchedule(t, admin, execScheduleID)
+		stage4F2RequireFarFutureNextRun(t, "exec user schedule", execSchedule, 30*time.Minute)
 		if text(execSchedule, "owner_id") != execUserID {
 			t.Fatalf("exec schedule owner_id = %q, want %q", text(execSchedule, "owner_id"), execUserID)
 		}
@@ -1938,12 +1995,12 @@ func TestStage4F2(t *testing.T) {
 
 		// Delete race: delete immediately after run-now while the worker may be executing.
 		raceSchedule, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 				"name": "stage4f2-删除竞态方案", "report_key": "inventory-transactions",
 				"params": map[string]string{}, "format": "csv", "frequency": "daily",
-				"hour": now.Hour(), "minute": now.Minute(),
 			}), nil, http.StatusCreated)
 		raceScheduleID := stage4F2RequireNonEmptyString(t, raceSchedule, "id")
+		stage4F2RequireFarFutureNextRun(t, "race schedule", raceSchedule, 30*time.Minute)
 		raceRunNow, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/report-schedules/"+raceScheduleID+"/run-now", nil, nil, http.StatusAccepted)
 		raceRunID := stage4F2RequireNonEmptyString(t, raceRunNow, "id")
 		stage4F2WithHeaders(t, admin, http.MethodDelete, "/report-schedules/"+raceScheduleID, nil, nil, http.StatusOK)
@@ -1996,13 +2053,13 @@ func TestStage4F2(t *testing.T) {
 		workerClient := newClient(t).login(username, userPassword)
 
 		schedule, _ := stage4F2WithHeaders(t, workerClient, http.MethodPost, "/report-schedules",
-			stage4F2WithOverrides(stage4F2BaseScheduleBody(), map[string]any{
+			stage4F2WithOverrides(stage4F2BaseScheduleBody(now), map[string]any{
 				"name": "stage4f2-字段范围方案", "report_key": "inventory-balance",
 				"params": map[string]string{}, "format": "csv", "frequency": "daily",
-				"hour": now.Hour(), "minute": now.Minute(),
 			}), nil, http.StatusCreated)
 		scheduleID := stage4F2RequireNonEmptyString(t, schedule, "id")
 		stage4F2TrackSchedule(t, admin, scheduleID)
+		stage4F2RequireFarFutureNextRun(t, "worker schedule", schedule, 30*time.Minute)
 		if text(schedule, "owner_id") != userID {
 			t.Fatalf("worker schedule owner_id = %q, want %q", text(schedule, "owner_id"), userID)
 		}
@@ -2062,9 +2119,9 @@ func TestStage4F2(t *testing.T) {
 		if len(adminRows) <= len(maskRows) {
 			t.Fatalf("admin synchronous export rows = %d, want > masked self rows %d", len(adminRows), len(maskRows))
 		}
-		_, maskAfter := stage4FFindReportExportAudit(t, admin, "inventory-balance", "csv", userID, func(after map[string]any) bool {
+		_, maskAfter := stage4F2WaitReportExportAudit(t, admin, "inventory-balance", "csv", userID, func(after map[string]any) bool {
 			return text(after, "run_id") == text(maskRun, "id")
-		})
+		}, 5*time.Second)
 		stage4FRequireKeySet(t, maskAfter,
 			"report_key", "format", "params", "row_count", "schedule_id", "run_id", "trigger")
 		if text(maskAfter, "schedule_id") != scheduleID || text(maskAfter, "trigger") != "manual" {
@@ -2188,14 +2245,17 @@ ORDER BY w.code`, tenantID, accessibleIDs)
 			{text(whEast, "id"), text(matEast, "id")},
 			{text(whHq, "id"), text(matHq, "id")},
 		} {
-			status, payload := admin.postWithHeaders("/inventory/alert-rules", map[string]any{
+			rule, _ := stage4F2WithHeaders(t, admin, http.MethodPost, "/inventory/alert-rules", map[string]any{
 				"warehouse_id": pair.warehouseID,
 				"material_id":  pair.materialID,
 				"min_qty":      "1000000",
-			}, map[string]string{"Idempotency-Key": stage4BUnique(fmt.Sprintf("stage4f2-alert-rule-%d", i))})
-			if status != http.StatusOK {
-				t.Fatalf("create alert rule %d status = %d, payload = %v", i, status, payload)
-			}
+			}, http.Header{"Idempotency-Key": []string{stage4BUnique(fmt.Sprintf("stage4f2-alert-rule-%d", i))}}, http.StatusOK)
+			ruleID := stage4F2RequireNonEmptyString(t, rule, "id")
+			t.Cleanup(func() {
+				// No alert-rule delete API exists; clean the dedicated test DB directly.
+				stage4FExec(t, db, `DELETE FROM erp.inventory_stock_alerts WHERE tenant_id = $1 AND rule_id = $2::uuid`, tenantID, ruleID)
+				stage4FExec(t, db, `DELETE FROM erp.inventory_alert_rules WHERE tenant_id = $1 AND id = $2::uuid`, tenantID, ruleID)
+			})
 		}
 		eastAlertCount := stage4FQueryInt(t, db, `
 SELECT count(*)::int
@@ -2211,8 +2271,8 @@ WHERE a.tenant_id = $1 AND a.status = 'active' AND r.org_id = $2::uuid`, tenantI
 		if got := adminSummary["month"]; got != adminGeneratedAt.Format("2006-01") {
 			t.Fatalf("admin dashboard month = %v, want %s", got, adminGeneratedAt.Format("2006-01"))
 		}
-		if nowMonth := time.Now().UTC().Format("2006-01"); adminSummary["month"] != nowMonth {
-			t.Fatalf("admin dashboard month = %v, want current UTC month %s", adminSummary["month"], nowMonth)
+		if skew := time.Since(adminGeneratedAt); skew < -2*time.Minute || skew > 2*time.Minute {
+			t.Fatalf("admin dashboard generated_at = %s, want within 2m of now", adminGeneratedAt.Format(time.RFC3339Nano))
 		}
 		monthStart := time.Date(adminGeneratedAt.Year(), adminGeneratedAt.Month(), 1, 0, 0, 0, 0, time.UTC)
 		nextMonth := monthStart.AddDate(0, 1, 0)

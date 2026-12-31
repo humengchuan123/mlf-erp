@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -16,21 +15,6 @@ import (
 
 type rowScanner interface {
 	Scan(dest ...any) error
-}
-
-// normalizeUTCTime converts PostgreSQL timestamptz values (which pgx decodes
-// into the process local zone) back to UTC so reporting operations APIs always
-// emit RFC3339 UTC timestamps as required by the design spec.
-func normalizeUTCTime(value time.Time) time.Time {
-	return value.UTC()
-}
-
-func normalizeUTCTimePtr(value *time.Time) *time.Time {
-	if value == nil {
-		return nil
-	}
-	converted := value.UTC()
-	return &converted
 }
 
 func normalizeParams(params map[string]string) map[string]string {

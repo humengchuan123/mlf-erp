@@ -78,6 +78,48 @@ func TestMapUniqueViolation(t *testing.T) {
 	}
 }
 
+func TestNormalizeUTCTime(t *testing.T) {
+	zone := time.FixedZone("UTC+8", 8*3600)
+	instant := time.Date(2026, 12, 31, 19, 30, 5, 123456000, zone)
+	if instant.Location() == time.UTC {
+		t.Fatal("test fixture must use a non-UTC location")
+	}
+
+	got := normalizeUTCTime(instant)
+	if got.Location() != time.UTC {
+		t.Fatalf("normalizeUTCTime location = %v, want UTC", got.Location())
+	}
+	if !got.Equal(instant) {
+		t.Fatalf("normalizeUTCTime instant = %s, want %s", got.Format(time.RFC3339Nano), instant.Format(time.RFC3339Nano))
+	}
+	if got.Hour() != 11 || got.Day() != 31 {
+		t.Fatalf("normalizeUTCTime = %s, want 2026-12-31T11:30:05.123456Z", got.Format(time.RFC3339Nano))
+	}
+	if instant.Location() != zone {
+		t.Fatalf("normalizeUTCTime mutated input location = %v, want %v", instant.Location(), zone)
+	}
+
+	if normalizeUTCTimePtr(nil) != nil {
+		t.Fatal("normalizeUTCTimePtr(nil) != nil")
+	}
+	converted := normalizeUTCTimePtr(&instant)
+	if converted == nil {
+		t.Fatal("normalizeUTCTimePtr(&instant) = nil")
+	}
+	if converted.Location() != time.UTC {
+		t.Fatalf("normalizeUTCTimePtr location = %v, want UTC", converted.Location())
+	}
+	if !converted.Equal(instant) {
+		t.Fatalf("normalizeUTCTimePtr instant = %s, want %s", converted.Format(time.RFC3339Nano), instant.Format(time.RFC3339Nano))
+	}
+	if converted == &instant {
+		t.Fatal("normalizeUTCTimePtr must return a new pointer")
+	}
+	if instant.Location() != zone {
+		t.Fatalf("normalizeUTCTimePtr mutated input location = %v, want %v", instant.Location(), zone)
+	}
+}
+
 func TestDashboardPeriod(t *testing.T) {
 	cases := []struct {
 		name       string
