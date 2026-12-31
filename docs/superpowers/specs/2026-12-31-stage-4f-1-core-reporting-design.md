@@ -41,7 +41,7 @@
 
 ## 2. 通用约定
 
-- 金额：API 返回字符串，固定 4 位小数（`decimal` 计算，禁止 float）；数量固定 6 位小数；百分比固定 2 位小数（如 `"23.45"`）；计数/天数整数。
+- 金额：API 返回字符串，固定 4 位小数（`decimal` 计算，禁止 float）；数量固定 6 位小数；单价（`unit_price`）固定 4 位小数；单位成本/平均成本（`unit_cost`、`avg_cost`）固定 6 位小数；百分比固定 2 位小数（如 `"23.45"`）；计数/天数整数。数据库 `numeric` 列以 SQL `round(...)` 后 `::text` 输出，保证固定小数位。
 - 日期：请求参数 `YYYY-MM-DD`；月份列 `YYYY-MM`；响应日期 `YYYY-MM-DD`，时间 `RFC3339` 字符串。
 - 本设计所有汇总金额均为**本位币**（`base_*`），以对齐总账；多币种单据金额均已由现有业务表存储本位币金额。
 - 数据范围：所有报表 SQL 复用 `scope.Filter`，按各源单据/余额表的 `org_id` 应用与现有模块一致的 `all/self/dept/company` 过滤（`dept/company` 使用组织 `path` 前缀；空路径或未知范围返回空集）。
@@ -82,7 +82,7 @@
 - 粒度：`sales_shipment_lines`（`doc_type='shipment'`，日期 `sales_shipments.shipment_date`，状态 `posted`）与 `sales_return_lines`（`doc_type='return'`，日期 `sales_returns.return_date`，状态 `posted`）UNION ALL。
 - 列：`date`、`doc_type`、`doc_code`、`order_code`、`customer_code`、`customer_name`、`warehouse_code`、`warehouse_name`、`material_code`、`material_name`、`quantity`、`unit_price`、`base_net`（`base_amount`）、`base_tax`（`base_tax_amount`）、`base_gross`（`base_gross_amount`）、`unit_cost`、`cost_amount`。
 - 字段保护：`unit_cost → inventory.transaction.unit_cost`；`cost_amount → inventory.transaction.amount`。`unit_price`/收入金额不作为受保护字段。
-- 排序：`date DESC, doc_code DESC, line_no ASC`（`line_no` 不展示）。
+- 排序：`date DESC, doc_code DESC, material_code ASC, line_id ASC`（发货行无 `line_no`；用物料编码与行 ID 稳定排序，隐藏字段不展示）。
 - 合计：`quantity`、`base_net`、`base_tax`、`base_gross`、`cost_amount`（按字段策略处理）；`unit_cost` 不可加总，不出现在 totals。
 - 钻取：无。
 
@@ -112,7 +112,8 @@
 - 粒度：`purchase_receipt_lines`（`doc_type='receipt'`，`purchase_receipts.receipt_date`）与 `purchase_return_lines`（`doc_type='return'`，`purchase_returns.return_date`）UNION ALL，仅 posted。
 - 列：`date`、`doc_type`、`doc_code`、`order_code`、`supplier_code`、`supplier_name`、`warehouse_code`、`warehouse_name`、`material_code`、`material_name`、`quantity`、`unit_price`、`base_net`、`base_tax`、`base_gross`、`unit_cost`、`cost_amount`。
 - 字段保护：`unit_cost → inventory.transaction.unit_cost`；`cost_amount → inventory.transaction.amount`。
-- 排序：`date DESC, doc_code DESC, line_no ASC`。
+- 采购收货行不存储成本列，收货行 `unit_cost = round(base_amount / NULLIF(quantity,0), 6)`、`cost_amount = base_amount`（与收货时库存流水单位成本/金额口径一致）；退货行取 `purchase_return_lines.unit_cost` / `cost_amount`。
+- 排序：`date DESC, doc_code DESC, material_code ASC, line_id ASC`（收货行无 `line_no`；用物料编码与行 ID 稳定排序）。
 - 合计：`quantity`、`base_net`、`base_tax`、`base_gross`、`cost_amount`（受保护）；`unit_cost` 不可加总。
 - 钻取：无。
 
@@ -140,7 +141,7 @@
 
 - 分类：库存。参数：`as_of`（默认当天）、`warehouse_id`、`material_id`、`keyword`、分页。
 - 粒度与口径：
-  - 批次管理物料（`materials.batch_managed=true` 且该仓库+物料存在正数批次余额）：`inventory_batch_balances` 中 `on_hand > 0` 的每个仓库+物料+批次一行；库龄起算日 `batch_date = inventory_batches.created_at::date`；批次号 `batch_no`。
+  - 批次管理物料（`materials.batch_managed=true` 且该仓库+物料存在正数批次余额）：`inventory_batch_balances` 中 `on_hand > 0` 的每个仓库+物料+批次一行；库龄起算日 `batch_date = inventory_batches.created_at::date`；批次号 `batch_no`。行价值 `round(batch_on_hand * avg_cost, 4)`，同一仓库+物料的最后一个批次行吸收与 `round(inventory_balances.on_hand * avg_cost, 4)` 的四舍五入尾差，保证行价值合计与库存余额价值完全一致。
   - 回退规则（保证与 `inventory-balance` 合计一致）：凡 `inventory_balances.on_hand > 0` 的仓库+物料，若物料非批次管理，或虽为批次管理但该仓库+物料没有正数批次余额行，则按库存余额生成一行：`batch_no=""`，起算日取该仓库+物料最近一次 `inventory_transactions` 中 `direction='in'` 的 `occurred_at::date`，若无入库流水则回退 `inventory_balances.updated_at::date`。批次管理物料满足数据完整性不变量（批次余额合计 = 库存余额 `on_hand`），因此批次行合计与余额一致。
   - `age_days = greatest(0, as_of - batch_date)`；分桶：`bucket_0_30`（0–30）、`bucket_31_60`（31–60）、`bucket_61_90`（61–90）、`bucket_90_plus`（>90）。
 - 列：`warehouse_code`、`warehouse_name`、`material_code`、`material_name`、`batch_no`、`receipt_date`（起算日）、`age_days`、`bucket`（`0-30`/`31-60`/`61-90`/`90+`，展示用）、`on_hand`、`avg_cost`、`inventory_value`（= `round(on_hand * avg_cost, 4)`，avg_cost 取 `inventory_balances.avg_cost`）。
@@ -266,7 +267,7 @@
 ### 6.1 单元测试
 
 - `internal/modules/reporting/domain`：参数解析/默认值/日期范围/UUID/分页/枚举校验；账龄分桶边界（0、1、30、31、60、61、90、91 天）；毛利率（负毛利、收入 0）；对账容差（0.01 内/外）。
-- `internal/modules/reporting/app`：字段权限应用（allow/mask/deny 对列/行/合计/行级保护的影响；`reconciliation` 分资源行）；totals 计算与遮蔽；drilldown 生成；导出上限错误；审计参数不包含数据。
+- `internal/modules/reporting/app`：字段权限应用（allow/mask/deny 对列/行/合计/行级保护的影响；`subledger-gl-reconciliation` 分资源行）；totals 计算与遮蔽；drilldown 生成；导出上限错误；审计参数不包含数据。
 - `internal/modules/reporting/export`：CSV BOM/转义/表头/合计行；XLSX zip 结构可解压、XML 可解析、单元格值与表头/合计一致。
 
 ### 6.2 接口集成测试
