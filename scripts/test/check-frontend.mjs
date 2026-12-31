@@ -1653,6 +1653,45 @@ assertFile('api/openapi.yaml', [
   'report.export'
 ])
 
+assertFile('apps/web/src/router/index.ts', [
+  "path: 'reports'",
+  'ReportCenterView.vue',
+  'report.read',
+  'report-center'
+])
+
+assertFile('apps/web/src/layouts/DefaultLayout.vue', [
+  'report.read',
+  'DataAnalysis',
+  'index="/reports"',
+  '报表中心'
+])
+
+assertFile('apps/web/src/views/reporting/ReportCenterView.vue', [
+  'PageHeader',
+  '报表中心',
+  'reportingApi.catalog',
+  'reportingApi.options',
+  'reportingApi.export',
+  'show-summary',
+  'summaryMethod',
+  'row.drilldown',
+  '查看明细',
+  'catalogSequence',
+  'metadataSequence',
+  'optionsSequence',
+  'dataSequence',
+  'exportSequence',
+  'permissionVersion',
+  'el-empty',
+  'el-alert',
+  'report.export',
+  '导出 CSV',
+  '导出 XLSX',
+  'finance.report.read',
+  '/finance/reports'
+])
+
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])
 
 assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:sdk:permission-version', 'test:frontend'])

@@ -15,6 +15,11 @@
           <span>工作台</span>
         </el-menu-item>
 
+        <el-menu-item v-if="authStore.hasPermission('report.read')" index="/reports">
+          <el-icon><DataAnalysis /></el-icon>
+          <span>报表中心</span>
+        </el-menu-item>
+
         <el-menu-item-group v-if="canSupplyChain" title="供应链">
           <el-menu-item v-if="authStore.hasPermission('purchase.order.read')" index="/purchase/orders">
             <el-icon><ShoppingCart /></el-icon>
@@ -228,6 +233,7 @@ import {
   Coin,
   Collection,
   Connection,
+  DataAnalysis,
   DataBoard,
   Discount,
   Document,

@@ -26,6 +26,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工作台' }
       },
       {
+        path: 'reports',
+        name: 'report-center',
+        component: () => import('@/views/reporting/ReportCenterView.vue'),
+        meta: { title: '报表中心', permission: 'report.read' }
+      },
+      {
         path: 'purchase/orders',
         name: 'purchase-orders',
         component: () => import('@/views/purchase/OrderListView.vue'),
