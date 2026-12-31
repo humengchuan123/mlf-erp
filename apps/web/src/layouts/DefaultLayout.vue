@@ -20,6 +20,11 @@
           <span>报表中心</span>
         </el-menu-item>
 
+        <el-menu-item v-if="authStore.hasPermission('report.read')" index="/report-schedules">
+          <el-icon><Timer /></el-icon>
+          <span>定时导出</span>
+        </el-menu-item>
+
         <el-menu-item-group v-if="canSupplyChain" title="供应链">
           <el-menu-item v-if="authStore.hasPermission('purchase.order.read')" index="/purchase/orders">
             <el-icon><ShoppingCart /></el-icon>
@@ -249,6 +254,7 @@ import {
   SetUp,
   ShoppingCart,
   Tickets,
+  Timer,
   TrendCharts,
   User,
   UserFilled,

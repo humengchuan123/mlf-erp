@@ -71,6 +71,82 @@
         <template v-else-if="metadata">
           <p class="report-description">{{ metadata.description }}</p>
 
+          <div v-loading="viewsLoading" class="views-panel">
+            <div class="views-panel__header">
+              <div class="views-panel__title">
+                <span>保存视图</span>
+                <small class="muted">应用视图将立即按视图参数查询</small>
+              </div>
+              <div class="views-panel__actions">
+                <el-button size="small" :disabled="viewsLoading" @click="loadViews">刷新</el-button>
+                <el-button size="small" type="primary" plain @click="openCreateViewDialog">
+                  保存视图
+                </el-button>
+              </div>
+            </div>
+
+            <el-alert v-if="viewsError" type="warning" :closable="false" show-icon class="inline-alert">
+              <template #title>加载保存视图失败</template>
+              <span>{{ viewsError }}</span>
+              <el-button link type="primary" :disabled="viewsLoading" @click="loadViews">重试</el-button>
+            </el-alert>
+
+            <template v-else>
+              <div v-if="views.length > 0" class="views-list">
+                <button
+                  v-for="view in views"
+                  :key="view.id"
+                  type="button"
+                  class="view-item"
+                  :class="{ 'view-item--active': view.id === selectedViewId }"
+                  :aria-pressed="view.id === selectedViewId"
+                  :title="view.is_owner ? `应用我的视图：${view.name}` : `应用共享视图：${view.name}`"
+                  @click="applyView(view)"
+                >
+                  <span class="view-item__name">{{ view.name }}</span>
+                  <el-tag v-if="view.is_shared" size="small" type="success" effect="plain">共享</el-tag>
+                  <small v-if="!view.is_owner && view.owner_name" class="muted">{{ view.owner_name }}</small>
+                </button>
+              </div>
+              <p v-else-if="!viewsLoading" class="views-empty">暂无保存视图，可将当前筛选保存为视图</p>
+
+              <div v-if="selectedView" class="views-selected-actions">
+                <span class="muted">
+                  当前视图：{{ selectedView.name }}
+                  <template v-if="selectedViewOwnerLabel">（{{ selectedViewOwnerLabel }}）</template>
+                </span>
+                <template v-if="selectedView.is_owner">
+                  <el-button
+                    size="small"
+                    :loading="viewUpdating"
+                    :disabled="viewUpdating || viewDeleting"
+                    @click="updateSelectedView"
+                  >
+                    更新为当前筛选
+                  </el-button>
+                  <el-button
+                    size="small"
+                    :disabled="viewUpdating || viewDeleting"
+                    @click="openEditViewDialog"
+                  >
+                    重命名/共享
+                  </el-button>
+                  <el-button
+                    size="small"
+                    type="danger"
+                    plain
+                    :loading="viewDeleting"
+                    :disabled="viewUpdating || viewDeleting"
+                    @click="deleteSelectedView"
+                  >
+                    删除
+                  </el-button>
+                </template>
+                <span v-else class="permission-hint">共享视图（只读），仅可应用</span>
+              </div>
+            </template>
+          </div>
+
           <el-form
             v-if="metadata.params.length > 0"
             :inline="true"
@@ -242,13 +318,49 @@
         />
       </el-card>
     </div>
+
+    <el-dialog
+      v-model="viewDialogVisible"
+      :title="viewDialogMode === 'create' ? '保存为视图' : '重命名/共享视图'"
+      width="460px"
+      :show-close="!viewSaving"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!viewSaving"
+    >
+      <el-form label-width="80px" @submit.prevent="submitViewDialog">
+        <el-form-item label="视图名称" required>
+          <el-input
+            v-model="viewForm.name"
+            maxlength="100"
+            show-word-limit
+            placeholder="输入视图名称"
+            @keyup.enter="submitViewDialog"
+          />
+        </el-form-item>
+        <el-form-item label="共享">
+          <el-switch v-model="viewForm.isShared" />
+          <span class="muted view-share-hint">共享后同租户其他用户可查看并应用该视图（只读）</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="viewSaving" @click="viewDialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="viewSaving"
+          :disabled="viewSaving || !viewForm.name.trim()"
+          @click="submitViewDialog"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { PageHeader } from '@mlf-erp/ui'
 import {
   reportingApi,
@@ -260,9 +372,12 @@ import {
   type ReportOptionItem,
   type ReportOptions,
   type ReportParams,
-  type ReportResult
+  type ReportResult,
+  type ReportView
 } from '@mlf-erp/sdk'
 import { useAuthStore } from '@/stores/auth'
+
+const SUMMARY_REPORT_KEYS = new Set(['sales-summary', 'sales-gross-profit', 'purchase-summary'])
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -285,6 +400,17 @@ const appliedParams = ref<ReportParams>({})
 const page = ref(1)
 const pageSize = ref(20)
 const exporting = ref<'' | ReportExportFormat>('')
+const views = ref<ReportView[]>([])
+const viewsLoading = ref(false)
+const viewsError = ref('')
+const selectedViewId = ref('')
+const viewDialogVisible = ref(false)
+const viewDialogMode = ref<'create' | 'edit'>('create')
+const viewSaving = ref(false)
+const viewUpdating = ref(false)
+const viewDeleting = ref(false)
+const editingView = ref<ReportView | null>(null)
+const viewForm = reactive({ name: '', isShared: false })
 
 let catalogSequence = 0
 let metadataSequence = 0
@@ -292,6 +418,7 @@ let optionsSequence = 0
 let dataSequence = 0
 let exportSequence = 0
 let permissionRefreshSequence = 0
+let viewSequence = 0
 
 const categories = computed(() => {
   const groups: Array<{ category: string; items: ReportCatalogItem[] }> = []
@@ -308,6 +435,14 @@ const categories = computed(() => {
 
 const hasDrilldown = computed(() => Boolean(result.value?.items.some((row) => row.drilldown)))
 const showFinanceLinks = computed(() => authStore.hasPermission('finance.report.read'))
+const selectedView = computed(
+  () => views.value.find((view) => view.id === selectedViewId.value) ?? null
+)
+const selectedViewOwnerLabel = computed(() => {
+  const view = selectedView.value
+  if (!view || view.is_owner) return ''
+  return view.owner_name ? `共享自 ${view.owner_name}` : '共享视图'
+})
 
 function optionListFor(paramName: string): ReportOptionItem[] {
   const data = options.value
@@ -336,10 +471,22 @@ function defaultFormValues(def: ReportDefinition) {
   }
 }
 
-function snapshotParams(): ReportParams {
-  const params: ReportParams = {}
+function snapshotParams(): Record<string, string> {
+  const params: Record<string, string> = {}
   for (const param of metadata.value?.params ?? []) {
     const value = String(formValues[param.name] ?? '').trim()
+    if (value) {
+      params[param.name] = value
+    }
+  }
+  return params
+}
+
+function declaredParams(raw: Record<string, string> | null | undefined, def: ReportDefinition) {
+  const params: Record<string, string> = {}
+  if (!raw) return params
+  for (const param of def.params) {
+    const value = String(raw[param.name] ?? '').trim()
     if (value) {
       params[param.name] = value
     }
@@ -351,6 +498,15 @@ function loadedMetadata(key: string): ReportDefinition | null {
   const def = metadata.value
   if (!def || def.key !== key) return null
   return def
+}
+
+function resetViews() {
+  viewSequence += 1
+  views.value = []
+  viewsLoading.value = false
+  viewsError.value = ''
+  selectedViewId.value = ''
+  viewDialogVisible.value = false
 }
 
 function clearSelection() {
@@ -368,6 +524,7 @@ function clearSelection() {
   page.value = 1
   resetFormValues()
   appliedParams.value = {}
+  resetViews()
 }
 
 async function loadCatalog(keepSelection = false): Promise<boolean> {
@@ -415,9 +572,11 @@ async function selectReport(key: string) {
   page.value = 1
   resetFormValues()
   appliedParams.value = {}
+  resetViews()
   await loadMetadata(key, false)
   if (activeKey.value !== key || !loadedMetadata(key)) return
   appliedParams.value = snapshotParams()
+  void loadViews()
   void loadOptions()
   await loadData()
 }
@@ -452,6 +611,7 @@ async function loadMetadata(key: string, keepParams: boolean) {
     dataError.value = ''
     resetFormValues()
     appliedParams.value = {}
+    resetViews()
     metadataError.value = error instanceof Error ? error.message : '加载报表元数据失败'
   } finally {
     if (request === metadataSequence) {
@@ -474,6 +634,38 @@ async function loadOptions() {
   } finally {
     if (request === optionsSequence) {
       optionsLoading.value = false
+    }
+  }
+}
+
+async function loadViews() {
+  const key = activeKey.value
+  if (!key || !metadata.value || metadata.value.key !== key) {
+    viewSequence += 1
+    views.value = []
+    viewsLoading.value = false
+    viewsError.value = ''
+    selectedViewId.value = ''
+    return
+  }
+  const request = ++viewSequence
+  viewsLoading.value = true
+  viewsError.value = ''
+  try {
+    const items = await reportingApi.views({ report_key: key })
+    if (request !== viewSequence || activeKey.value !== key) return
+    views.value = items
+    if (selectedViewId.value && !items.some((view) => view.id === selectedViewId.value)) {
+      selectedViewId.value = ''
+    }
+  } catch (error) {
+    if (request !== viewSequence || activeKey.value !== key) return
+    viewsError.value = error instanceof Error ? error.message : '加载保存视图失败'
+    views.value = []
+    selectedViewId.value = ''
+  } finally {
+    if (request === viewSequence) {
+      viewsLoading.value = false
     }
   }
 }
@@ -539,6 +731,7 @@ async function retryMetadata() {
   await loadMetadata(key, true)
   if (activeKey.value !== key || !loadedMetadata(key)) return
   appliedParams.value = snapshotParams()
+  void loadViews()
   void loadOptions()
   await loadData()
 }
@@ -561,6 +754,7 @@ async function reloadSelectedReport(key: string, isStale?: () => boolean): Promi
   if (isStale?.() || activeKey.value !== key) return
   if (!loadedMetadata(key)) return
   appliedParams.value = snapshotParams()
+  void loadViews()
   void loadOptions()
   await loadData()
 }
@@ -571,6 +765,171 @@ async function retryCatalog() {
   if (!applied || catalogError.value) return
   if (!key || activeKey.value !== key) return
   await reloadSelectedReport(key)
+}
+
+async function applyView(view: ReportView) {
+  const def = metadata.value
+  if (!def || def.key !== activeKey.value || view.report_key !== activeKey.value) return
+  selectedViewId.value = view.id
+  defaultFormValues(def)
+  const normalized = declaredParams(view.params, def)
+  for (const [name, value] of Object.entries(normalized)) {
+    formValues[name] = value
+  }
+  appliedParams.value = normalized
+  page.value = 1
+  await loadData()
+}
+
+function openCreateViewDialog() {
+  if (!activeKey.value || !metadata.value || metadata.value.key !== activeKey.value) return
+  viewDialogMode.value = 'create'
+  editingView.value = null
+  viewForm.name = ''
+  viewForm.isShared = false
+  viewDialogVisible.value = true
+}
+
+function openEditViewDialog() {
+  const view = selectedView.value
+  if (!view || !view.is_owner) return
+  viewDialogMode.value = 'edit'
+  editingView.value = view
+  viewForm.name = view.name
+  viewForm.isShared = view.is_shared
+  viewDialogVisible.value = true
+}
+
+function validateViewName(raw: string): string {
+  const name = raw.trim()
+  if (!name) {
+    ElMessage.warning('请输入视图名称')
+    return ''
+  }
+  if (Array.from(name).length > 100) {
+    ElMessage.warning('视图名称不能超过 100 个字符')
+    return ''
+  }
+  return name
+}
+
+function validateSummaryViewParams(reportKey: string, params: Record<string, string>): boolean {
+  if (!SUMMARY_REPORT_KEYS.has(reportKey)) return true
+  const hasStart = Boolean(params.start_date)
+  const hasEnd = Boolean(params.end_date)
+  if (hasStart !== hasEnd) {
+    ElMessage.warning('开始日期和结束日期必须同时填写或同时留空')
+    return false
+  }
+  return true
+}
+
+async function submitViewDialog() {
+  if (viewSaving.value) return
+  const def = metadata.value
+  const key = activeKey.value
+  if (!def || def.key !== key) return
+  const name = validateViewName(viewForm.name)
+  if (!name) return
+  const mode = viewDialogMode.value
+  const editing = editingView.value
+  if (mode === 'edit' && (!editing || !editing.is_owner)) return
+  const params = mode === 'create' ? snapshotParams() : declaredParams(editing?.params, def)
+  if (mode === 'create' && !validateSummaryViewParams(key, params)) return
+  viewSaving.value = true
+  try {
+    if (mode === 'edit' && editing) {
+      await reportingApi.updateView(editing.id, {
+        name,
+        report_key: key,
+        params,
+        is_shared: viewForm.isShared
+      })
+      if (activeKey.value !== key) return
+      ElMessage.success('视图已更新')
+      viewDialogVisible.value = false
+      await loadViews()
+      return
+    }
+    const created = await reportingApi.createView({
+      name,
+      report_key: key,
+      params,
+      is_shared: viewForm.isShared
+    })
+    if (activeKey.value !== key) return
+    ElMessage.success('视图已保存')
+    viewDialogVisible.value = false
+    await loadViews()
+    if (views.value.some((view) => view.id === created.id)) {
+      selectedViewId.value = created.id
+    }
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : mode === 'edit' ? '更新视图失败' : '保存视图失败'
+    )
+  } finally {
+    viewSaving.value = false
+  }
+}
+
+async function updateSelectedView() {
+  const def = metadata.value
+  const view = selectedView.value
+  if (!def || def.key !== activeKey.value || !view) return
+  if (!view.is_owner) {
+    ElMessage.warning('共享视图仅可查看与应用')
+    return
+  }
+  if (viewUpdating.value || viewDeleting.value) return
+  const key = activeKey.value
+  const params = snapshotParams()
+  if (!validateSummaryViewParams(key, params)) return
+  viewUpdating.value = true
+  try {
+    await reportingApi.updateView(view.id, {
+      name: view.name,
+      report_key: key,
+      params,
+      is_shared: view.is_shared
+    })
+    if (activeKey.value !== key) return
+    ElMessage.success('视图已更新为当前筛选')
+    await loadViews()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '更新视图失败')
+  } finally {
+    viewUpdating.value = false
+  }
+}
+
+async function deleteSelectedView() {
+  const view = selectedView.value
+  if (!view || !view.is_owner) return
+  if (viewUpdating.value || viewDeleting.value) return
+  try {
+    await ElMessageBox.confirm(`确认删除视图“${view.name}”？`, '删除视图', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+  } catch {
+    return
+  }
+  const key = activeKey.value
+  viewDeleting.value = true
+  try {
+    await reportingApi.deleteView(view.id)
+    if (selectedViewId.value === view.id) selectedViewId.value = ''
+    ElMessage.success('视图已删除')
+    if (activeKey.value === key) {
+      await loadViews()
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '删除视图失败')
+  } finally {
+    viewDeleting.value = false
+  }
 }
 
 function displayValue(value: unknown, _col: ReportColumn): string {
@@ -635,6 +994,7 @@ async function openDrilldown(target: ReportDrilldown) {
   dataLoading.value = false
   resetFormValues()
   appliedParams.value = {}
+  resetViews()
   await loadMetadata(key, false)
   const def = loadedMetadata(key)
   if (activeKey.value !== key || !def) return
@@ -644,6 +1004,7 @@ async function openDrilldown(target: ReportDrilldown) {
     }
   }
   appliedParams.value = snapshotParams()
+  void loadViews()
   if (!options.value) {
     void loadOptions()
   }
@@ -659,10 +1020,16 @@ watch(
     optionsSequence += 1
     dataSequence += 1
     exportSequence += 1
+    viewSequence += 1
     metadataLoading.value = false
     optionsLoading.value = false
     dataLoading.value = false
+    viewsLoading.value = false
+    viewsError.value = ''
     exporting.value = ''
+    if (!authStore.hasPermission('report.read')) {
+      resetViews()
+    }
 
     const keyBefore = activeKey.value
     const applied = await loadCatalog(true)
@@ -801,6 +1168,86 @@ onMounted(() => loadCatalog())
 .permission-hint {
   color: #b45309;
   font-size: 12px;
+}
+
+.views-panel {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.views-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.views-panel__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #1e293b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.views-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.views-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.view-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.view-item:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.view-item--active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.views-empty {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.views-selected-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.view-share-hint {
+  margin-left: 8px;
 }
 
 .data-region {

@@ -1899,6 +1899,103 @@ assertSection('api/openapi.yaml', '    ReportScheduleRun:', '    ReportScheduleR
   "type: [integer, 'null']"
 ])
 
+assertFile('apps/web/src/router/index.ts', [
+  "path: 'report-schedules'",
+  "name: 'report-schedules'",
+  'ReportScheduleView.vue',
+  "title: '定时导出'",
+  "permission: 'report.read'"
+])
+
+assertFile('apps/web/src/layouts/DefaultLayout.vue', [
+  'index="/report-schedules"',
+  '定时导出',
+  'report.read',
+  '<Timer />'
+])
+
+assertFile('apps/web/src/views/reporting/ReportCenterView.vue', [
+  'reportingApi.views',
+  'viewSequence',
+  'selectedViewId',
+  'reportingApi.createView',
+  'reportingApi.updateView',
+  'reportingApi.deleteView',
+  '保存视图',
+  '共享',
+  '更新为当前筛选',
+  '重命名/共享',
+  'SUMMARY_REPORT_KEYS'
+])
+
+assertFile('apps/web/src/views/reporting/ReportScheduleView.vue', [
+  'PageHeader',
+  '定时导出',
+  'reportingApi.schedules',
+  'reportingApi.catalog',
+  'reportingApi.get',
+  'reportingApi.options',
+  'reportingApi.createSchedule',
+  'reportingApi.updateSchedule',
+  'reportingApi.deleteSchedule',
+  'reportingApi.runSchedule',
+  'reportingApi.scheduleRuns',
+  'reportingApi.downloadRun',
+  '立即执行',
+  '运行记录',
+  'report.export',
+  'canExport',
+  'el-empty',
+  'el-alert',
+  'scheduleSeq',
+  'catalogSeq',
+  'optionsSeq',
+  'runsSeq',
+  'isSummaryReport',
+  'sales-summary',
+  'sales-gross-profit',
+  'purchase-summary',
+  'day_of_week',
+  'day_of_month',
+  'URL.revokeObjectURL',
+  'setTimeout'
+])
+
+assertFile('apps/web/src/views/DashboardView.vue', [
+  'dashboardApi.summary',
+  'sales_orders',
+  'purchase_orders',
+  'inventory',
+  'inventory_alerts',
+  'finance',
+  '经营指标',
+  '暂无可查看的经营指标',
+  '按字段权限隐藏',
+  '***',
+  'el-alert',
+  'el-empty',
+  'deliveryModeLabel',
+  'requestSeq',
+  'generated_at',
+  'summary.month',
+  'v-loading'
+])
+
+assertFile('packages/sdk/src/reporting.ts', [
+  'views(params?: { report_key?: string }): Promise<ReportView[]>',
+  'createView(',
+  'updateView(',
+  'deleteView(',
+  'createSchedule(',
+  'updateSchedule(',
+  'deleteSchedule(',
+  'runSchedule(',
+  'scheduleRuns(',
+  'downloadRun('
+])
+
+assertFile('packages/sdk/src/dashboard.ts', ['dashboardApi', '/dashboard/summary', 'DashboardSummary'])
+
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])
 
 assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:api:stage4f', 'test:sdk:permission-version', 'test:frontend'])
