@@ -15,6 +15,7 @@ type Config struct {
 	Redis       RedisConfig
 	Auth        AuthConfig
 	Idempotency IdempotencyConfig
+	Reporting   ReportingConfig
 	Log         LogConfig
 }
 
@@ -59,6 +60,14 @@ type IdempotencyConfig struct {
 	MaxBodyBytes     int64
 	MaxResponseBytes int64
 	CleanupInterval  time.Duration
+}
+
+type ReportingConfig struct {
+	StorageDir      string
+	WorkerInterval  time.Duration
+	WorkerBatchSize int
+	RunRetention    int
+	RunStaleAfter   time.Duration
 }
 
 type LogConfig struct {
@@ -106,6 +115,13 @@ func Load() (*Config, error) {
 			MaxResponseBytes: int64(getInt("IDEMPOTENCY_MAX_RESPONSE_BYTES", 4<<20)),
 			CleanupInterval:  getDuration("IDEMPOTENCY_CLEANUP_INTERVAL", time.Hour),
 		},
+		Reporting: ReportingConfig{
+			StorageDir:      getString("REPORT_STORAGE_DIR", "dist/report-exports"),
+			WorkerInterval:  getDuration("REPORT_WORKER_INTERVAL", 30*time.Second),
+			WorkerBatchSize: getInt("REPORT_WORKER_BATCH_SIZE", 20),
+			RunRetention:    getInt("REPORT_RUN_RETENTION", 30),
+			RunStaleAfter:   getDuration("REPORT_RUN_STALE_AFTER", 15*time.Minute),
+		},
 		Log: LogConfig{
 			Level: getString("LOG_LEVEL", "info"),
 		},
@@ -152,8 +168,30 @@ func Load() (*Config, error) {
 	if cfg.Idempotency.CleanupInterval <= 0 {
 		return nil, fmt.Errorf("IDEMPOTENCY_CLEANUP_INTERVAL must be greater than zero")
 	}
+	if err := validateReporting(cfg.Reporting); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
+}
+
+func validateReporting(cfg ReportingConfig) error {
+	if strings.TrimSpace(cfg.StorageDir) == "" {
+		return fmt.Errorf("REPORT_STORAGE_DIR must not be empty")
+	}
+	if cfg.WorkerInterval <= 0 {
+		return fmt.Errorf("REPORT_WORKER_INTERVAL must be greater than zero")
+	}
+	if cfg.WorkerBatchSize <= 0 {
+		return fmt.Errorf("REPORT_WORKER_BATCH_SIZE must be greater than zero")
+	}
+	if cfg.RunRetention <= 0 {
+		return fmt.Errorf("REPORT_RUN_RETENTION must be greater than zero")
+	}
+	if cfg.RunStaleAfter <= 0 {
+		return fmt.Errorf("REPORT_RUN_STALE_AFTER must be greater than zero")
+	}
+	return nil
 }
 
 func getString(key, fallback string) string {

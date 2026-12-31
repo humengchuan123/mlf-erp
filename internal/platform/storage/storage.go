@@ -2,9 +2,14 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 )
+
+// ErrNotFound is returned by Store.Get when the requested object does not
+// exist.
+var ErrNotFound = errors.New("storage object not found")
 
 type Object struct {
 	Key         string

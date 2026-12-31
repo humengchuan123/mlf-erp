@@ -13,3 +13,15 @@ func TestDefaultProtectedPathsIncludePeriodReopen(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultProtectedPathsIncludeReportingSchedules(t *testing.T) {
+	paths := []string{
+		"/api/v1/report-schedules",
+		"/api/v1/report-schedules/:id/run-now",
+	}
+	for _, path := range paths {
+		if _, ok := DefaultProtectedPaths[path]; !ok {
+			t.Fatalf("DefaultProtectedPaths missing %q", path)
+		}
+	}
+}

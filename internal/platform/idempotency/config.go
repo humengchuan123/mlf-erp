@@ -30,6 +30,8 @@ var DefaultProtectedPaths = map[string]struct{}{
 	"/api/v1/purchase/orders/:id/receive":          {},
 	"/api/v1/sales/shipments/:id/returns":          {},
 	"/api/v1/purchase/receipts/:id/returns":        {},
+	"/api/v1/report-schedules":                     {},
+	"/api/v1/report-schedules/:id/run-now":         {},
 }
 
 func (c Config) withDefaults() Config {
