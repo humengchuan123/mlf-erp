@@ -45,11 +45,11 @@ WITH filtered AS (
 
 	fromSQL := `
 FROM agg a
-JOIN erp.partners p ON p.tenant_id = $1 AND p.id = a.partner_id`
+LEFT JOIN erp.partners p ON p.tenant_id = $1 AND p.id = a.partner_id`
 
 	rowsQuery := cte + `
-SELECT p.code AS partner_code,
-       p.name AS partner_name,
+SELECT COALESCE(p.code, '') AS partner_code,
+       COALESCE(p.name, '') AS partner_name,
        a.invoice_count,
        round(a.current, 4)::text AS current,
        round(a.days_1_30, 4)::text AS days_1_30,
@@ -58,7 +58,7 @@ SELECT p.code AS partner_code,
        round(a.days_90_plus, 4)::text AS days_90_plus,
        round(a.current + a.days_1_30 + a.days_31_60 + a.days_61_90 + a.days_90_plus, 4)::text AS total_outstanding` +
 		fromSQL + `
-ORDER BY p.code ASC, a.partner_id ASC`
+ORDER BY COALESCE(p.code, '') ASC, a.partner_id ASC`
 
 	countQuery := cte + `
 SELECT count(*)::int` + fromSQL
@@ -76,7 +76,7 @@ SELECT COALESCE(SUM(a.invoice_count), 0)::int AS invoice_count,
 	return r.runReport(ctx, reportQueries{count: countQuery, totals: totalsQuery, rows: rowsQuery}, args, limit, offset)
 }
 
-var reconciliationKeys = []string{"ap", "ar", "inventory"}
+var reconciliationKeys = [3]string{"ap", "ar", "inventory"}
 
 type glAccountMapping struct {
 	accountCode string

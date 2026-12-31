@@ -160,6 +160,50 @@ func TestAppendOrgScope(t *testing.T) {
 	}
 }
 
+func TestAppendTimestampPredicates(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+
+	t.Run("lower appends parameterized date bound", func(t *testing.T) {
+		where, args := appendTimestampLower("t.tenant_id = $1", []any{"tenant-1"}, "t.occurred_at", &start)
+		wantWhere := "t.tenant_id = $1 AND t.occurred_at >= $2::date"
+		if where != wantWhere {
+			t.Fatalf("where = %q, want %q", where, wantWhere)
+		}
+		wantArgs := []any{"tenant-1", "2026-12-01"}
+		if !reflect.DeepEqual(args, wantArgs) {
+			t.Fatalf("args = %#v, want %#v", args, wantArgs)
+		}
+	})
+
+	t.Run("upper uses exclusive next day boundary", func(t *testing.T) {
+		lowerWhere, lowerArgs := appendTimestampLower("t.tenant_id = $1", []any{"tenant-1"}, "t.occurred_at", &start)
+		where, args := appendTimestampUpper(lowerWhere, lowerArgs, "t.occurred_at", &end)
+		wantWhere := "t.tenant_id = $1 AND t.occurred_at >= $2::date AND t.occurred_at < ($3::date + 1)"
+		if where != wantWhere {
+			t.Fatalf("where = %q, want %q", where, wantWhere)
+		}
+		wantArgs := []any{"tenant-1", "2026-12-01", "2026-12-31"}
+		if !reflect.DeepEqual(args, wantArgs) {
+			t.Fatalf("args = %#v, want %#v", args, wantArgs)
+		}
+	})
+
+	t.Run("nil dates leave query and args unchanged", func(t *testing.T) {
+		const baseWhere = "t.tenant_id = $1"
+		baseArgs := []any{"tenant-1"}
+
+		where, args := appendTimestampLower(baseWhere, baseArgs, "t.occurred_at", nil)
+		if where != baseWhere || !reflect.DeepEqual(args, baseArgs) {
+			t.Fatalf("lower nil: where = %q args = %#v", where, args)
+		}
+		where, args = appendTimestampUpper(where, args, "t.occurred_at", nil)
+		if where != baseWhere || !reflect.DeepEqual(args, baseArgs) {
+			t.Fatalf("upper nil: where = %q args = %#v", where, args)
+		}
+	})
+}
+
 func TestSliceRows(t *testing.T) {
 	rows := []domain.ReportRow{
 		{Values: map[string]any{"account": "ap"}},

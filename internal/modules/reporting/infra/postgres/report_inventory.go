@@ -81,8 +81,8 @@ func (r *ReportRepository) inventoryTransactions(
 	args := []any{tenantID}
 	where := "t.tenant_id = $1"
 	where, args = appendOrgScope(where, args, "t", filter)
-	where, args = appendDateLower(where, args, "t.occurred_at::date", q.StartDate)
-	where, args = appendDateUpper(where, args, "t.occurred_at::date", q.EndDate)
+	where, args = appendTimestampLower(where, args, "t.occurred_at", q.StartDate)
+	where, args = appendTimestampUpper(where, args, "t.occurred_at", q.EndDate)
 	where, args = appendEqual(where, args, "t.warehouse_id", q.WarehouseID)
 	where, args = appendEqual(where, args, "t.material_id", q.MaterialID)
 	where, args = appendEqual(where, args, "t.biz_type", q.BizType)

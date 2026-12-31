@@ -128,6 +128,30 @@ func appendDateUpper(where string, args []any, column string, value *time.Time) 
 	return where + fmt.Sprintf(" AND %s <= %s::date", column, ph), args
 }
 
+// appendTimestampLower filters a timestamptz column by the start of a
+// YYYY-MM-DD date in the database session timezone. The column stays
+// unmodified so btree indexes on it remain usable.
+func appendTimestampLower(where string, args []any, column string, value *time.Time) (string, []any) {
+	if value == nil {
+		return where, args
+	}
+	var ph string
+	args, ph = addArg(args, value.Format("2006-01-02"))
+	return where + fmt.Sprintf(" AND %s >= %s::date", column, ph), args
+}
+
+// appendTimestampUpper filters a timestamptz column up to and including a
+// YYYY-MM-DD date in the database session timezone using an exclusive
+// next-day boundary. The column stays unmodified so btree indexes remain usable.
+func appendTimestampUpper(where string, args []any, column string, value *time.Time) (string, []any) {
+	if value == nil {
+		return where, args
+	}
+	var ph string
+	args, ph = addArg(args, value.Format("2006-01-02"))
+	return where + fmt.Sprintf(" AND %s < (%s::date + 1)", column, ph), args
+}
+
 func appendEqual(where string, args []any, column, value string) (string, []any) {
 	if value == "" {
 		return where, args
