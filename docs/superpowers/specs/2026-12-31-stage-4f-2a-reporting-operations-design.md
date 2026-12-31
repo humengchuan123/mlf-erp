@@ -39,7 +39,7 @@
 - **金额/数量格式**：沿用 4F-1（金额 4 位、数量 6 位、单价 4 位、单位成本/均价 6 位、百分比 2 位；金额字符串）。Dashboard 金额返回 4 位小数字符串。
 - **ID**：UUID 输入接受大写/无连字符并规范化为小写带连字符；未知 ID 按资源语义返回 404。
 - **所有者与超管**：`owner_id` 为创建者用户 ID；创建者/更新者只能以当前 actor 的 `TenantID`/`UserID` 写入。超级管理员（`actor.IsSuperAdmin`）可查看/管理同租户所有视图、方案、运行与下载；普通用户仅本人（共享视图可只读）。
-- **参数字典**：视图/方案 `params` 为 `map[string]string`（JSON object，值必须为字符串；非字符串/非对象 400）。只允许该报表 `ReportParam` 声明的参数名；`page`/`page_size`/未知 key 一律 400（message 指出参数名）。保存/更新时用 `resolveParams` 校验类型并通过后，**只保留显式传入的非空参数**并按 4F-1 规范化（UUID 小写、trim、枚举/日期校验）；空字符串省略；未传参数不在存储中固化，执行时按当前时间应用报表默认值。`params` 缺省/null 视为 `{}`。
+- **参数字典**：视图/方案 `params` 为 `map[string]string`（JSON object，值必须为字符串；非字符串/非对象 400）。只允许该报表 `ReportParam` 声明的参数名；`page`/`page_size`/未知 key 一律 400（message 指出参数名）。保存/更新时用 `resolveParams` 校验类型并通过后，**只保留显式传入的非空参数**并按 4F-1 规范化（UUID 小写、trim、枚举/日期校验）；空字符串省略；未传参数不在存储中固化，执行时按当前时间应用报表默认值。`params` 缺省/null 视为 `{}`。**滚动默认日期规则**：对使用当月默认日期的摘要类报表（`sales-summary`、`sales-gross-profit`、`purchase-summary`），保存视图/方案时 `start_date` 与 `end_date` 必须同时提供或同时省略（仅提供一个返回 400 `BAD_REQUEST`，message 指出 `start_date`/`end_date`），避免固化 `end_date` 与后续月份滚动默认 `start_date` 冲突导致永久失败；其他报表的日期参数/日期截止参数仍可单边提供。
 - **名称**：视图/方案 `name` trim 后 1–100 个 rune；为空/超长 400。
 - **错误信封**：沿用 `{code,message,data,request_id}`；错误码 `BAD_REQUEST`(400)、`UNAUTHORIZED`(401)、`FORBIDDEN`(403)、`NOT_FOUND`(404)、`CONFLICT`(409)、`REPORT_EXPORT_TOO_LARGE`(400)、`INTERNAL`(500)。
 - **数据/字段权限**：视图/方案/运行 API 不承载报表数据行；Worker 生成文件与 Dashboard 摘要均在服务层基于当前 `fieldperm.Access` 与 `scope.Filter` 过滤；`/dashboard/summary`、`/report-views*`、`/report-schedules*`、`/report-runs/:id/download` 不注册到 `fieldperm` 路径映射（不依赖 `fieldmw` 二次过滤），但仍在 `fieldmw` 之后以注入访问上下文与 `X-Permission-Version`。
