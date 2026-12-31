@@ -347,9 +347,9 @@ func TestStage3C(t *testing.T) {
 	})
 
 	t.Run("historical reversal semantics", func(t *testing.T) {
-		previousMonth := now.AddDate(0, -1, 0)
-		previousStart := time.Date(previousMonth.Year(), previousMonth.Month(), 1, 0, 0, 0, 0, now.Location())
-		previousEnd := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, 0, -1)
+		currentMonthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		previousStart := currentMonthStart.AddDate(0, -1, 0)
+		previousEnd := currentMonthStart.AddDate(0, 0, -1)
 		previousStartText := previousStart.Format("2006-01-02")
 		previousEndText := previousEnd.Format("2006-01-02")
 

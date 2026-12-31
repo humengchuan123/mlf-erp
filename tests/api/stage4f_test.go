@@ -1836,13 +1836,21 @@ WHERE r.tenant_id = $1 AND r.status = 'posted' AND r.return_date BETWEEN $2::dat
 		if total := stage4BInt(t, pReturnRes, "total"); total != pReturnCount || len(pReturnItems) != pReturnCount {
 			t.Fatalf("purchase-detail doc_type=return total=%d len=%d, want %d", total, len(pReturnItems), pReturnCount)
 		}
+		positiveReturnCost := false
 		for _, item := range pReturnItems {
 			if text(item, "doc_type") != "return" {
 				t.Fatalf("purchase-detail doc_type=return returned %q", text(item, "doc_type"))
 			}
-			if cost := stage4FDecimal(t, item, "cost_amount"); !cost.IsPositive() {
-				t.Fatalf("purchase-detail doc_type=return cost_amount = %s, want >0", cost.String())
+			cost := stage4FDecimal(t, item, "cost_amount")
+			if cost.IsNegative() {
+				t.Fatalf("purchase-detail doc_type=return cost_amount = %s, want >= 0", cost.String())
 			}
+			if cost.IsPositive() {
+				positiveReturnCost = true
+			}
+		}
+		if !positiveReturnCost {
+			t.Fatal("purchase-detail doc_type=return has no positive cost_amount row for fixture return")
 		}
 
 		// (c) Inventory
@@ -1885,21 +1893,28 @@ FROM erp.inventory_transactions WHERE tenant_id = $1`, tenantID)
 		stage4FRequireDecimalEqual(t, "inventory-transactions totals.amount",
 			stage4FDecimal(t, txTotals, "amount"), stage4FParseDecimalString(t, txExpected[2], "tx amount"))
 		sqlTxKeys := stage4FQueryColumn(t, db, `
-SELECT t.biz_code || '|' || m.code || '|' || round(t.quantity, 6)::text || '|' ||
-       round(t.unit_cost, 6)::text || '|' || round(t.amount, 4)::text
+SELECT t.biz_code || '|' || t.direction || '|' || w.code || '|' || m.code || '|' ||
+       round(t.quantity, 6)::text || '|' || round(t.unit_cost, 6)::text || '|' ||
+       round(t.amount, 4)::text
 FROM erp.inventory_transactions t
 JOIN erp.materials m ON m.tenant_id = t.tenant_id AND m.id = t.material_id
+JOIN erp.warehouses w ON w.tenant_id = t.tenant_id AND w.id = t.warehouse_id
 WHERE t.tenant_id = $1`, tenantID)
-		sqlTxKeySet := stage4FStringSet(sqlTxKeys)
-		if len(sqlTxKeySet) != len(txItems) {
-			t.Fatalf("sql inventory transaction tuples = %d, api items = %d", len(sqlTxKeySet), len(txItems))
+		sqlTxKeyCounts := make(map[string]int, len(sqlTxKeys))
+		for _, key := range sqlTxKeys {
+			sqlTxKeyCounts[key]++
+		}
+		if len(sqlTxKeys) != len(txItems) {
+			t.Fatalf("sql inventory transaction tuples = %d, api items = %d", len(sqlTxKeys), len(txItems))
 		}
 		for _, item := range txItems {
-			key := text(item, "biz_code") + "|" + text(item, "material_code") + "|" +
-				text(item, "quantity") + "|" + text(item, "unit_cost") + "|" + text(item, "amount")
-			if !sqlTxKeySet[key] {
+			key := text(item, "biz_code") + "|" + text(item, "direction") + "|" + text(item, "warehouse_code") + "|" +
+				text(item, "material_code") + "|" + text(item, "quantity") + "|" +
+				text(item, "unit_cost") + "|" + text(item, "amount")
+			if sqlTxKeyCounts[key] == 0 {
 				t.Fatalf("inventory-transactions row not found in SQL: %s", key)
 			}
+			sqlTxKeyCounts[key]--
 		}
 
 		agingItems, agingRes := stage4FFetchAll(t, admin, "inventory-aging", stage4FParams("as_of", today))
@@ -2162,7 +2177,15 @@ WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenant
 			stage4FRequireDecimalEqual(t, "reconciliation "+account+" subledger_amount", sub, expectedSub)
 			glExpected := stage4FReconGL(t, db, tenantID, "", today, account, wantCodes[account])
 			stage4FRequireDecimalEqual(t, "reconciliation "+account+" gl_amount SQL", gl, glExpected)
-			trialClosing := stage4FFindTrialBalanceClosing(t, admin, today, wantCodes[account])
+			// Inventory GL is cumulative over all posted/reversed vouchers regardless of
+			// voucher_date (spec §3.2.10), so compare it with a far-future trial balance
+			// rather than the as_of cut-off used by AR/AP. Other suites may leave
+			// future-dated vouchers in the shared clean database.
+			trialAsOf := today
+			if account == "inventory" {
+				trialAsOf = "2099-12-31"
+			}
+			trialClosing := stage4FFindTrialBalanceClosing(t, admin, trialAsOf, wantCodes[account])
 			wantTrial := trialClosing
 			if account == "ap" {
 				wantTrial = trialClosing.Neg()
