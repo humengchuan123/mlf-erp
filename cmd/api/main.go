@@ -49,6 +49,7 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/platform/idempotency"
 	"github.com/mlf-erp/mlf-erp/internal/platform/logger"
 	"github.com/mlf-erp/mlf-erp/internal/platform/security"
+	"github.com/mlf-erp/mlf-erp/internal/platform/storage/localfs"
 )
 
 var version = "dev"
@@ -290,9 +291,23 @@ func main() {
 		approvalRequestService, approvalIntentService, glPeriodOperationService, auditService, log,
 	)
 
+	reportStore, err := localfs.New(cfg.Reporting.StorageDir)
+	if err != nil {
+		log.Error("init report storage", "error", err)
+		os.Exit(1)
+	}
 	reportRepository := reportingpostgres.NewReportRepository(db)
 	reportService := reportingapp.NewReportService(reportRepository)
+	viewRepository := reportingpostgres.NewViewRepository(db)
+	scheduleRepository := reportingpostgres.NewScheduleRepository(db)
+	dashboardRepository := reportingpostgres.NewDashboardRepository(db)
+	viewService := reportingapp.NewViewService(viewRepository)
+	scheduleService := reportingapp.NewScheduleService(scheduleRepository, reportStore, log)
+	dashboardService := reportingapp.NewDashboardService(dashboardRepository)
 	reportinghttp.Register(protected, reportService, auditService, log)
+	reportinghttp.RegisterOperations(
+		protected, viewService, scheduleService, dashboardService, reportStore, auditService, log,
+	)
 
 	approvalExecutors.Register(approvaldomain.DocumentSalesShipment, approvalapp.NewOperationExecutor(approvalIntentService,
 		func(ctx context.Context, intentID string) error {

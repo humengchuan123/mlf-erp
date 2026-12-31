@@ -110,19 +110,31 @@ func requestParams(c *gin.Context) map[string]string {
 }
 
 func (h *Handler) handleError(c *gin.Context, err error) {
+	handleReportingError(c, h.log, err)
+}
+
+func handleReportingError(c *gin.Context, log *slog.Logger, err error) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidInput):
 		httpx.Error(c, http.StatusBadRequest, httpx.CodeBadRequest, err.Error())
 	case errors.Is(err, domain.ErrReportNotFound):
 		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "report not found")
+	case errors.Is(err, domain.ErrNotFound):
+		httpx.Error(c, http.StatusNotFound, httpx.CodeNotFound, "resource not found")
+	case errors.Is(err, domain.ErrForbidden):
+		httpx.Error(c, http.StatusForbidden, httpx.CodeForbidden, "forbidden")
+	case errors.Is(err, domain.ErrConflict):
+		httpx.Error(c, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, domain.ErrExportTooLarge):
 		httpx.Error(c, http.StatusBadRequest, "REPORT_EXPORT_TOO_LARGE", "report export exceeds 50000 rows")
 	default:
-		h.log.Error("reporting request failed",
-			"error", err,
-			"request_id", c.GetString(httpmw.RequestIDKey),
-			"path", c.Request.URL.Path,
-		)
+		if log != nil {
+			log.Error("reporting request failed",
+				"error", err,
+				"request_id", c.GetString(httpmw.RequestIDKey),
+				"path", c.Request.URL.Path,
+			)
+		}
 		httpx.Error(c, http.StatusInternalServerError, httpx.CodeInternal, "internal server error")
 	}
 }
