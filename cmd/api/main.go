@@ -32,6 +32,9 @@ import (
 	"github.com/mlf-erp/mlf-erp/internal/modules/purchase/app"
 	purchasehttp "github.com/mlf-erp/mlf-erp/internal/modules/purchase/http"
 	purchasepostgres "github.com/mlf-erp/mlf-erp/internal/modules/purchase/infra/postgres"
+	reportingapp "github.com/mlf-erp/mlf-erp/internal/modules/reporting/app"
+	reportinghttp "github.com/mlf-erp/mlf-erp/internal/modules/reporting/http"
+	reportingpostgres "github.com/mlf-erp/mlf-erp/internal/modules/reporting/infra/postgres"
 	salesapp "github.com/mlf-erp/mlf-erp/internal/modules/sales/app"
 	saleshttp "github.com/mlf-erp/mlf-erp/internal/modules/sales/http"
 	salespostgres "github.com/mlf-erp/mlf-erp/internal/modules/sales/infra/postgres"
@@ -286,6 +289,10 @@ func main() {
 		protected, glAccountService, glPeriodService, glVoucherService, glReportService, glDimensionService,
 		approvalRequestService, approvalIntentService, glPeriodOperationService, auditService, log,
 	)
+
+	reportRepository := reportingpostgres.NewReportRepository(db)
+	reportService := reportingapp.NewReportService(reportRepository)
+	reportinghttp.Register(protected, reportService, auditService, log)
 
 	approvalExecutors.Register(approvaldomain.DocumentSalesShipment, approvalapp.NewOperationExecutor(approvalIntentService,
 		func(ctx context.Context, intentID string) error {
