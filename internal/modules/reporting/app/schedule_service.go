@@ -319,12 +319,13 @@ func (s *ScheduleService) Delete(ctx context.Context, id string) error {
 	if s.store == nil {
 		return nil
 	}
+	deleteCtx := context.WithoutCancel(ctx)
 	log := s.logger()
 	for _, key := range keys {
 		if strings.TrimSpace(key) == "" {
 			continue
 		}
-		if err := s.store.Delete(ctx, key); err != nil {
+		if err := s.store.Delete(deleteCtx, key); err != nil {
 			log.Warn("failed to delete report export file", "key", key, "error", err)
 		}
 	}
@@ -371,6 +372,10 @@ func (s *ScheduleService) RunNow(ctx context.Context, id string) (*domain.Report
 }
 
 func (s *ScheduleService) Runs(ctx context.Context, scheduleID string, page, pageSize int) ([]*domain.ReportScheduleRun, int, error) {
+	actor, schedule, err := s.ownedSchedule(ctx, scheduleID)
+	if err != nil {
+		return nil, 0, err
+	}
 	if page < 1 {
 		return nil, 0, invalidInput("page")
 	}
@@ -379,10 +384,6 @@ func (s *ScheduleService) Runs(ctx context.Context, scheduleID string, page, pag
 	}
 	if page > 1 && page-1 > math.MaxInt/pageSize {
 		return nil, 0, invalidInput("page")
-	}
-	actor, schedule, err := s.ownedSchedule(ctx, scheduleID)
-	if err != nil {
-		return nil, 0, err
 	}
 	id := schedule.ID
 	if id == "" {

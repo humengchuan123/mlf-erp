@@ -281,7 +281,8 @@ func TestViewServiceCreateValidation(t *testing.T) {
 		{"page param", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"page": "1"}}, "page"},
 		{"page_size param", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"page_size": "20"}}, "page_size"},
 		{"invalid uuid param", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"customer_id": "bad"}}, "customer_id"},
-		{"invalid date param", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"start_date": "2026/12/31"}}, "start_date"},
+		{"invalid date param", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"start_date": "2026/12/31", "end_date": "2026-12-31"}}, "start_date"},
+		{"partial summary dates", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"start_date": "2026-12-01"}}, "start_date"},
 		{"reversed dates", ViewInput{Name: "v", ReportKey: "sales-summary", Params: map[string]string{"start_date": "2026-12-31", "end_date": "2026-12-01"}}, "start_date"},
 		{"unknown enum", ViewInput{Name: "v", ReportKey: "sales-detail", Params: map[string]string{"doc_type": "receipt"}}, "doc_type"},
 	}

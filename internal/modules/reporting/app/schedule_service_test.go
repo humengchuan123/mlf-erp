@@ -213,10 +213,11 @@ func (f *fakeScheduleRepo) PruneRuns(context.Context, string, string, int) ([]st
 }
 
 type fakeScheduleStore struct {
-	deleteCalls int
-	deleted     []string
-	deleteErrs  map[string]error
-	defaultErr  error
+	deleteCalls      int
+	deleted          []string
+	deleteErrs       map[string]error
+	defaultErr       error
+	lastDeleteCtxErr error
 }
 
 func (f *fakeScheduleStore) Put(context.Context, string, io.Reader, int64, string) error {
@@ -227,8 +228,9 @@ func (f *fakeScheduleStore) Get(context.Context, string) (io.ReadCloser, error) 
 	return nil, storage.ErrNotFound
 }
 
-func (f *fakeScheduleStore) Delete(_ context.Context, key string) error {
+func (f *fakeScheduleStore) Delete(ctx context.Context, key string) error {
 	f.deleteCalls++
+	f.lastDeleteCtxErr = ctx.Err()
 	f.deleted = append(f.deleted, key)
 	if f.deleteErrs != nil {
 		if err, ok := f.deleteErrs[key]; ok && err != nil {
@@ -301,6 +303,7 @@ func TestScheduleServiceCreate(t *testing.T) {
 			ReportKey: " sales-summary ",
 			Params: map[string]string{
 				"customer_id": " " + upper + " ",
+				"start_date":  " 2026-12-01 ",
 				"end_date":    " 2026-12-31 ",
 			},
 			Format:    " CSV ",
@@ -324,7 +327,7 @@ func TestScheduleServiceCreate(t *testing.T) {
 		if stored.Name != "Daily Sales" || stored.ReportKey != "sales-summary" {
 			t.Fatalf("stored name/report_key = %q/%q", stored.Name, stored.ReportKey)
 		}
-		wantParams := map[string]string{"customer_id": lower, "end_date": "2026-12-31"}
+		wantParams := map[string]string{"customer_id": lower, "start_date": "2026-12-01", "end_date": "2026-12-31"}
 		if !reflect.DeepEqual(stored.Params, wantParams) {
 			t.Fatalf("stored params = %v, want %v", stored.Params, wantParams)
 		}
@@ -1147,6 +1150,22 @@ func TestScheduleServiceDelete(t *testing.T) {
 		}
 	})
 
+	t.Run("file cleanup ignores canceled request context", func(t *testing.T) {
+		repo := &fakeScheduleRepo{findResult: opsScheduleFixture(), deleteKeys: []string{"k1", "k2"}}
+		store := &fakeScheduleStore{}
+		ctx, cancel := context.WithCancel(ownerCtx)
+		cancel()
+		if err := NewScheduleService(repo, store, nil).Delete(ctx, "s1"); err != nil {
+			t.Fatalf("Delete error = %v", err)
+		}
+		if store.deleteCalls != 2 || !reflect.DeepEqual(store.deleted, []string{"k1", "k2"}) {
+			t.Fatalf("store deleted = %v (calls=%d), want [k1 k2]", store.deleted, store.deleteCalls)
+		}
+		if store.lastDeleteCtxErr != nil {
+			t.Fatalf("store.Delete ctx.Err() = %v, want nil detached context", store.lastDeleteCtxErr)
+		}
+	})
+
 	t.Run("superadmin deletes other owner schedule", func(t *testing.T) {
 		existing := opsScheduleFixture()
 		existing.OwnerID = "u2"
@@ -1485,7 +1504,7 @@ func TestScheduleServiceRuns(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid pagination rejected before ownership lookup", func(t *testing.T) {
+	t.Run("invalid pagination rejected after ownership check", func(t *testing.T) {
 		cases := []struct {
 			name     string
 			page     int
@@ -1509,26 +1528,38 @@ func TestScheduleServiceRuns(t *testing.T) {
 				if !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("Runs error = %q, want mention of %q", err.Error(), tc.want)
 				}
-				if repo.findCalls != 0 || repo.listRunsCalls != 0 {
-					t.Fatalf("repo calls find=%d listRuns=%d, want 0/0", repo.findCalls, repo.listRunsCalls)
+				if repo.findCalls != 1 || repo.findTenant != "t1" || repo.findID != "s1" || repo.listRunsCalls != 0 {
+					t.Fatalf("repo calls find=%d tenant=%q id=%q listRuns=%d, want 1/t1/s1/0", repo.findCalls, repo.findTenant, repo.findID, repo.listRunsCalls)
 				}
 			})
 		}
 	})
 
-	t.Run("non-owner and missing schedule return not found", func(t *testing.T) {
+	t.Run("non-owner and missing schedule return not found regardless of pagination", func(t *testing.T) {
 		existing := opsScheduleFixture()
-		repo := &fakeScheduleRepo{findResult: existing}
-		_, _, err := NewScheduleService(repo, &fakeScheduleStore{}, nil).Runs(otherCtx, "s1", 1, 20)
-		if !errors.Is(err, domain.ErrNotFound) {
-			t.Fatalf("Runs error = %v, want ErrNotFound", err)
-		}
-		if repo.listRunsCalls != 0 {
-			t.Fatalf("repo.ListRuns calls = %d, want 0", repo.listRunsCalls)
+		for _, pagination := range []struct {
+			name     string
+			page     int
+			pageSize int
+		}{
+			{"valid pagination", 1, 20},
+			{"invalid pagination", 0, 0},
+			{"page too large", 1, 201},
+		} {
+			t.Run("non-owner "+pagination.name, func(t *testing.T) {
+				repo := &fakeScheduleRepo{findResult: existing}
+				_, _, err := NewScheduleService(repo, &fakeScheduleStore{}, nil).Runs(otherCtx, "s1", pagination.page, pagination.pageSize)
+				if !errors.Is(err, domain.ErrNotFound) {
+					t.Fatalf("Runs error = %v, want ErrNotFound", err)
+				}
+				if repo.findCalls != 1 || repo.listRunsCalls != 0 {
+					t.Fatalf("repo calls find=%d listRuns=%d, want 1/0", repo.findCalls, repo.listRunsCalls)
+				}
+			})
 		}
 
 		missingRepo := &fakeScheduleRepo{}
-		_, _, err = NewScheduleService(missingRepo, &fakeScheduleStore{}, nil).Runs(ownerCtx, "missing", 1, 20)
+		_, _, err := NewScheduleService(missingRepo, &fakeScheduleStore{}, nil).Runs(ownerCtx, "missing", 0, 0)
 		if !errors.Is(err, domain.ErrNotFound) || missingRepo.listRunsCalls != 0 {
 			t.Fatalf("Runs missing error=%v listRunsCalls=%d, want ErrNotFound/0", err, missingRepo.listRunsCalls)
 		}
