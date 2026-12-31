@@ -218,7 +218,7 @@
 - `finance` 分区：若用户既无 `finance.invoice.read` 也无 `finance.payment.read` → `null`；否则返回对象，并仅包含其有权限模块的键：
   - `finance.invoice.read`：`ar_outstanding`、`ap_outstanding`（受 `finance.invoice.total_amount` 保护）；
   - `finance.payment.read`：`receipt_count`、`receipts_base`、`payment_count`、`payments_base`（金额键受 `finance.payment.amount` 保护；计数不受保护）。
-- 查询在单个只读 `REPEATABLE READ` 事务中完成；所有查询按租户与 `scope.FromActor` 对源表 `org_id` 过滤（使用与 reporting 相同的 `appendOrgScope` 语义）。无权限的分区不执行 SQL。
+- 查询在单个只读 `REPEATABLE READ` 事务中完成；所有查询按租户与 `scope.FromActor` 对源表 `org_id` 过滤（使用与 reporting 相同的 `appendOrgScope` 语义）。`inventory_stock_alerts` 本身无 `org_id` 列，预警统计通过 `JOIN inventory_alert_rules r ON r.tenant_id=a.tenant_id AND r.id=a.rule_id` 并对 `r.org_id` 应用数据范围（与既有库存预警列表语义一致）。无权限的分区不执行 SQL。
 - 口径（全部 UTC）：
   - `month` = `now` 的 `YYYY-MM`；月区间 `[当月1日 00:00 UTC, 下月1日 00:00 UTC)`。
   - `sales_orders`（`sales.order.read`）：`sales_orders` 中 `order_date` 落在本月区间且 `status <> 'cancelled'`；`count(*)` 与 `round(COALESCE(SUM(base_total_amount),0),4)::text`。
