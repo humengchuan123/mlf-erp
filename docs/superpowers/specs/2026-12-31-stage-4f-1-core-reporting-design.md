@@ -192,7 +192,7 @@
   - 表头行：可见列的 `title`（中文）；列顺序同 metadata。
   - 数据行：全部筛选结果（不受分页限制，按报表默认排序），单元格文本与 API 返回字符串一致（包含 `"***"` 掩码值；被拒绝列不出现在表头/行中）。
   - 合计行：`"合计"` + 各可合计列合计值；若该列合计被 mask 则为 `"***"`；清单外列留空。没有合计列的报表仍输出合计行（仅第一列 `"合计"`）。
-  - CSV：UTF-8 BOM + RFC4180 风格转义（`encoding/csv`），文件名 `report-<key>-<YYYYMMDD-HHMMSS>.csv`。
+  - CSV：UTF-8 BOM + RFC4180 风格转义（`encoding/csv`），文件名 `report-<key>-<YYYYMMDD-HHMMSS>.csv`。安全防护：CSV 单元格若以 `=`、`+`、`@`、Tab、CR 开头，或以 `-` 开头但非纯有符号十进制数字（`^-?[0-9]+(\.[0-9]+)?$`），则前置单引号 `'` 以防电子表格公式注入；负数金额/数量保持原样。XLSX 单元格使用 inline string 不受公式注入影响，保持与 API 字符串完全一致。
   - XLSX：单工作表 `数据`，最小 OOXML（`[Content_Types].xml`、`_rels/.rels`、`xl/workbook.xml`、`xl/_rels/workbook.xml.rels`、`xl/worksheets/sheet1.xml`），单元格使用 inline string（与 API 字符串一致，含 `"***"`），文件名 `report-<key>-<YYYYMMDD-HHMMSS>.xlsx`。
   - 响应头：`Content-Type: text/csv; charset=utf-8` 或 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`；`Content-Disposition: attachment; filename="..."`；响应经 `fieldmw` 保留 `X-Permission-Version` 头。
   - 行数上限：导出数据行（不含表头/合计）最多 50,000；超出返回 400 `REPORT_EXPORT_TOO_LARGE`；错误信息不得包含行数据。
@@ -215,8 +215,8 @@
 ## 4. 架构与代码边界
 
 - `internal/modules/reporting/domain`：
-  - `ReportDefinition`、`ReportParam`、`ColumnDef`（含字段保护引用 `ProtectedBy` 与行级映射 `RowFields`）、`ReportQuery`（过滤参数 + 分页）、`ReportRow`（含 `Drilldown`）、`ReportResult`、`ReportTotals`。
-  - 纯函数：参数日期/分页校验、账龄分桶、毛利率计算、对账状态判定（`|difference| <= 0.01`）。
+  - 具体类型：`ReportDefinition`、`ReportParam`、`ColumnDef`（含字段保护引用 `ProtectedBy`、行级映射 `RowFields`、合计标记 `Summable`）、`Query`（过滤参数 + 分页）、`ReportRow`（含 `Drilldown`）、`ReportData`（行、总数、合计 map）、`ReportOptions`、`Repository`（`Query`/`Options`）。
+  - 纯函数：账龄分桶 `AgeBucket`、毛利率 `MarginPercent`、对账状态判定 `ReconciliationStatus`（`|difference| <= 0.01`）；参数解析/日期/分页/枚举校验在 `app` 层 `resolveParams`。
 - `internal/modules/reporting/app`：
   - `ReportService`：目录/元数据/查询/导出；根据注册的 `ReportDefinition` 调用仓储查询；应用字段权限裁剪/脱敏（列、行、合计）、计算 drilldown、写入导出审计；导出调用通用 tabular writer。
   - `OptionService`（或同服务方法）：筛选项查询。
@@ -239,7 +239,7 @@
     - `finance_invoices_aging_idx (tenant_id, org_id, invoice_type, due_date)`
     - `inventory_transactions_report_idx (tenant_id, org_id, occurred_at)`
     - `inventory_batch_balances_org_idx (tenant_id, org_id)`
-  - 权限写入 `is_system=true, owner_tenant_id=NULL`，`ON CONFLICT (code) DO UPDATE` 保持系统权限；授予所有 `roles.code='admin'`。Down 删除角色授权、权限与上述索引（无用户数据需拒绝回滚）。
+  - 权限写入 `is_system=true, owner_tenant_id=NULL`，`ON CONFLICT (code) DO UPDATE` 保持系统权限；授予所有 `roles.code='admin'`。Down 无条件删除上述索引、角色授权与权限（本迁移不新增业务表/业务数据，无需拒绝回滚）。
 - 与 `fieldmw` 关系：`/reports` 路径不注册到 `fieldperm` 的通用资源映射（避免对任意列 key 做错误过滤）；字段权限由 reporting 服务显式应用；二进制导出不经过 JSON 信封过滤。`/reports` 仍受 `fieldmw` 中间件保护以注入字段访问上下文与权限版本头。
 
 ## 5. 前端与 SDK
