@@ -22,13 +22,24 @@ func (r *ReportRepository) runReport(
 	args []any,
 	limit, offset int,
 ) (*domain.ReportData, error) {
+	// Count, totals and rows share one read-only snapshot so concurrent
+	// postings cannot make the page disagree with its total or totals.
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin report transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
 	var total int
-	if err := r.db.QueryRow(ctx, query.count, args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, query.count, args...).Scan(&total); err != nil {
 		return nil, fmt.Errorf("count report rows: %w", err)
 	}
 	totals := map[string]any{}
 	if query.totals != "" {
-		rows, err := r.db.Query(ctx, query.totals, args...)
+		rows, err := tx.Query(ctx, query.totals, args...)
 		if err != nil {
 			return nil, fmt.Errorf("aggregate report totals: %w", err)
 		}
@@ -43,7 +54,7 @@ func (r *ReportRepository) runReport(
 	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	pageSQL := fmt.Sprintf("%s LIMIT $%d OFFSET $%d", query.rows, len(args)+1, len(args)+2)
-	rows, err := r.db.Query(ctx, pageSQL, pageArgs...)
+	rows, err := tx.Query(ctx, pageSQL, pageArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query report rows: %w", err)
 	}
@@ -147,6 +158,29 @@ func monthRange(month string) (string, string, bool) {
 	start := time.Date(parsed.Year(), parsed.Month(), 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, -1)
 	return start.Format("2006-01-02"), end.Format("2006-01-02"), true
+}
+
+func asOfDate(value *time.Time) string {
+	if value == nil {
+		return time.Now().UTC().Format("2006-01-02")
+	}
+	return value.Format("2006-01-02")
+}
+
+func sliceRows(rows []domain.ReportRow, limit, offset int) []domain.ReportRow {
+	if limit <= 0 || offset >= len(rows) {
+		return []domain.ReportRow{}
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	end := len(rows)
+	if limit < end-offset {
+		end = offset + limit
+	}
+	result := make([]domain.ReportRow, end-offset)
+	copy(result, rows[offset:end])
+	return result
 }
 
 // detailReportQueries builds the shared count/totals/rows queries for

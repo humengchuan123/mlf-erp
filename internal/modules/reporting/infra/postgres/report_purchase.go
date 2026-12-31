@@ -38,7 +38,6 @@ WITH receipts AS (
            SUM(l.base_gross_amount) AS receipt_base_total
     FROM erp.purchase_receipts pr
     JOIN erp.purchase_orders po ON po.tenant_id = pr.tenant_id AND po.id = pr.order_id
-    JOIN erp.partners p ON p.tenant_id = po.tenant_id AND p.id = po.supplier_id
     JOIN erp.purchase_receipt_lines l ON l.tenant_id = pr.tenant_id AND l.receipt_id = pr.id
     WHERE %s
     GROUP BY 1, 2
@@ -50,7 +49,6 @@ WITH receipts AS (
            SUM(l.base_gross_amount) AS return_base_total
     FROM erp.purchase_returns r
     JOIN erp.purchase_return_lines l ON l.tenant_id = r.tenant_id AND l.return_id = r.id
-    JOIN erp.partners p ON p.tenant_id = r.tenant_id AND p.id = r.supplier_id
     WHERE %s
     GROUP BY 1, 2
 ), keys AS (
