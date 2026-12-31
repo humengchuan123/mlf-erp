@@ -71,12 +71,14 @@ func buildItem(access fieldperm.Access, columns []domain.ColumnDef, row domain.R
 		ref, protected := columnFieldRef(col, rowKey)
 		if protected {
 			switch access.ReadMode(ref.Resource, ref.Field) {
-			case fieldperm.ReadDeny:
-				continue
+			case fieldperm.ReadAllow:
+				item[col.Key] = value
 			case fieldperm.ReadMask:
 				item[col.Key] = fieldperm.MaskedValue
-				continue
+			default:
+				// ReadDeny and any unexpected mode omit the value.
 			}
+			continue
 		}
 		item[col.Key] = value
 	}

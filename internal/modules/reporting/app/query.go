@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,11 @@ func resolveParams(def domain.ReportDefinition, raw map[string]string, now time.
 			return nil, domain.Query{}, invalidInput("page_size")
 		}
 		pageSize = parsed
+	}
+	// Reject pages whose offset (page-1)*page_size would overflow int so
+	// downstream SQL offset computation cannot wrap negative.
+	if page > 1 && page-1 > math.MaxInt/pageSize {
+		return nil, domain.Query{}, invalidInput("page")
 	}
 
 	normalized := make(map[string]string, len(def.Params)+2)

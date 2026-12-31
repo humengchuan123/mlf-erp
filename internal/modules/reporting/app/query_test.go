@@ -126,6 +126,21 @@ func TestResolveParamsErrorMessages(t *testing.T) {
 	}
 }
 
+func TestResolveParamsRejectsPageOffsetOverflow(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	summary, _ := domain.Lookup("sales-summary")
+	_, _, err := resolveParams(summary, map[string]string{
+		"page":      "9223372036854775807",
+		"page_size": "20",
+	}, now)
+	if !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("huge page error = %v, want ErrInvalidInput", err)
+	}
+	if !strings.Contains(err.Error(), "page") {
+		t.Fatalf("huge page error = %q, want mention of page", err.Error())
+	}
+}
+
 func TestResolveParamsDateDefaultsByReport(t *testing.T) {
 	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
 
