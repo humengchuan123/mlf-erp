@@ -4,7 +4,7 @@
 > 分支：`stage-4f-1-core-reporting`（基于 `stage-4e-fine-grained-permissions`）
 > 设计：`docs/superpowers/specs/2026-12-31-stage-4f-1-core-reporting-design.md`
 > 计划：`docs/superpowers/plans/2026-12-31-stage-4f-1-core-reporting.md`
-> 状态：实现、静态检查、单元测试、SDK 版本/二进制下载测试、专用库接口测试、干净库 Stage 3B–4F 全链路（23 个顶层测试）、数据核对、迁移往返/升级/幂等与 OpenAPI 1.13.0 解析均已在 `443ba17` 验证完成；最终独立规格与代码质量复审待执行（见 §6，结论由后续复审回填）。
+> 状态：实现、静态检查、单元测试、SDK 版本/二进制下载测试、专用库接口测试、干净库 Stage 3B–4F 全链路（23 个顶层测试）、数据核对、迁移往返/升级/幂等与 OpenAPI 1.13.0 解析均已在 `443ba17` 验证完成；最终独立复审（基于 `e2f6091`）结论为 **SPEC COMPLIANT** 与 **APPROVED**（见 §5）。
 
 ---
 
@@ -237,19 +237,50 @@ OPENAPI_OK
 
 ---
 
-## 独立复审
+## 5. 独立复审
 
-**待最终独立复审。** 截至本报告提交（`443ba17` 之后的文档提交），Stage 4F-1 的独立规格复审与代码质量复审尚未执行；最终复审轮次、提交、发现、修复及结论（SPEC COMPLIANT / APPROVED 或其它）由控制方在复审完成后回填至本节，本报告不预填、不编造复审结论。
+最终独立复审在报告与实现提交 `e2f6091` 上执行（范围 `0afb5d3..e2f6091`，50 个文件、23 个实现/验证提交），由两名未参与实现的独立子代理分别执行规格合规复审与代码质量复审；无需修改运行时实现代码，仅回填本报告并修正两处文档表述（见下）。
+
+### 5.1 独立规格合规复审
+
+- **结论：SPEC COMPLIANT**（Critical / Important / Minor 均无影响规格合规的问题）。
+- 复核范围：迁移 38 权限/索引/seed/demo、11 个报表目录与口径/排序/分页/钻取、字段权限四层应用、数据范围 `all/company/dept/self`、导出上限/CSV 公式防护/XLSX OOXML/响应头/审计、SDK `reportingApi` 与二进制下载、OpenAPI 1.13.0（独立解析 `paths=116`、`schemas=204`、`refs=929`、`unresolved=0`、`X-Permission-Version` 引用 147）、前端报表中心行为、Stage 4F 六个集成子测试与非空夹具、脚本/`package.json`、23 个顶层测试与文档证据；并运行 `go vet ./...`、`go build ./...`、`go test ./... -count=1`、`pnpm --filter @mlf-erp/web typecheck`、`pnpm test:frontend`、`pnpm test:sdk:permission-version` 均通过。
+- 非阻塞备注与处置：
+  1. 列元数据 `format` 未填充（可选项，数值格式已由 SQL 固定小数位保证）——保持现状。
+  2. 默认日期按 UTC 计算（与计划/测试一致；既有财务报表用服务器本地时间）——按规格保留并在已知限制说明。
+  3. 报表 `self` 数据范围按 `org_id` 过滤（规格 §2/计划明确选择，与库存既有语义一致，不同于旧销售/采购模块按 `created_by` 的 `self`）——按规格保留。
+  4. `README.md` Stage 4E 已知限制仍写“报表/导出路径需后续接入”——**本次回填已更新**为 reporting 服务显式应用字段策略。
+  5. 非 `all` 数据范围集成断言覆盖 `inventory-balance` 的 `self/dept/company` 及 self 范围的 `inventory-transactions`/`ar-aging`/对账/导出，其余报表 SQL 通过共享 `appendOrgScope` 与单测覆盖——符合 §6.2 要求。
+
+### 5.2 独立代码质量复审
+
+- **结论：APPROVED**（无 Critical / Important 缺陷；仅 Minor 建议，不阻塞合并）。
+- 质量亮点：SQL 全参数化且所有源表按租户/组织范围过滤、权限分层与导出审计无数据行泄漏、`runReport`/对账在只读 `REPEATABLE READ` 事务中保证 count/totals/rows 快照一致、CSV 公式注入防护与 XLSX 最小 OOXML/XML 转义正确、SDK 下载复用鉴权/401 刷新一次/会话隔离/权限版本同步、前端请求序号与权限刷新无陈旧响应覆盖、集成测试具专用库名防护与清理/非空断言；单测覆盖率 reporting/app 95.3%、domain 96.2%、tabular 83.3%。
+- 复审运行 `go vet ./...`、`go test ./... -count=1`、`pnpm typecheck:web`、`pnpm test:frontend`、`pnpm test:sdk:permission-version` 均通过。
+- 非阻塞备注与处置：
+  1. `README.md:655` 陈旧表述——**本次回填已更新**。
+  2. 本报告状态行原引用“§6”与章节编号不一致——**本次回填已修正为 §5 并重排章节**。
+  3. `domain.AgeBucket`/`MarginPercent` 为契约参考纯函数，生产 SQL 使用等价表达式（已由集成测试与 SQL 对照锁定）；`RowFields` 合计分支当前无 `Summable` 列使用（保留为契约防御路径）。
+  4. `runReport` 只读事务成功路径通过 `defer tx.Rollback` 结束（无行为影响）。
+  5. `/report-options` 的 `keyword` 未限长且四个选项查询未设 LIMIT（当前租户主数据规模可接受，后续 4F-2 可加分页/上限）。
+  6. 销售/采购汇总的 `partners` 采用内连接（主数据当前仅软删除，缺失伙伴会从合计排除；后续可统一为 `LEFT JOIN`+`COALESCE`）。
+  7. `internal/modules/reporting/http` 无独立单测（handler 错误映射/参数收集由集成测试覆盖）；字段权限集成子测试未逐一覆盖 `purchase-detail`/`inventory-aging` 列保护（由共享实现与元数据单测覆盖）。
+
+### 5.3 最终结论
+
+Stage 4F-1 通过独立规格与代码质量复审（**SPEC COMPLIANT / APPROVED**），验收项满足；无遗留阻塞问题，分支可推送并按流程收尾。4F-2（定时导出、报表定义持久化、真实 Dashboard 指标等）留待后续阶段。
 
 ---
 
-## 5. 已知限制
+## 6. 已知限制
 
 - **4F-2 待后续**：报表定义持久化 CRUD/保存筛选方案、定时导出任务与 worker、导出文件对象存储、真实 Dashboard 指标、VAT 汇总/财务报表导出扩展、发票行级明细/手工开票改造、报表缓存/异步导出优化均不在 4F-1 范围。
 - **账龄时点限制**：`ar-aging`/`ap-aging` 的 `as_of` 仅用于过滤 `invoice_date <= as_of` 与计算逾期天数；已付/已抵/重估金额使用当前发票表头状态，不回溯历史日期的付款/核销/重估时点。仅按发票表头金额，不含行级明细。
 - **对账差异**：GL 中手工凭证、汇兑结算/重估不进入业务子账公式，`difference`/`mismatch` 为预期语义；`inventory` 的 GL 为全部 `posted`/`reversed` 凭证累计（含未来日期凭证，与既有 `/inventory/reconciliation` 一致），不提供按历史时点快照。
 - **导出**：同步在请求内完成，受 50,000 数据行上限与 OFFSET 分页约束；CSV 公式防护会给以 `=`、`+`、`@`、Tab、CR 开头或以 `-` 开头的非纯数字文本单元格加 `'` 前缀（与 API/XLSX 原始字符串不同）；XLSX 为最小 OOXML inline string，无样式/数值类型；导出仅覆盖 `reporting` 报表目录，VAT 汇总与既有财务报表只提供入口。
-- **筛选项**：`/report-options` 按租户返回客户/供应商/仓库/物料，不按调用者数据范围预过滤（报表数据与合计仍严格按数据范围过滤）。
+- **筛选项**：`/report-options` 按租户返回客户/供应商/仓库/物料，不按调用者数据范围预过滤（报表数据与合计仍严格按数据范围过滤）；`keyword` 未限长且查询未设返回上限（后续 4F-2 可加分页/上限）。
+- **时间与范围语义**：摘要类报表默认日期按 UTC（当月 1 日至服务器当前 UTC 日期），非 UTC 服务器在跨日边界可能与本地日期相差一天；报表 `self` 数据范围按源单据/余额的 `org_id` 过滤（与库存既有语义一致，区别于旧销售/采购模块按 `created_by` 的 `self`）；销售/采购汇总报表对 `partners` 使用内连接，若主数据缺失则对应单据不计入汇总（当前主数据仅软删除）。
+- **测试覆盖边界**：`internal/modules/reporting/http` 无独立 handler 单测（错误映射/参数收集由集成测试覆盖）；字段权限集成测试直接覆盖 `sales-detail`、`inventory-balance`、`inventory-transactions`、`sales-gross-profit`、`ar-aging` 与对账，未逐一覆盖 `purchase-detail`/`inventory-aging` 的列保护（与前者共用同一过滤实现与元数据单测）。
 - **字段权限**：仅对 `reporting` 报表元数据/行/合计/导出显式应用；对账行级保护按 `account` 分组，未知行分组默认隐藏（拒绝）。报表列排序固定为业务键，不支持按金额排序。
 - **性能**：2,000 行性能烟测满足阈值，`EXPLAIN` 在小数据量下可能仍为顺序扫描；大数据量/并发导出性能、缓存与异步任务留待 4F-2/4G。
 - **测试隔离**：干净库全量回归对历史套件遗留数据敏感，Stage 4F 测试已按共享库语义加固（`443ba17`）；其余阶段测试未做系统性隔离改造，新增断言应避免假设租户内仅存在本套件数据。
