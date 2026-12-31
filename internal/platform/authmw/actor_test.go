@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -495,7 +497,7 @@ func TestResolveActorContextLoadErrors(t *testing.T) {
 	tests := []struct {
 		name            string
 		configure       func(*fakeUserRepo, *fakeRoleRepo, *fakeOrgRepo, *fakeFieldLoader)
-		user            *domain.User
+		nilUser         bool
 		wantMessage     string
 		wantErrIs       error
 		wantUnavailable bool
@@ -543,7 +545,7 @@ func TestResolveActorContextLoadErrors(t *testing.T) {
 		},
 		{
 			name:            "nil user",
-			user:            nil,
+			nilUser:         true,
 			wantMessage:     "failed to load actor context",
 			wantErrIs:       ErrActorUnavailable,
 			wantUnavailable: true,
@@ -552,9 +554,9 @@ func TestResolveActorContextLoadErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			user := tt.user
-			if user == nil && tt.wantMessage != "failed to load actor context" {
-				user = activeUser()
+			user := activeUser()
+			if tt.nilUser {
+				user = nil
 			}
 			users := &fakeUserRepo{user: activeUser(), roleIDs: []string{"r1"}}
 			roles := &fakeRoleRepo{roleCodes: []string{"role"}, permissions: []string{"report.read"}}
@@ -575,8 +577,8 @@ func TestResolveActorContextLoadErrors(t *testing.T) {
 			if got := actorErrorMessage(err); got != tt.wantMessage {
 				t.Fatalf("actorErrorMessage(err) = %q, want %q", got, tt.wantMessage)
 			}
-			if tt.wantUnavailable && !errors.Is(err, ErrActorUnavailable) {
-				t.Fatalf("error = %v, want ErrActorUnavailable", err)
+			if errors.Is(err, ErrActorUnavailable) != tt.wantUnavailable {
+				t.Fatalf("errors.Is(err, ErrActorUnavailable) = %v, want %v; err=%v", errors.Is(err, ErrActorUnavailable), tt.wantUnavailable, err)
 			}
 			if tt.name == "permission version error" && fields.accessCalls != 0 {
 				t.Fatalf("EffectiveFieldAccess calls = %d after version error, want 0", fields.accessCalls)
@@ -624,6 +626,10 @@ func TestLoadOwnerContext(t *testing.T) {
 }
 
 func TestLoadOwnerContextErrors(t *testing.T) {
+	repoErr := errors.New("database down")
+	roleErr := errors.New("role query failed")
+	fieldErr := errors.New("permission version failed")
+
 	tests := []struct {
 		name            string
 		mutate          func(*fakeUserRepo, *fakeRoleRepo, *fakeFieldLoader)
@@ -640,11 +646,37 @@ func TestLoadOwnerContextErrors(t *testing.T) {
 			wantErrIs:       domain.ErrNotFound,
 		},
 		{
-			name: "user repository error",
+			name: "wrapped user not found",
 			mutate: func(u *fakeUserRepo, _ *fakeRoleRepo, _ *fakeFieldLoader) {
-				u.findErr = errors.New("database down")
+				u.user = nil
+				u.findErr = fmt.Errorf("query user: %w", domain.ErrNotFound)
 			},
 			wantUnavailable: true,
+			wantErrIs:       domain.ErrNotFound,
+		},
+		{
+			name: "user repository error is not unavailable",
+			mutate: func(u *fakeUserRepo, _ *fakeRoleRepo, _ *fakeFieldLoader) {
+				u.findErr = repoErr
+			},
+			wantUnavailable: false,
+			wantErrIs:       repoErr,
+		},
+		{
+			name: "context canceled repository error is not unavailable",
+			mutate: func(u *fakeUserRepo, _ *fakeRoleRepo, _ *fakeFieldLoader) {
+				u.findErr = context.Canceled
+			},
+			wantUnavailable: false,
+			wantErrIs:       context.Canceled,
+		},
+		{
+			name: "context deadline exceeded repository error is not unavailable",
+			mutate: func(u *fakeUserRepo, _ *fakeRoleRepo, _ *fakeFieldLoader) {
+				u.findErr = fmt.Errorf("query user: %w", context.DeadlineExceeded)
+			},
+			wantUnavailable: false,
+			wantErrIs:       context.DeadlineExceeded,
 		},
 		{
 			name: "nil user without error",
@@ -665,15 +697,18 @@ func TestLoadOwnerContextErrors(t *testing.T) {
 		{
 			name: "role load failure is not unavailable",
 			mutate: func(_ *fakeUserRepo, r *fakeRoleRepo, _ *fakeFieldLoader) {
-				r.roleCodesErr = errors.New("role query failed")
+				r.roleCodesErr = roleErr
 			},
-			wantErrIs: nil,
+			wantUnavailable: false,
+			wantErrIs:       roleErr,
 		},
 		{
 			name: "field load failure is not unavailable",
 			mutate: func(_ *fakeUserRepo, _ *fakeRoleRepo, f *fakeFieldLoader) {
-				f.versionErr = errors.New("permission version failed")
+				f.versionErr = fieldErr
 			},
+			wantUnavailable: false,
+			wantErrIs:       fieldErr,
 		},
 	}
 
@@ -702,6 +737,9 @@ func TestLoadOwnerContextErrors(t *testing.T) {
 			if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
 				t.Fatalf("error = %v, want errors.Is(%v)", err, tt.wantErrIs)
 			}
+			if tt.wantUnavailable && !strings.Contains(err.Error(), "u1") {
+				t.Fatalf("unavailable error = %q, want it to include user id u1", err.Error())
+			}
 			if ctx == nil || ctx.Value(testContextKey{}) != "base" {
 				t.Fatal("LoadOwnerContext error must return the input context")
 			}
@@ -709,6 +747,29 @@ func TestLoadOwnerContextErrors(t *testing.T) {
 				t.Fatal("failed LoadOwnerContext must not attach an actor")
 			}
 		})
+	}
+}
+
+func TestLoadOwnerContextCanceledContextPreservesContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	users := &fakeUserRepo{user: activeUser(), roleIDs: []string{"r1"}, findErr: errors.New("should not be reached")}
+	deps := ActorDeps{
+		Users: users,
+		Roles: &fakeRoleRepo{roleCodes: []string{"sales"}, permissions: []string{"report.read"}},
+		Orgs:  &fakeOrgRepo{org: &domain.Org{ID: "o1", Path: "/root/o1"}},
+	}
+
+	_, _, err := LoadOwnerContext(ctx, deps, "t1", "u1")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want errors.Is(context.Canceled)", err)
+	}
+	if errors.Is(err, ErrActorUnavailable) {
+		t.Fatalf("canceled context error = %v, must not be ErrActorUnavailable", err)
+	}
+	if users.findCalls != 0 {
+		t.Fatalf("FindByID calls = %d, want 0 for canceled context", users.findCalls)
 	}
 }
 
@@ -753,26 +814,91 @@ func TestContextLoaderAdapter(t *testing.T) {
 	})
 
 	t.Run("unavailable user preserves sentinel", func(t *testing.T) {
-		for _, status := range []string{domain.UserStatusDisabled, ""} {
-			user := activeUser()
-			if status == "" {
-				user = nil
-			} else {
-				user.Status = status
-			}
-			users := &fakeUserRepo{user: user, roleIDs: []string{"r1"}}
-			loader := &ContextLoader{Deps: ActorDeps{
-				Users: users,
-				Roles: &fakeRoleRepo{},
-				Orgs:  &fakeOrgRepo{org: &domain.Org{ID: "o1", Path: "/root/o1"}},
-			}}
-			ctx, err := loader.LoadOwnerContext(context.Background(), "t1", "u1")
-			if !errors.Is(err, ErrActorUnavailable) {
-				t.Fatalf("status %q: error = %v, want ErrActorUnavailable", status, err)
-			}
-			if ctx == nil {
-				t.Fatal("LoadOwnerContext returned nil context on error")
-			}
+		cases := []struct {
+			name      string
+			configure func(*fakeUserRepo)
+		}{
+			{
+				name: "not found error",
+				configure: func(u *fakeUserRepo) {
+					u.user = nil
+					u.findErr = domain.ErrNotFound
+				},
+			},
+			{
+				name: "nil user without error",
+				configure: func(u *fakeUserRepo) {
+					u.user = nil
+					u.findErr = nil
+				},
+			},
+			{
+				name: "disabled user",
+				configure: func(u *fakeUserRepo) {
+					u.user = activeUser()
+					u.user.Status = domain.UserStatusDisabled
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				users := &fakeUserRepo{user: activeUser(), roleIDs: []string{"r1"}}
+				tc.configure(users)
+				loader := &ContextLoader{Deps: ActorDeps{
+					Users: users,
+					Roles: &fakeRoleRepo{},
+					Orgs:  &fakeOrgRepo{org: &domain.Org{ID: "o1", Path: "/root/o1"}},
+				}}
+				ctx, err := loader.LoadOwnerContext(context.Background(), "t1", "u1")
+				if !errors.Is(err, ErrActorUnavailable) {
+					t.Fatalf("error = %v, want ErrActorUnavailable", err)
+				}
+				if !strings.Contains(err.Error(), "u1") {
+					t.Fatalf("error = %q, want it to include user id u1", err.Error())
+				}
+				if ctx == nil {
+					t.Fatal("LoadOwnerContext returned nil context on error")
+				}
+				if _, ok := auth.ActorFrom(ctx); ok {
+					t.Fatal("failed LoadOwnerContext must not attach an actor")
+				}
+			})
+		}
+	})
+
+	t.Run("repository failure is propagated without unavailable sentinel", func(t *testing.T) {
+		repoErr := errors.New("database down")
+		users := &fakeUserRepo{findErr: repoErr}
+		loader := &ContextLoader{Deps: ActorDeps{
+			Users: users,
+			Roles: &fakeRoleRepo{},
+			Orgs:  &fakeOrgRepo{org: &domain.Org{ID: "o1", Path: "/root/o1"}},
+		}}
+		ctx, err := loader.LoadOwnerContext(context.Background(), "t1", "u1")
+		if !errors.Is(err, repoErr) {
+			t.Fatalf("error = %v, want errors.Is(%v)", err, repoErr)
+		}
+		if errors.Is(err, ErrActorUnavailable) {
+			t.Fatalf("repository error = %v, must not be ErrActorUnavailable", err)
+		}
+		if ctx == nil {
+			t.Fatal("LoadOwnerContext returned nil context on error")
+		}
+	})
+
+	t.Run("canceled context is propagated without unavailable sentinel", func(t *testing.T) {
+		users := &fakeUserRepo{findErr: fmt.Errorf("query owner: %w", context.Canceled)}
+		loader := &ContextLoader{Deps: ActorDeps{
+			Users: users,
+			Roles: &fakeRoleRepo{},
+			Orgs:  &fakeOrgRepo{org: &domain.Org{ID: "o1", Path: "/root/o1"}},
+		}}
+		_, err := loader.LoadOwnerContext(context.Background(), "t1", "u1")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want errors.Is(context.Canceled)", err)
+		}
+		if errors.Is(err, ErrActorUnavailable) {
+			t.Fatalf("canceled error = %v, must not be ErrActorUnavailable", err)
 		}
 	})
 

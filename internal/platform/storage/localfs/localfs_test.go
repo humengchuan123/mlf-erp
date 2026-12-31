@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/mlf-erp/mlf-erp/internal/platform/storage"
 )
@@ -52,6 +53,16 @@ func TestNewRejectsEmptyRoot(t *testing.T) {
 	}
 }
 
+func TestNewRejectsExistingRegularFile(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "report-exports")
+	if err := os.WriteFile(root, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	if _, err := New(root); err == nil {
+		t.Fatalf("New(%q) on existing regular file returned nil error", root)
+	}
+}
+
 func TestPutGetDeleteRoundTrip(t *testing.T) {
 	store, _ := newTestStore(t)
 	ctx := context.Background()
@@ -82,6 +93,55 @@ func TestPutGetDeleteRoundTrip(t *testing.T) {
 	}
 	if _, err := store.Get(ctx, key); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Get() after Delete() error = %v, want storage.ErrNotFound", err)
+	}
+}
+
+func TestPutFailingReaderPreservesExistingObjectAndCleansTempFiles(t *testing.T) {
+	store, root := newTestStore(t)
+	ctx := context.Background()
+	key := "tenant/t1/reports/s1/r1.csv"
+	if err := store.Put(ctx, key, strings.NewReader("original-content"), 16, "text/csv"); err != nil {
+		t.Fatalf("initial Put() error = %v", err)
+	}
+
+	readErr := errors.New("simulated read failure")
+	reader := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(readErr))
+	if err := store.Put(ctx, key, reader, 0, "text/csv"); !errors.Is(err, readErr) {
+		t.Fatalf("failing Put() error = %v, want errors.Is(readErr)", err)
+	}
+
+	stored, err := store.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get() after failed overwrite error = %v", err)
+	}
+	got, err := io.ReadAll(stored)
+	_ = stored.Close()
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if string(got) != "original-content" {
+		t.Fatalf("content after failed overwrite = %q, want %q", got, "original-content")
+	}
+
+	newKey := "tenant/t1/reports/s1/new.csv"
+	if err := store.Put(ctx, newKey, iotest.ErrReader(readErr), 0, "text/csv"); !errors.Is(err, readErr) {
+		t.Fatalf("failing Put() for new key error = %v, want errors.Is(readErr)", err)
+	}
+	if _, err := store.Get(ctx, newKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("Get() after failed new Put error = %v, want storage.ErrNotFound", err)
+	}
+
+	dir := filepath.Join(root, "tenant", "t1", "reports", "s1")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q) error = %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if len(names) != 1 || names[0] != "r1.csv" {
+		t.Fatalf("directory entries = %v, want only [r1.csv] with no temp files", names)
 	}
 }
 

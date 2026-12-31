@@ -187,17 +187,28 @@ func ResolveActorContext(ctx context.Context, deps ActorDeps, user *domain.User)
 }
 
 // LoadOwnerContext loads the user and resolves the actor context for a
-// background worker. Missing or inactive users return ErrActorUnavailable.
+// background worker. Only a missing user (ErrNotFound or nil) or an inactive
+// user returns ErrActorUnavailable; other repository errors are returned as
+// regular wrapped errors preserving the underlying error chain.
 func LoadOwnerContext(ctx context.Context, deps ActorDeps, tenantID, userID string) (context.Context, auth.Actor, error) {
 	if deps.Users == nil {
 		return ctx, auth.Actor{}, errors.New("authmw: users repository is required")
 	}
+	if err := ctx.Err(); err != nil {
+		return ctx, auth.Actor{}, fmt.Errorf("authmw: load owner user %s: %w", userID, err)
+	}
 	user, err := deps.Users.FindByID(ctx, tenantID, userID)
 	if err != nil {
-		return ctx, auth.Actor{}, fmt.Errorf("%w: load user: %w", ErrActorUnavailable, err)
+		if errors.Is(err, domain.ErrNotFound) {
+			return ctx, auth.Actor{}, fmt.Errorf("%w: user %s not found: %w", ErrActorUnavailable, userID, err)
+		}
+		return ctx, auth.Actor{}, fmt.Errorf("authmw: load owner user %s: %w", userID, err)
 	}
-	if user == nil || !user.IsActive() {
-		return ctx, auth.Actor{}, fmt.Errorf("%w: user %s is missing or inactive", ErrActorUnavailable, userID)
+	if user == nil {
+		return ctx, auth.Actor{}, fmt.Errorf("%w: user %s not found", ErrActorUnavailable, userID)
+	}
+	if !user.IsActive() {
+		return ctx, auth.Actor{}, fmt.Errorf("%w: user %s is inactive", ErrActorUnavailable, userID)
 	}
 	return ResolveActorContext(ctx, deps, user)
 }
