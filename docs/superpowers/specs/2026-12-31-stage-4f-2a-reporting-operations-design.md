@@ -234,8 +234,8 @@
   - `view.go`：`ReportView` 类型；`schedule.go`：`ReportSchedule`、`ReportScheduleRun`、`ScheduleFrequency`/`RunTrigger`/`RunStatus` 常量、`NextRun(...)` 纯函数及参数/频率校验 helper；`dashboard.go`：`DashboardSummary` 及分区 DTO（含字段遗漏语义由 app 层构建，domain 只定义数据形状）；无框架/DB 依赖。
   - 视图/方案仓储接口 `ViewRepository`、`ScheduleRepository`（含保存、查询、按 ID、更新、删除、运行列表/创建/认领/更新/保留清理、Dashboard 聚合查询）等，命名将在计划中固定。
 - `internal/modules/reporting/app`：
-  - `view_service.go`：创建/列表/更新/删除视图；参数校验复用 `resolveParams` 并执行 §2 白名单与规范化；所有权/共享判定；审计。
-  - `schedule_service.go`：方案 CRUD/列表/详情/立即执行/运行列表/下载元数据；参数与频率校验、`NextRun` 计算、所有权检查；删除时先取 storage keys 后删除；审计。
+  - `view_service.go`：创建/列表/更新/删除视图；参数校验复用 `resolveParams` 并执行 §2 白名单与规范化；所有权/共享判定（审计由 HTTP handler 写入）。
+  - `schedule_service.go`：方案 CRUD/列表/详情/立即执行/运行列表/下载元数据；参数与频率校验、`NextRun` 计算、所有权检查；删除时先取 storage keys 后删除（审计由 HTTP handler 写入）。
   - `dashboard_service.go`：调用 Dashboard 仓储并在 app 层应用 `fieldperm.Access` 的 allow/mask/deny（缺失上下文默认拒绝）与分区权限判定。
   - `worker.go`（或 `export_worker.go`）：Worker 循环/单 tick 逻辑（恢复卡死、认领、执行、审计、保留清理），依赖接口便于单测（schedule repo、report exporter、storage、actor loader、audit，logger）；复用 `ReportService.Export`。
 - `internal/modules/reporting/infra/postgres`：
