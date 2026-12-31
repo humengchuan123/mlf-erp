@@ -1,5 +1,5 @@
 import { api } from './client'
-import type { DownloadFile } from './client'
+import type { DownloadFile, RequestOptions } from './client'
 
 export type ReportParamType = 'date' | 'uuid' | 'string' | 'enum'
 export type ReportColumnType =
@@ -96,7 +96,7 @@ export interface ReportView {
 export interface ReportViewInput {
   name: string
   report_key: string
-  params?: Record<string, string>
+  params?: Record<string, string> | null
   is_shared?: boolean
 }
 
@@ -127,7 +127,7 @@ export interface ReportSchedule {
 export interface ReportScheduleInput {
   name: string
   report_key: string
-  params?: Record<string, string>
+  params?: Record<string, string> | null
   format: ReportExportFormat
   frequency: ScheduleFrequency
   hour: number
@@ -221,8 +221,8 @@ export const reportingApi = {
   schedule(id: string): Promise<ReportSchedule> {
     return api.get<ReportSchedule>(`/report-schedules/${encodeURIComponent(id)}`)
   },
-  createSchedule(input: ReportScheduleInput): Promise<ReportSchedule> {
-    return api.post<ReportSchedule>('/report-schedules', input)
+  createSchedule(input: ReportScheduleInput, options?: RequestOptions): Promise<ReportSchedule> {
+    return api.post<ReportSchedule>('/report-schedules', input, options)
   },
   updateSchedule(id: string, input: ReportScheduleInput): Promise<ReportSchedule> {
     return api.put<ReportSchedule>(`/report-schedules/${encodeURIComponent(id)}`, input)
@@ -230,8 +230,12 @@ export const reportingApi = {
   deleteSchedule(id: string): Promise<{ id: string }> {
     return api.delete<{ id: string }>(`/report-schedules/${encodeURIComponent(id)}`)
   },
-  runSchedule(id: string): Promise<ReportScheduleRun> {
-    return api.post<ReportScheduleRun>(`/report-schedules/${encodeURIComponent(id)}/run-now`)
+  runSchedule(id: string, options?: RequestOptions): Promise<ReportScheduleRun> {
+    return api.post<ReportScheduleRun>(
+      `/report-schedules/${encodeURIComponent(id)}/run-now`,
+      undefined,
+      options
+    )
   },
   scheduleRuns(
     id: string,

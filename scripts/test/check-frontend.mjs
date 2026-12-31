@@ -22,6 +22,26 @@ function assertFile(path, checks) {
   }
 }
 
+function assertSection(path, startMarker, endMarker, checks) {
+  if (!existsSync(resolve(root, path))) {
+    failures.push(`missing file: ${path}`)
+    return
+  }
+  const content = read(path)
+  const start = content.indexOf(startMarker)
+  const end = start < 0 ? -1 : content.indexOf(endMarker, start + startMarker.length)
+  if (start < 0 || end < 0) {
+    failures.push(`${path} missing section: ${startMarker}`)
+    return
+  }
+  const section = content.slice(start, end)
+  for (const check of checks) {
+    if (!section.includes(check)) {
+      failures.push(`${path} [${startMarker.trim()}] missing: ${check}`)
+    }
+  }
+}
+
 assertFile('apps/web/src/router/index.ts', [
   "path: 'sales/orders'",
   'OrderListView.vue',
@@ -1733,6 +1753,7 @@ assertFile('packages/sdk/src/dashboard.ts', [
 ])
 
 assertFile('packages/sdk/src/reporting.ts', [
+  "import type { DownloadFile, RequestOptions } from './client'",
   'ReportView',
   'ReportViewInput',
   'ReportSchedule',
@@ -1745,6 +1766,7 @@ assertFile('packages/sdk/src/reporting.ts', [
   "type ScheduleFrequency = 'daily' | 'weekly' | 'monthly'",
   "type ReportRunTrigger = 'scheduled' | 'manual'",
   "type ReportRunStatus = 'pending' | 'running' | 'succeeded' | 'failed'",
+  'params?: Record<string, string> | null',
   'day_of_week: number | null',
   'day_of_month: number | null',
   'next_run_at: string | null',
@@ -1758,10 +1780,10 @@ assertFile('packages/sdk/src/reporting.ts', [
   'deleteView(id: string): Promise<{ id: string }>',
   'schedules(): Promise<ReportSchedule[]>',
   'schedule(id: string): Promise<ReportSchedule>',
-  'createSchedule(input: ReportScheduleInput): Promise<ReportSchedule>',
+  'createSchedule(input: ReportScheduleInput, options?: RequestOptions): Promise<ReportSchedule>',
   'updateSchedule(id: string, input: ReportScheduleInput): Promise<ReportSchedule>',
   'deleteSchedule(id: string): Promise<{ id: string }>',
-  'runSchedule(id: string): Promise<ReportScheduleRun>',
+  'runSchedule(id: string, options?: RequestOptions): Promise<ReportScheduleRun>',
   'scheduleRuns(',
   'downloadRun(id: string): Promise<DownloadFile>',
   '/report-views${buildQuery(params)}',
@@ -1808,6 +1830,73 @@ assertFile('api/openapi.yaml', [
   "components/parameters/IdempotencyKey",
   "components/headers/PermissionVersion",
   "X-Permission-Version:"
+])
+
+assertSection('api/openapi.yaml', '  /report-views:', '  /report-views/{id}:', [
+  'X-Permission-Version:',
+  'components/headers/PermissionVersion',
+  'ReportViewInput',
+  'ReportView'
+])
+
+assertSection('api/openapi.yaml', '  /report-views/{id}:', '  /report-schedules:', [
+  'X-Permission-Version:',
+  'ReportViewInput',
+  "'400':",
+  "'404':",
+  "'409':"
+])
+
+assertSection('api/openapi.yaml', '  /report-schedules:', '  /report-schedules/{id}:', [
+  'X-Permission-Version:',
+  'components/parameters/IdempotencyKey',
+  'ReportScheduleInput',
+  "'201':"
+])
+
+assertSection('api/openapi.yaml', '  /report-schedules/{id}/run-now:', '  /report-schedules/{id}/runs:', [
+  'X-Permission-Version:',
+  'components/parameters/IdempotencyKey',
+  'ReportScheduleRun',
+  "'202':"
+])
+
+assertSection('api/openapi.yaml', '  /report-runs/{id}/download:', '  /dashboard/summary:', [
+  'X-Permission-Version:',
+  'components/headers/PermissionVersion',
+  'Content-Disposition',
+  'Content-Length',
+  'text/csv:',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:',
+  'application/octet-stream:',
+  "'400':",
+  "'404':"
+])
+
+assertSection('api/openapi.yaml', '  /dashboard/summary:', 'components:', [
+  'X-Permission-Version:',
+  'components/headers/PermissionVersion',
+  'DashboardSummary'
+])
+
+assertSection('api/openapi.yaml', '    ReportViewInput:', '    ReportSchedule:', [
+  "type: [object, 'null']",
+  'additionalProperties:'
+])
+
+assertSection('api/openapi.yaml', '    ReportScheduleInput:', '    ReportScheduleRun:', [
+  "type: [object, 'null']",
+  'additionalProperties:'
+])
+
+assertSection('api/openapi.yaml', '    ReportSchedule:', '    ReportScheduleInput:', [
+  "type: [integer, 'null']",
+  "type: [string, 'null']"
+])
+
+assertSection('api/openapi.yaml', '    ReportScheduleRun:', '    ReportScheduleRunList:', [
+  "type: [string, 'null']",
+  "type: [integer, 'null']"
 ])
 
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])

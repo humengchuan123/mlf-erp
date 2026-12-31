@@ -3,7 +3,7 @@ info:
   title: MLF ERP API
   version: 1.14.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B + Stage 4D-1 + Stage 4D-2 + Stage 4E + Stage 4F-1 API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B + Stage 4D-1 + Stage 4D-2 + Stage 4E + Stage 4F-1 + Stage 4F-2A API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -5428,6 +5428,12 @@ paths:
                           id:
                             type: string
                             format: uuid
+        '400':
+          description: Invalid id (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '401':
           description: Authentication required
           content:
@@ -5816,7 +5822,7 @@ paths:
         `X-Permission-Version`.
       responses:
         '200':
-          description: Report export file binary
+          description: Report export file binary (content type is the completed run's stored content type, for example CSV or XLSX)
           headers:
             X-Permission-Version:
               $ref: '#/components/headers/PermissionVersion'
@@ -5829,10 +5835,24 @@ paths:
               schema:
                 type: integer
           content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+        '400':
+          description: Invalid id (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
         '401':
           description: Authentication required
           content:
@@ -10482,7 +10502,7 @@ components:
           type: string
           description: Must exist in the report catalog.
         params:
-          type: object
+          type: [object, 'null']
           additionalProperties:
             type: string
           description: Optional declared report parameters; page, page_size and unknown keys are rejected.
@@ -10563,7 +10583,7 @@ components:
           type: string
           description: Must exist in the report catalog.
         params:
-          type: object
+          type: [object, 'null']
           additionalProperties:
             type: string
           description: Optional declared report parameters; page, page_size and unknown keys are rejected.
