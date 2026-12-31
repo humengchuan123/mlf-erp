@@ -60,12 +60,12 @@ function check(condition, message) {
 }
 
 const pendingResponses = []
-globalThis.fetch = async () => {
+globalThis.fetch = async (url, init) => {
   const factory = pendingResponses.shift()
   if (!factory) {
     throw new Error('unexpected fetch without queued response')
   }
-  return factory()
+  return factory(url, init)
 }
 
 // 1. Reentrant refresh: handler calls /auth/me that returns a newer version.
@@ -522,6 +522,205 @@ check(
   sdk.getPermissionVersion() === 101,
   `version after lower commit = ${sdk.getPermissionVersion()}, want 101`
 )
+sdk.setPermissionVersion(null)
+
+// 15. Binary download returns blob/filename/content-type and syncs permission version.
+sdk.setPermissionVersionHandler(null)
+sdk.setAuthSession('TOKEN-DOWNLOAD', 'REFRESH-DOWNLOAD')
+sdk.setPermissionVersion(41)
+let downloadRequest = null
+pendingResponses.push((url, init) => {
+  downloadRequest = { url, init }
+  return new Response(new Uint8Array([0xEF, 0xBB, 0xBF, 0x61]), {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="report-sales-summary-20261231-100000.csv"',
+      'X-Permission-Version': '42'
+    }
+  })
+})
+let downloaded
+try {
+  downloaded = await withTimeout(
+    sdk.api.download('/reports/sales-summary/export?format=csv'),
+    'binary download'
+  )
+} catch (error) {
+  failures.push(`binary download failed: ${error.message}`)
+}
+check(
+  downloaded?.filename === 'report-sales-summary-20261231-100000.csv',
+  `download filename = ${downloaded?.filename}, want report-sales-summary-20261231-100000.csv`
+)
+check(
+  downloaded?.contentType?.startsWith('text/csv') === true,
+  `download content type = ${downloaded?.contentType}, want text/csv`
+)
+check(downloaded?.blob?.size === 4, `download blob size = ${downloaded?.blob?.size}, want 4`)
+check(
+  sdk.getPermissionVersion() === 42,
+  `version after download = ${sdk.getPermissionVersion()}, want 42`
+)
+const downloadHeaders = new Headers(downloadRequest?.init?.headers)
+check(
+  downloadHeaders.get('Authorization') === 'Bearer TOKEN-DOWNLOAD',
+  `download authorization = ${downloadHeaders.get('Authorization')}, want Bearer TOKEN-DOWNLOAD`
+)
+check(
+  downloadRequest?.url === '/api/v1/reports/sales-summary/export?format=csv',
+  `download url = ${downloadRequest?.url}`
+)
+
+// 16. Binary download maps JSON error envelopes to ApiError.
+pendingResponses.push(
+  () =>
+    new Response(
+      JSON.stringify({ code: 'REPORT_EXPORT_TOO_LARGE', message: 'report export exceeds 50000 rows' }),
+      {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' }
+      }
+    )
+)
+let downloadError
+try {
+  await withTimeout(
+    sdk.api.download('/reports/sales-summary/export?format=csv'),
+    'download error envelope'
+  )
+} catch (error) {
+  downloadError = error
+}
+check(
+  downloadError instanceof sdk.ApiError,
+  `download error should be ApiError, got ${downloadError?.name}`
+)
+check(
+  downloadError?.code === 'REPORT_EXPORT_TOO_LARGE',
+  `download error code = ${downloadError?.code}, want REPORT_EXPORT_TOO_LARGE`
+)
+check(downloadError?.status === 400, `download error status = ${downloadError?.status}, want 400`)
+check(
+  downloadError?.message === 'report export exceeds 50000 rows',
+  `download error message = ${downloadError?.message}`
+)
+
+// 17. Binary download refreshes an expired token once and retries.
+sdk.setAuthSession('TOKEN-DL-EXPIRED', 'REFRESH-DL-EXPIRED')
+sdk.setPermissionVersion(42)
+let downloadRefreshCalls = 0
+let downloadUnauthorizedCalls = 0
+sdk.setUnauthorizedHandler(() => {
+  downloadUnauthorizedCalls += 1
+})
+sdk.setRefreshHandler(async () => {
+  downloadRefreshCalls += 1
+  sdk.setAuthTokens('TOKEN-DL-FRESH', 'REFRESH-DL-FRESH')
+  return 'TOKEN-DL-FRESH'
+})
+const downloadAttempts = []
+pendingResponses.push((url, init) => {
+  downloadAttempts.push(new Headers(init.headers).get('Authorization'))
+  return expiredResponse()
+})
+pendingResponses.push((url, init) => {
+  downloadAttempts.push(new Headers(init.headers).get('Authorization'))
+  return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="report-sales-summary-20261231-100000.xlsx"',
+      'X-Permission-Version': '43'
+    }
+  })
+})
+let retriedDownload
+try {
+  retriedDownload = await withTimeout(
+    sdk.api.download('/reports/sales-summary/export?format=xlsx'),
+    'download 401 retry'
+  )
+} catch (error) {
+  failures.push(`download 401 retry failed: ${error.message}`)
+}
+check(downloadRefreshCalls === 1, `download refresh calls = ${downloadRefreshCalls}, want 1`)
+check(
+  downloadUnauthorizedCalls === 0,
+  `download unauthorized calls = ${downloadUnauthorizedCalls}, want 0`
+)
+check(
+  downloadAttempts.join(',') === 'Bearer TOKEN-DL-EXPIRED,Bearer TOKEN-DL-FRESH',
+  `download retry attempts = ${downloadAttempts.join(',')}`
+)
+check(
+  retriedDownload?.filename === 'report-sales-summary-20261231-100000.xlsx',
+  `retried download filename = ${retriedDownload?.filename}`
+)
+check(
+  retriedDownload?.contentType ===
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  `retried download content type = ${retriedDownload?.contentType}`
+)
+check(
+  sdk.getPermissionVersion() === 43,
+  `version after download retry = ${sdk.getPermissionVersion()}, want 43`
+)
+
+// 18. A 401 download refresh that loses the session race must not retry the old
+// download, invoke logout, or sync the stale response header.
+sdk.setAuthSession('OLD-DL-TOKEN', 'OLD-DL-REFRESH')
+sdk.setPermissionVersion(50)
+let staleDownloadUnauthorizedCalls = 0
+let staleDownloadRefreshCalls = 0
+sdk.setUnauthorizedHandler(() => {
+  staleDownloadUnauthorizedCalls += 1
+})
+sdk.setRefreshHandler(async () => {
+  staleDownloadRefreshCalls += 1
+  sdk.setAuthSession('NEW-DL-TOKEN', 'NEW-DL-REFRESH')
+  sdk.setPermissionVersion(60)
+  return null
+})
+pendingResponses.push(
+  () =>
+    new Response(JSON.stringify({ code: 'UNAUTHORIZED', message: 'expired', data: null }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json', 'X-Permission-Version': '999' }
+    })
+)
+let staleDownloadErrorStatus = 0
+try {
+  await withTimeout(
+    sdk.api.download('/reports/sales-summary/export?format=csv'),
+    'stale download 401 probe'
+  )
+} catch (error) {
+  staleDownloadErrorStatus = error?.status ?? -1
+}
+check(
+  staleDownloadRefreshCalls === 1,
+  `stale download refresh calls = ${staleDownloadRefreshCalls}, want 1`
+)
+check(
+  staleDownloadUnauthorizedCalls === 0,
+  `stale download unauthorized calls = ${staleDownloadUnauthorizedCalls}, want 0`
+)
+check(
+  sdk.getAccessToken() === 'NEW-DL-TOKEN',
+  `access token after stale download 401 = ${sdk.getAccessToken()}, want NEW-DL-TOKEN`
+)
+check(
+  sdk.getPermissionVersion() === 60,
+  `version after stale download 401 = ${sdk.getPermissionVersion()}, want 60`
+)
+check(
+  staleDownloadErrorStatus === 401,
+  `stale download 401 error status = ${staleDownloadErrorStatus}, want 401`
+)
+sdk.setUnauthorizedHandler(null)
+sdk.setRefreshHandler(null)
+sdk.setAuthSession(null, null)
 sdk.setPermissionVersion(null)
 
 sdk.setPermissionVersionHandler(null)

@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MLF ERP API
-  version: 1.12.0
+  version: 1.13.0
   description: |
-    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B + Stage 4D-1 + Stage 4D-2 + Stage 4E API contract.
+    MLF ERP Stage 1 + Stage 2 + Stage 3A/3B/3C/3D/3E/3F/3G/3H/3I/3J/3K + Stage 4B + Stage 4B-2A + Stage 4B-2B + Stage 4B-2C + Stage 4C-1 + Stage 4C-2A + Stage 4C-2B + Stage 4D-1 + Stage 4D-2 + Stage 4E + Stage 4F-1 API contract.
     Master data uses a generic CRUD surface under /masterdata/{entity}.
     Purchase, sales, inventory, receivables/payables, payments, general ledger and reports are included.
     Stage 3H adds sales returns and credit notes; Stage 3I adds purchase returns.
@@ -55,6 +55,18 @@ info:
     `PERMISSION_IN_USE` (409). New permissions: `system.permission.read`,
     `system.permission.write`, `system.field_policy.read`, `system.field_policy.write`,
     `system.data_scope.read`, `system.data_scope.write`.
+    Stage 4F-1 adds the core reporting center: 11 built-in reports (sales, purchase,
+    inventory, AR/AP aging and subledger-to-GL reconciliation) with catalog, metadata,
+    filterable/paginated data and filter options under `/reports` and `/report-options`.
+    Read endpoints require `report.read`; `/reports/{key}/export` requires both `report.read`
+    and `report.export`. Reports apply field permissions and data scope server-side (`deny`
+    omits columns/keys, `mask` returns `"***"`), and pagination/export share the same filter
+    parameters. Exports are synchronous binary CSV (`text/csv`, UTF-8 BOM with
+    formula-injection guard) or XLSX
+    (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) responses with
+    `Content-Disposition` and `X-Permission-Version` headers; exceeding 50,000 data rows
+    returns HTTP 400 `REPORT_EXPORT_TOO_LARGE` in the standard JSON `ApiResponse` envelope.
+    Successful exports are audited as `report.export`.
 servers:
   - url: /api/v1
 security:
@@ -4858,6 +4870,364 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
+  /reports:
+    get:
+      summary: List report catalog
+      description: Requires `report.read`. Returns the 11 built-in report catalog entries sorted by category and key.
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportCatalogData'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /report-options:
+    get:
+      summary: List filter options for reporting
+      description: Requires `report.read`. Returns tenant-scoped customers, suppliers, warehouses and materials for report filter inputs.
+      parameters:
+        - in: query
+          name: keyword
+          required: false
+          description: Optional filter on code or name.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportOptions'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /reports/{key}:
+    get:
+      summary: Get report metadata
+      description: Requires `report.read`. Returns parameter definitions and visible columns after field-permission filtering.
+      parameters:
+        - in: path
+          name: key
+          required: true
+          description: Report key (for example `sales-summary`).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportDefinition'
+        '400':
+          description: Invalid report input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Report not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /reports/{key}/data:
+    get:
+      summary: Query report data
+      description: Requires `report.read`. Applies data scope, field permissions and report default sorting; `totals` covers all filtered rows rather than only the current page.
+      parameters:
+        - in: path
+          name: key
+          required: true
+          description: Report key (for example `sales-summary`).
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - in: query
+          name: start_date
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: end_date
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: as_of
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: customer_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: supplier_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: partner_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: doc_type
+          schema:
+            type: string
+            enum: [shipment, return, receipt]
+        - in: query
+          name: direction
+          schema:
+            type: string
+            enum: [in, out]
+        - in: query
+          name: biz_type
+          schema:
+            type: string
+        - in: query
+          name: keyword
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ReportData'
+        '400':
+          description: Invalid parameter value (`BAD_REQUEST`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Report not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /reports/{key}/export:
+    get:
+      summary: Export a report as CSV or XLSX
+      description: |
+        Requires `report.read` and `report.export`. Synchronously exports all filtered rows
+        (up to 50,000 data rows, without pagination) in the report default sort order, applying
+        the same field-permission omission and `"***"` masking as JSON data responses. Success
+        responses are file binaries with `Content-Disposition: attachment;
+        filename="report-<key>-<YYYYMMDD-HHMMSS>.<format>"` and `X-Permission-Version`. CSV is
+        UTF-8 with BOM; cells starting with `=`, `+`, `@`, tab, CR, or `-` (unless a plain
+        signed decimal number) are prefixed with `'` to prevent spreadsheet formula injection.
+        Errors return the standard JSON `ApiResponse` envelope; invalid parameters return HTTP
+        400 `BAD_REQUEST`, exceeding 50,000 rows returns HTTP 400 `REPORT_EXPORT_TOO_LARGE`,
+        missing permissions return HTTP 403 `FORBIDDEN`, and unknown reports return HTTP 404
+        `NOT_FOUND`. Successful exports are audited as `report.export` without row data.
+      parameters:
+        - in: path
+          name: key
+          required: true
+          description: Report key (for example `sales-summary`).
+          schema:
+            type: string
+        - in: query
+          name: format
+          required: true
+          schema:
+            type: string
+            enum: [csv, xlsx]
+        - in: query
+          name: start_date
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: end_date
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: as_of
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: customer_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: supplier_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: partner_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: warehouse_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: material_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: doc_type
+          schema:
+            type: string
+            enum: [shipment, return, receipt]
+        - in: query
+          name: direction
+          schema:
+            type: string
+            enum: [in, out]
+        - in: query
+          name: biz_type
+          schema:
+            type: string
+        - in: query
+          name: keyword
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Report file binary
+          headers:
+            X-Permission-Version:
+              $ref: '#/components/headers/PermissionVersion'
+            Content-Disposition:
+              description: Attachment filename (`report-<key>-<YYYYMMDD-HHMMSS>.<format>`).
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid parameter or format (`BAD_REQUEST`), or export exceeds 50000 rows (`REPORT_EXPORT_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '403':
+          description: Missing report.read or report.export permission (`FORBIDDEN`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '404':
+          description: Report not found (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -9250,3 +9620,165 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/PermissionSubjects'
+    ReportCatalogItem:
+      type: object
+      required: [key, title, category, description]
+      properties:
+        key:
+          type: string
+        title:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+    ReportCatalogData:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportCatalogItem'
+    ReportParamOption:
+      type: object
+      required: [value, label]
+      properties:
+        value:
+          type: string
+        label:
+          type: string
+    ReportParam:
+      type: object
+      required: [name, label, type, required]
+      properties:
+        name:
+          type: string
+        label:
+          type: string
+        type:
+          type: string
+          enum: [date, uuid, string, enum]
+        required:
+          type: boolean
+        default_value:
+          type: string
+          description: Normalized default value resolved by the server.
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportParamOption'
+    ReportColumn:
+      type: object
+      required: [key, title, type, align]
+      properties:
+        key:
+          type: string
+        title:
+          type: string
+        type:
+          type: string
+          enum: [string, date, datetime, int, decimal, percent, status]
+        align:
+          type: string
+          enum: [left, right]
+        format:
+          type: string
+    ReportDefinition:
+      type: object
+      required: [key, title, category, description, params, columns, exportable]
+      properties:
+        key:
+          type: string
+        title:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+        params:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportParam'
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportColumn'
+        exportable:
+          type: boolean
+          description: True when the current user has both `report.read` and `report.export`.
+    ReportDrilldown:
+      type: object
+      required: [report_key, params]
+      properties:
+        report_key:
+          type: string
+        params:
+          type: object
+          additionalProperties:
+            type: string
+    ReportRow:
+      type: object
+      additionalProperties: true
+      description: Row values keyed by visible column key; denied columns are omitted and masked values are `"***"`.
+      properties:
+        drilldown:
+          $ref: '#/components/schemas/ReportDrilldown'
+    ReportData:
+      type: object
+      required: [report_key, columns, items, total, page, page_size, totals, generated_at]
+      properties:
+        report_key:
+          type: string
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportColumn'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportRow'
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+        totals:
+          type: object
+          additionalProperties: true
+          description: Totals across all filtered rows keyed by visible summable column key.
+        generated_at:
+          type: string
+          format: date-time
+    ReportOptionItem:
+      type: object
+      required: [id, code, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+    ReportOptions:
+      type: object
+      required: [customers, suppliers, warehouses, materials]
+      properties:
+        customers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportOptionItem'
+        suppliers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportOptionItem'
+        warehouses:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportOptionItem'
+        materials:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportOptionItem'

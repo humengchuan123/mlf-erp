@@ -1148,7 +1148,7 @@ assertFile('api/openapi.yaml', [
   'Stage 4B-2C adds operation approval flows for sales shipments',
   'Stage 4D-1 adds inventory operations',
   'Stage 4D-2 adds material batch/serial/shelf-life tracking',
-  'version: 1.12.0',
+  'version: 1.13.0',
   '/inventory/batches:',
   '/inventory/serials:',
   '/inventory/traceability:',
@@ -1542,7 +1542,7 @@ assertFile('scripts/test/check-sdk-permission-version.mjs', [
 ])
 
 assertFile('api/openapi.yaml', [
-  'version: 1.12.0',
+  'version: 1.13.0',
   'Stage 4E adds fine-grained field permissions',
   '/system/permissions:',
   '/system/permissions/{code}:',
@@ -1573,6 +1573,84 @@ assertFile('api/openapi.yaml', [
   'PermissionSubjects:',
   'system.field_policy.write',
   'system.data_scope.write'
+])
+
+assertFile('packages/sdk/src/index.ts', ['./reporting'])
+
+assertFile('packages/sdk/src/client.ts', [
+  'DownloadFile',
+  'filenameFromDisposition',
+  'async download(',
+  'Content-Disposition',
+  'response.blob()',
+  "response.headers.get('X-Permission-Version')"
+])
+
+assertFile('packages/sdk/src/reporting.ts', [
+  'reportingApi',
+  'ReportCatalogItem',
+  'ReportParamOption',
+  'ReportParameter',
+  'ReportColumn',
+  'ReportDefinition',
+  'ReportDrilldown',
+  'ReportRow',
+  'ReportResult',
+  'ReportOptionItem',
+  'ReportOptions',
+  'ReportExportFormat',
+  'buildQuery(',
+  'encodeURIComponent(key)',
+  'catalog(',
+  'get(key: string)',
+  'data(key: string',
+  'options(params',
+  'export(',
+  '/reports',
+  '/report-options',
+  '/export',
+  'api.download(',
+  'result.items ?? []'
+])
+
+assertFile('scripts/test/check-sdk-permission-version.mjs', [
+  'REPORT_EXPORT_TOO_LARGE',
+  'report-sales-summary-20261231-100000.csv',
+  'report-sales-summary-20261231-100000.xlsx',
+  'downloadRefreshCalls',
+  'binary download',
+  'download error envelope',
+  'stale download 401 probe'
+])
+
+assertFile('api/openapi.yaml', [
+  'Stage 4F-1 adds the core reporting center',
+  '/reports:',
+  '/report-options:',
+  '/reports/{key}:',
+  '/reports/{key}/data:',
+  '/reports/{key}/export:',
+  'ReportCatalogItem:',
+  'ReportCatalogData:',
+  'ReportParamOption:',
+  'ReportParam:',
+  'ReportColumn:',
+  'ReportDefinition:',
+  'ReportDrilldown:',
+  'ReportRow:',
+  'ReportData:',
+  'ReportOptionItem:',
+  'ReportOptions:',
+  'report_key:',
+  'generated_at:',
+  'default_value:',
+  'exportable:',
+  'REPORT_EXPORT_TOO_LARGE',
+  'Content-Disposition',
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'report.read',
+  'report.export'
 ])
 
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])

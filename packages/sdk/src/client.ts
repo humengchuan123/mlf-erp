@@ -20,6 +20,28 @@ export interface RequestOptions {
   idempotencyKey?: string
 }
 
+export interface DownloadFile {
+  blob: Blob
+  filename: string
+  contentType: string
+}
+
+function filenameFromDisposition(header: string | null): string {
+  if (!header) {
+    return 'report-export'
+  }
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      // fall through to plain filename
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header)
+  return plain?.[1]?.trim() || 'report-export'
+}
+
 let accessToken: string | null = null
 let refreshToken: string | null = null
 let authSessionGeneration = 0
@@ -253,6 +275,60 @@ export class ApiClient {
       throw new ApiError(body.code ?? 'HTTP_ERROR', body.message ?? response.statusText, response.status)
     }
     return body.data
+  }
+
+  async download(path: string, init: RequestInit = {}, retried = false): Promise<DownloadFile> {
+    const headers = new Headers(init.headers)
+    const requestAccessToken = accessToken
+    const requestSessionGeneration = authSessionGeneration
+    if (requestAccessToken) {
+      headers.set('Authorization', `Bearer ${requestAccessToken}`)
+    }
+    const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers })
+    const sameSession = authSessionGeneration === requestSessionGeneration
+
+    if (response.status === 401 && !retried && sameSession) {
+      if (accessToken && accessToken !== requestAccessToken) {
+        return this.download(path, init, true)
+      }
+      if (refreshHandler && accessToken === requestAccessToken) {
+        const newAccessToken = await refreshHandler()
+        if (authSessionGeneration === requestSessionGeneration) {
+          if (newAccessToken) {
+            return this.download(path, init, true)
+          }
+          unauthorizedHandler?.()
+        } else if (!accessToken) {
+          unauthorizedHandler?.()
+        }
+      } else if (!refreshHandler) {
+        unauthorizedHandler?.()
+      }
+    }
+
+    if (authSessionGeneration === requestSessionGeneration) {
+      await syncPermissionVersionFromHeader(response.headers.get('X-Permission-Version'))
+    }
+
+    if (!response.ok) {
+      let code = 'HTTP_ERROR'
+      let message = response.statusText || 'request failed'
+      try {
+        const body = (await response.json()) as ApiResponse<unknown>
+        if (body?.code) code = body.code
+        if (body?.message) message = body.message
+      } catch {
+        // non-JSON error body
+      }
+      throw new ApiError(code, message, response.status)
+    }
+
+    const blob = await response.blob()
+    return {
+      blob,
+      filename: filenameFromDisposition(response.headers.get('Content-Disposition')),
+      contentType: response.headers.get('Content-Type') ?? blob.type ?? 'application/octet-stream'
+    }
   }
 
   get<T>(path: string): Promise<T> {
