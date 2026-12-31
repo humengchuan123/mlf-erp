@@ -61,6 +61,10 @@ func scanSchedule(row rowScanner) (*domain.ReportSchedule, error) {
 	}
 	schedule.Params = params
 	schedule.Frequency = domain.ScheduleFrequency(frequency)
+	schedule.NextRunAt = normalizeUTCTimePtr(schedule.NextRunAt)
+	schedule.LastRunAt = normalizeUTCTimePtr(schedule.LastRunAt)
+	schedule.CreatedAt = normalizeUTCTime(schedule.CreatedAt)
+	schedule.UpdatedAt = normalizeUTCTime(schedule.UpdatedAt)
 	return &schedule, nil
 }
 
@@ -105,6 +109,10 @@ func scanRun(row rowScanner) (*domain.ReportScheduleRun, error) {
 	run.Params = params
 	run.Trigger = domain.RunTrigger(trigger)
 	run.Status = domain.RunStatus(status)
+	run.ScheduledFor = normalizeUTCTimePtr(run.ScheduledFor)
+	run.StartedAt = normalizeUTCTimePtr(run.StartedAt)
+	run.FinishedAt = normalizeUTCTimePtr(run.FinishedAt)
+	run.CreatedAt = normalizeUTCTime(run.CreatedAt)
 	return &run, nil
 }
 
