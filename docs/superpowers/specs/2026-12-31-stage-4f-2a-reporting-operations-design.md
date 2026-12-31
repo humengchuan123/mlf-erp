@@ -75,7 +75,7 @@
   - 200 返回更新后 `ReportView`；重名 409 `CONFLICT`；不存在 404。
 - `DELETE /api/v1/report-views/:id`（`report.read`）
   - 仅所有者或超管；不可见/不存在 404，他人共享 403；成功 200 `{id}`。
-- 审计：`report.view.create` / `report.view.update` / `report.view.delete`；`resource_type="report_view"`、`resource_id=view.id`、`after` 含 `{id,name,report_key,params,is_shared}`（不含报表数据行）。
+- 审计：`report.view.create` / `report.view.update` / `report.view.delete`；`resource_type="report_view"`、`resource_id=view.id`；create/update 的 `after` 含 `{id,name,report_key,params,is_shared}`，delete 的 `after` 含 `{id}`（均不含报表数据行）。
 
 ## 4. 定时导出方案与运行
 
@@ -154,7 +154,7 @@
 - `ReportRun` JSON（不含 `storage_key`）：`{id,schedule_id,owner_id,report_key,format,params,trigger,status,scheduled_for,started_at,finished_at,row_count,size_bytes,filename,content_type,error_message,created_at}`；未产生的字段为 `null`。
 - 幂等：将 `/api/v1/report-schedules` 与 `/api/v1/report-schedules/:id/run-now` 加入 `idempotency.DefaultProtectedPaths`。
 - 审计：
-  - `report.schedule.create` / `report.schedule.update` / `report.schedule.delete` / `report.schedule.run`；`resource_type="report_schedule"`、`resource_id=schedule.id`、`after` 含脱敏定义（不含文件内容/数据行）；`report.schedule.run` 的 `after` 含 `{run_id,schedule_id,trigger}`。
+  - `report.schedule.create` / `report.schedule.update` / `report.schedule.delete` / `report.schedule.run`；`resource_type="report_schedule"`、`resource_id=schedule.id`；create/update 的 `after` 含脱敏后的方案定义（`id,name,report_key,params,format,frequency,hour,minute,day_of_week,day_of_month,enabled,next_run_at`），delete 的 `after` 含 `{id}`，`report.schedule.run` 的 `after` 含 `{run_id,schedule_id,trigger}`（均不含文件内容/数据行）。
 - 错误消息：参数校验 400 指明字段；非本人/不存在 404；重名 409 `CONFLICT`。
 
 ### 4.4 Worker 执行与存储
@@ -328,3 +328,4 @@
 - **本地存储**：key 仅由服务端 UUID/格式生成，localfs 仍校验 key 防穿越；原子写/删除幂等；API 与 Worker 必须共享目录（部署说明/单机约束，S3 留 4G）。
 - **Dashboard 口径/权限**：复用 SQL 公式与 `appendOrgScope`，单只读快照；分区权限/字段策略矩阵单测 + 接口测试覆盖。
 - **范围蔓延**：4F-2A 严格不含对象存储、cron、VAT/财务报表导出、发票行级、缓存/异步同步导出；留 4F-2B/4G/4H。
+- **已知平台限制**：`fieldmw` 对受保护 2xx 响应统一在内存缓冲后写出（既有中间件行为），因此 `/report-runs/:id/download` 的响应体会经 `fieldmw` 缓冲（与 4F-1 同步导出相同，受 50,000 行上限约束，单文件有界）；后续 4G 可为无字段映射的二进制下载路径增加旁路/流式直写以降低大文件并发内存占用。
