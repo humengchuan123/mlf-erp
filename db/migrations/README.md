@@ -38,6 +38,7 @@
 - `000036_batch_serial_shelf_life`：物料增加 `batch_managed/serial_managed/shelf_life_days`；新增批次主数据、库存批次余额、批次流水（收货/发货/销售退货/采购退货，记录业务行/原始行 ID 与 `allocation_seq` 批次分配顺序）、序列号主档与序列号事件表（`serial_seq` 序列号顺序）；`purchase_receipt_lines` 增加批次与生产/到期日列；新增 `inventory.batch.read` 权限并授权 admin。Down 在存在任一新的批次/序列号数据时拒绝执行。
 - `000037_fine_grained_permissions`：`tenants` 增加 `permission_version`，`permissions` 增加 `is_system` 与 `owner_tenant_id`（自定义权限归属租户，系统权限为 NULL）；新增字段策略表 `field_permissions` 与数据范围规则表 `data_scope_rules`；新增 `system.permission/field_policy/data_scope.read/write` 六个权限并授予 admin；回填 admin 全字段读写策略，以及已有模块权限角色的只读字段策略。Down 在存在自定义权限、字段策略或数据范围规则时拒绝执行，否则删除新表/新权限及新增列。
 - `000038_reporting_core`：新增 `report.read`、`report.export` 两个系统权限并授予 admin，补充销售/采购/库存/财务账龄/总账报表复合索引。Down 删除索引、角色授权与权限；本迁移无业务数据，无需拒绝回滚。
+- `000039_reporting_operations`：新增 `report_views`（保存视图）、`report_schedules`（固定频率定时导出方案）、`report_schedule_runs`（运行/文件元数据）及索引/唯一约束；不新增权限码。Down 删除三张表。本迁移不修改既有业务数据，无需拒绝回滚。
 - 迁移由 `cmd/migrate` 执行，使用 `golang-migrate`，SQL 文件通过 `embed` 打进二进制。
 - 所有业务表遵循 `tenant_id` 非空、唯一键带租户、外键尽量带租户的原则。
 
