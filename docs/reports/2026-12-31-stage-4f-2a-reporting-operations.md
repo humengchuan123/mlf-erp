@@ -4,7 +4,7 @@
 > 分支：`stage-4f-2a-reporting-operations`（基于 `stage-4f-1-core-reporting`）
 > 设计：`docs/superpowers/specs/2026-12-31-stage-4f-2a-reporting-operations-design.md`
 > 计划：`docs/superpowers/plans/2026-12-31-stage-4f-2a-reporting-operations.md`
-> 状态：实现、静态检查、单元测试、SDK 版本/二进制下载测试、专用库接口测试、干净库 Stage 3B–4F2 全链路（24 个顶层测试）、数据核对、迁移 39 往返/升级/幂等与 OpenAPI 1.14.0 解析均已在 `93d4b14` 验证完成（`pnpm test:api:stage4f` 的测试过滤修复见 §3.6）；最终独立复审待控制方发起并回填（见 §5 占位）。
+> 状态：实现、静态检查、单元测试、SDK 版本/二进制下载测试、专用库接口测试、干净库 Stage 3B–4F2 全链路（24 个顶层测试）、数据核对、迁移 39 往返/升级/幂等与 OpenAPI 1.14.0 解析均已在 `93d4b14` 验证完成（`pnpm test:api:stage4f` 的测试过滤修复见 §3.6）；最终独立复审（基于 `26bdf05`）结论为 **SPEC COMPLIANT** 与 **APPROVED**（见 §5）。
 
 ---
 
@@ -276,19 +276,30 @@ OPENAPI_OK
 
 ## 5. 独立复审
 
-> **待回填**：截至本报告提交，最终独立规格合规复审与代码质量复审尚未执行，以下为控制方回填占位，不包含任何复审结论。
+最终独立复审在实现/文档提交 `26bdf05` 上执行（范围 `1662432..26bdf05`，59 个文件），由两名未参与实现的独立子代理分别执行规格合规复审与代码质量复审；无需修改运行时实现代码，仅在回填提交中更新本报告并修正 README 一处陈旧限制说明。
 
 ### 5.1 独立规格合规复审
 
-- 待回填（复审提交、结论与范围）。
+- **结论：SPEC COMPLIANT**（Critical / Important 均无）。
+- 复核范围：迁移 39 三表/约束/租户复合外键/部分唯一索引/down/README、配置与 localfs/authmw 共享 actor/幂等路径、domain `NextRun`/JSON 类型/仓储接口、app 参数白名单/显式参数/摘要日期成对规则/视图与方案所有权/Worker 认领执行/权限实时加载/失败脱敏/审计/卡死恢复/保留清理/删除锁竞态/优雅取消、Dashboard 分区权限/字段 allow-mask-deny/数据范围/单只读快照 SQL、HTTP 路由/权限链/UUID/严格 JSON/错误映射/审计/下载响应头、`cmd/api` 与 `cmd/worker` 装配、SDK/OpenAPI 1.14.0/前端三个页面/静态检查、测试脚本与 24 个顶层测试证据、文档一致性。
+- 复审只读核验：`go vet ./...`、`go test ./... -count=1`、`go vet -tags=integration ./tests/api`、`go test -tags=integration ./tests/api -list 'TestStage3|TestStage4'`（24 个）、`node scripts/test/check-frontend.mjs`、`node scripts/test/check-sdk-permission-version.mjs`、`pnpm typecheck:web` 均通过；OpenAPI 统计与报告一致（1.14.0、paths=124、schemas=216）。
+- 非阻塞备注：`params` 值为 JSON `null` 时被当作空值省略（数字/布尔/对象等非字符串仍 400）；保留清理仅在成功运行后触发；`size_bytes` 为 0/null 时下载省略 `Content-Length`。均为边界输入/低概率情形，与计划一致，不构成规格违反。
 
 ### 5.2 独立代码质量复审
 
-- 待回填（复审提交、结论与非阻塞备注）。
+- **结论：APPROVED**（无 Critical / Important 缺陷）。
+- 质量亮点：仓储/服务/Handler 的租户与所有者隔离一致、UUID 规范化；Worker 认领/推进/部分唯一索引冲突处理/删除锁顺序与完成写入竞态清理/优雅取消与独立后置上下文；Dashboard 单只读快照与字段/权限矩阵；localfs 防穿越与原子写；前端显式参数跟踪与滚动默认值不回写；OpenAPI 下载媒体类型与 SDK 幂等选项；集成测试具备专用库名防护、非空断言、时间边界处理与审计轮询。
+- 复审只读核验：`go vet ./...`、`go test ./... -count=1`、`go vet -tags=integration ./tests/api`、`pnpm typecheck:web`、`pnpm test:frontend`、`gofmt -l` 均通过。
+- 非阻塞备注与处置：
+  1. `params` 值 JSON `null` 被接受为省略（与 5.1 同项）——记录为已知边界，不阻塞。
+  2. Worker 在 `Put` 完成与 `CompleteRunSuccess` 之间硬崩溃可能留下未记录 `storage_key` 的孤儿文件（确定性 key，当前无 GC）——记录为后续 4G/清理任务改进项。
+  3. `README.md` 4F-1 已知限制仍写“报表定义/保存筛选/定时导出/真实 Dashboard 待后续”——**本次回填已更新**为 4F-2B/4G 剩余范围。
+  4. `scripts/test/stage4f2-api.ps1` 使用 `-run 'TestStage4F2'` 未锚定——无同名前缀测试，运行正确；可后续统一为 `^TestStage4F2$`。
+  5. 集成测试中一处非失败诊断日志与零认领 Info 日志偏噪、前端两页存在少量参数映射/校验重复——均为非阻塞可维护性建议。
 
 ### 5.3 最终结论
 
-- 待回填。
+Stage 4F-2A 通过独立规格与代码质量复审（**SPEC COMPLIANT / APPROVED**），验收项满足；无遗留阻塞问题，分支可推送并按流程收尾。4F-2B（VAT/财务报表导出扩展、AR/AP 发票行级/手工开票、缓存/异步导出优化等）及 4G/4H 留待后续阶段。
 
 ---
 
@@ -299,7 +310,8 @@ OPENAPI_OK
 - **调度能力边界**：仅固定 `daily`/`weekly`/`monthly`（UTC），无 cron 表达式、无相对日期模板（“上月/昨日”）、无按方案自定义时区；不补跑错过周期，Worker 在认领时刻以当前时间重新计算 `next_run_at`；`run-now` 仅入队不取消/重试；删除方案不影响已写入存储但被并发清理路径覆盖的运行（由 Worker 清理刚写文件）。
 - **滚动默认日期**：保存视图/方案不固化未显式传入的日期；摘要类报表（`sales-summary`、`sales-gross-profit`、`purchase-summary`）必须成对保存/省略 `start_date`/`end_date`；执行时默认日期按执行时刻 UTC 计算，跨月后同一方案可能产生不同日期区间。
 - **下载缓冲**：`fieldmw` 对受保护 2xx 响应统一在内存缓冲后写出（既有中间件行为），`/report-runs/:id/download` 的响应体会经 `fieldmw` 缓冲（与 4F-1 同步导出一致，受 50,000 行上限约束，单文件有界）；后续 4G 可为二进制下载路径增加旁路/流式直写以降低大文件并发内存占用。下载要求运行 `succeeded` 且文件仍存在（不在保留范围内的旧运行文件已删除，返回 404）。
-- **Worker 限制**：Worker 依赖数据库（`DB_ENABLED=false` 直接退出）；每 tick 串行处理认领运行（不同运行可跨 Worker 并行，单 Worker 内顺序执行）；失败原因脱敏后不暴露底层 SQL/数据；卡死运行按 `started_at` 判定并标记 `worker interrupted`，长时间导出可能被误判（取决于 `REPORT_RUN_STALE_AFTER` 配置）；保留清理仅按条数，不按磁盘容量。
+- **Worker 限制**：Worker 依赖数据库（`DB_ENABLED=false` 直接退出）；每 tick 串行处理认领运行（不同运行可跨 Worker 并行，单 Worker 内顺序执行）；失败原因脱敏后不暴露底层 SQL/数据；卡死运行按 `started_at` 判定并标记 `worker interrupted`，长时间导出可能被误判（取决于 `REPORT_RUN_STALE_AFTER` 配置）；保留清理仅在成功运行后触发且仅按条数，不按磁盘容量；若 Worker 在写文件成功后、更新运行成功前硬崩溃，确定性 storage key 文件可能成为无数据库记录的孤儿文件（需后续孤儿清理/GC）。
+- **参数边界**：`params` 中值为 JSON `null` 时按省略处理（数字/布尔/数组/对象等非字符串值返回 400）；视图/方案仅保存显式参数，摘要类报表日期必须成对提供或省略。
 - **权限与审计**：无新权限码；保存视图仅需 `report.read`（共享视图对其他用户只读）；`owner_id` 无用户外键，用户缺失时 `owner_name=""` 且 Worker 运行失败 `owner unavailable or inactive`；审计写失败仅记日志不回滚；`report.export` 审计不含数据行；`report-views`/`report-schedules`/`dashboard/summary` 不注册到 `fieldperm` 路径映射，由服务层显式应用字段与数据范围。
 - **Dashboard 口径**：全部按 UTC 当月/当天；财务为发票表头口径（不含行级明细、不回溯历史核销/重估时点）；库存价值为全余额行 `SUM(round(on_hand*avg_cost,4))`，预警经规则 `org_id` 过滤；有权限无数据返回 0 对象、无权限返回 `null`；字段权限上下文缺失默认拒绝（金额键省略）；字段权限策略变更下一次请求生效（无缓存）。
 - **沿用 4F-1 的限制**：`/report-options` 按租户返回且 `keyword` 未限长/无返回上限；报表 `self` 数据范围按 `org_id` 过滤；账龄/对账/对账 GL 时点语义、CSV 公式防护（危险前缀加 `'`）、XLSX 最小 OOXML inline string、导出 50,000 行上限与 OFFSET 分页、摘要类默认日期 UTC 与销售/采购汇总 `partners` 内连接均保持不变。
