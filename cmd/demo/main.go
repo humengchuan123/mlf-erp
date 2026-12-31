@@ -169,6 +169,8 @@ var demoViewerPermissions = []string{
 	"finance.voucher.read",
 	"finance.report.read",
 	"finance.read",
+	"report.read",
+	"report.export",
 }
 
 func main() {

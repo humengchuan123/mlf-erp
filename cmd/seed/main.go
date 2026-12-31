@@ -113,6 +113,8 @@ var permissions = []struct {
 	{"system.field_policy.write", "管理字段策略", "system", "api"},
 	{"system.data_scope.read", "查看数据范围", "system", "api"},
 	{"system.data_scope.write", "管理数据范围", "system", "api"},
+	{"report.read", "查看报表中心", "reporting", "api"},
+	{"report.export", "导出报表", "reporting", "api"},
 }
 
 var defaultCodeRules = []struct {
