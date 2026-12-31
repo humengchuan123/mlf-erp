@@ -37,7 +37,7 @@
 - `000035_inventory_operations`：库存余额增加 `available = on_hand - reserved` 检查约束；新增调拨头/行、盘点头/行（同仓最多一个 `counting` 部分唯一索引）、销售订单预留头/行（同订单最多一个 `active` 部分唯一索引）、预警规则和库存预警（同规则/方向最多一个 `active` 部分唯一索引）表；新增 `inventory.transfer/stocktake/reservation/alert.read/write` 权限、`inventory_transfer/inventory_stocktake/inventory_reservation` 编码规则及 `inventory_gain_loss -> 6402` 科目映射。Down 在存在任一库存作业或预警数据时拒绝执行。
 - `000036_batch_serial_shelf_life`：物料增加 `batch_managed/serial_managed/shelf_life_days`；新增批次主数据、库存批次余额、批次流水（收货/发货/销售退货/采购退货，记录业务行/原始行 ID 与 `allocation_seq` 批次分配顺序）、序列号主档与序列号事件表（`serial_seq` 序列号顺序）；`purchase_receipt_lines` 增加批次与生产/到期日列；新增 `inventory.batch.read` 权限并授权 admin。Down 在存在任一新的批次/序列号数据时拒绝执行。
 - `000037_fine_grained_permissions`：`tenants` 增加 `permission_version`，`permissions` 增加 `is_system` 与 `owner_tenant_id`（自定义权限归属租户，系统权限为 NULL）；新增字段策略表 `field_permissions` 与数据范围规则表 `data_scope_rules`；新增 `system.permission/field_policy/data_scope.read/write` 六个权限并授予 admin；回填 admin 全字段读写策略，以及已有模块权限角色的只读字段策略。Down 在存在自定义权限、字段策略或数据范围规则时拒绝执行，否则删除新表/新权限及新增列。
-- `000038_reporting_core`：新增 `report.read`、`report.export` 两个系统权限并授予 admin，补充销售/采购/库存/财务账龄/总账报表复合索引。Down 删除索引、角色授权与权限；无业务数据需拒绝回滚。
+- `000038_reporting_core`：新增 `report.read`、`report.export` 两个系统权限并授予 admin，补充销售/采购/库存/财务账龄/总账报表复合索引。Down 删除索引、角色授权与权限；本迁移无业务数据，无需拒绝回滚。
 - 迁移由 `cmd/migrate` 执行，使用 `golang-migrate`，SQL 文件通过 `embed` 打进二进制。
 - 所有业务表遵循 `tenant_id` 非空、唯一键带租户、外键尽量带租户的原则。
 
