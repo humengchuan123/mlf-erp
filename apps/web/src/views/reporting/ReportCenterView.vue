@@ -21,7 +21,9 @@
           <el-alert v-if="catalogError" type="error" :closable="false" show-icon class="inline-alert">
             <template #title>加载报表目录失败</template>
             <span>{{ catalogError }}</span>
-            <el-button link type="primary" :disabled="catalogLoading" @click="loadCatalog()">重试</el-button>
+            <el-button link type="primary" :disabled="catalogLoading" @click="retryCatalog">
+              重试
+            </el-button>
           </el-alert>
           <el-empty
             v-else-if="!catalogLoading && catalog.length === 0"
@@ -38,6 +40,8 @@
                 class="catalog-item"
                 :class="{ 'catalog-item--active': item.key === activeKey }"
                 :title="item.description"
+                :aria-pressed="item.key === activeKey"
+                :aria-label="`查看报表：${item.title}`"
                 @click="selectReport(item.key)"
               >
                 <span class="catalog-item__title">{{ item.title }}</span>
@@ -59,7 +63,7 @@
         <el-alert v-if="metadataError" type="error" :closable="false" show-icon class="block-alert">
           <template #title>加载报表元数据失败</template>
           <span>{{ metadataError }}</span>
-          <el-button link type="primary" :disabled="metadataLoading" @click="selectReport(activeKey)">
+          <el-button link type="primary" :disabled="metadataLoading" @click="retryMetadata">
             重试
           </el-button>
         </el-alert>
@@ -132,7 +136,7 @@
             <el-button
               type="primary"
               plain
-              :disabled="!metadata.exportable"
+              :disabled="!metadata.exportable || exporting !== ''"
               :loading="exporting === 'csv'"
               @click="exportReport('csv')"
             >
@@ -141,7 +145,7 @@
             <el-button
               type="primary"
               plain
-              :disabled="!metadata.exportable"
+              :disabled="!metadata.exportable || exporting !== ''"
               :loading="exporting === 'xlsx'"
               @click="exportReport('xlsx')"
             >
@@ -155,74 +159,80 @@
           <el-alert v-if="optionsError" type="warning" show-icon class="block-alert" @close="optionsError = ''">
             <template #title>筛选选项加载失败</template>
             <span>{{ optionsError }}</span>
-            <el-button link type="primary" :disabled="optionsLoading" @click="loadOptions">重试</el-button>
+            <el-button link type="primary" :disabled="optionsLoading" @click="retryOptions">
+              重试
+            </el-button>
           </el-alert>
 
-          <el-alert
-            v-if="dataError"
-            type="error"
-            :closable="false"
-            show-icon
-            class="block-alert"
-            :title="dataError"
-          >
-            <el-button link type="primary" :disabled="dataLoading" @click="loadData">重试</el-button>
-          </el-alert>
-
-          <template v-if="!dataError">
-            <el-table
-              v-if="result && (result.items.length > 0 || dataLoading)"
-              v-loading="dataLoading"
-              :data="result.items"
-              border
-              stripe
-              show-summary
-              :summary-method="summaryMethod"
-              class="report-table"
+          <div v-loading="dataLoading" class="data-region">
+            <el-alert
+              v-if="dataError"
+              type="error"
+              :closable="false"
+              show-icon
+              class="block-alert"
+              :title="dataError"
             >
-              <el-table-column
-                v-for="col in result.columns"
-                :key="col.key"
-                :prop="col.key"
-                :label="col.title"
-                :align="col.align"
-                min-width="120"
-                show-overflow-tooltip
+              <el-button link type="primary" :disabled="dataLoading" @click="loadData">
+                重试
+              </el-button>
+            </el-alert>
+
+            <template v-if="!dataError">
+              <el-table
+                v-if="result && (result.items.length > 0 || dataLoading)"
+                :data="result.items"
+                border
+                stripe
+                show-summary
+                :summary-method="summaryMethod"
+                class="report-table"
               >
-                <template #default="{ row }">{{ displayValue(row[col.key], col) }}</template>
-              </el-table-column>
-              <el-table-column v-if="hasDrilldown" label="操作" width="110" fixed="right">
-                <template #default="{ row }">
-                  <el-button
-                    v-if="row.drilldown"
-                    link
-                    type="primary"
-                    @click="openDrilldown(row.drilldown)"
-                  >
-                    查看明细
-                  </el-button>
-                </template>
-              </el-table-column>
-            </el-table>
+                <el-table-column
+                  v-for="col in result.columns"
+                  :key="col.key"
+                  :prop="col.key"
+                  :label="col.title"
+                  :align="col.align"
+                  min-width="120"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ displayValue(row[col.key], col) }}</template>
+                </el-table-column>
+                <el-table-column v-if="hasDrilldown" label="操作" width="110" fixed="right">
+                  <template #default="{ row }">
+                    <el-button
+                      v-if="row.drilldown"
+                      link
+                      type="primary"
+                      aria-label="查看明细"
+                      @click="openDrilldown(row.drilldown)"
+                    >
+                      查看明细
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
 
-            <el-empty
-              v-if="!dataLoading && result && result.items.length === 0"
-              description="当前筛选条件下无数据"
-              :image-size="72"
-            />
+              <el-empty
+                v-if="result && !dataLoading && result.items.length === 0"
+                description="当前筛选条件下无数据"
+                :image-size="72"
+              />
 
-            <el-pagination
-              v-if="result"
-              v-model:current-page="page"
-              v-model:page-size="pageSize"
-              class="pagination"
-              :page-sizes="[10, 20, 50, 100, 200]"
-              :total="result.total"
-              layout="total, sizes, prev, pager, next"
-              @current-change="loadData"
-              @size-change="onPageSizeChange"
-            />
-          </template>
+              <el-pagination
+                v-if="result"
+                v-model:current-page="page"
+                v-model:page-size="pageSize"
+                class="pagination"
+                :page-sizes="[10, 20, 50, 100, 200]"
+                :total="result.total"
+                layout="total, sizes, prev, pager, next"
+                @current-change="loadData"
+                @size-change="onPageSizeChange"
+              />
+            </template>
+          </div>
         </template>
 
         <el-empty
@@ -271,6 +281,7 @@ const result = ref<ReportResult | null>(null)
 const dataLoading = ref(false)
 const dataError = ref('')
 const formValues = reactive<Record<string, string>>({})
+const appliedParams = ref<ReportParams>({})
 const page = ref(1)
 const pageSize = ref(20)
 const exporting = ref<'' | ReportExportFormat>('')
@@ -280,6 +291,7 @@ let metadataSequence = 0
 let optionsSequence = 0
 let dataSequence = 0
 let exportSequence = 0
+let permissionRefreshSequence = 0
 
 const categories = computed(() => {
   const groups: Array<{ category: string; items: ReportCatalogItem[] }> = []
@@ -303,6 +315,7 @@ function optionListFor(paramName: string): ReportOptionItem[] {
   if (paramName === 'customer_id') return data.customers
   if (paramName === 'supplier_id') return data.suppliers
   if (paramName === 'partner_id') {
+    // 应付账龄使用供应商，其余（应收账龄等）使用客户
     return activeKey.value === 'ap-aging' ? data.suppliers : data.customers
   }
   if (paramName === 'warehouse_id') return data.warehouses
@@ -310,57 +323,102 @@ function optionListFor(paramName: string): ReportOptionItem[] {
   return []
 }
 
-function defaultFormValues(def: ReportDefinition) {
+function resetFormValues() {
   for (const key of Object.keys(formValues)) {
     delete formValues[key]
   }
+}
+
+function defaultFormValues(def: ReportDefinition) {
+  resetFormValues()
   for (const param of def.params) {
     formValues[param.name] = param.default_value ?? ''
   }
 }
 
-async function loadCatalog(keepSelection = false) {
+function snapshotParams(): ReportParams {
+  const params: ReportParams = {}
+  for (const param of metadata.value?.params ?? []) {
+    const value = String(formValues[param.name] ?? '').trim()
+    if (value) {
+      params[param.name] = value
+    }
+  }
+  return params
+}
+
+function loadedMetadata(key: string): ReportDefinition | null {
+  const def = metadata.value
+  if (!def || def.key !== key) return null
+  return def
+}
+
+function clearSelection() {
+  metadataSequence += 1
+  dataSequence += 1
+  exportSequence += 1
+  activeKey.value = ''
+  metadata.value = null
+  metadataLoading.value = false
+  metadataError.value = ''
+  result.value = null
+  dataLoading.value = false
+  dataError.value = ''
+  exporting.value = ''
+  page.value = 1
+  resetFormValues()
+  appliedParams.value = {}
+}
+
+async function loadCatalog(keepSelection = false): Promise<boolean> {
   const request = ++catalogSequence
   catalogLoading.value = true
   catalogError.value = ''
   try {
     const items = await reportingApi.catalog()
-    if (request !== catalogSequence) return
+    if (request !== catalogSequence) return false
     catalog.value = items
-    if (!keepSelection) {
-      const selectionValid = Boolean(
-        activeKey.value && items.some((item) => item.key === activeKey.value)
-      )
-      if (!selectionValid) {
-        activeKey.value = ''
-        metadata.value = null
-        result.value = null
-        if (items.length > 0) {
-          await selectReport(items[0].key)
-        }
-      }
+    if (!keepSelection && activeKey.value && !items.some((item) => item.key === activeKey.value)) {
+      clearSelection()
     }
   } catch (error) {
-    if (request !== catalogSequence) return
-    catalog.value = []
+    if (request !== catalogSequence) return false
+    if (!keepSelection) {
+      catalog.value = []
+    }
     catalogError.value = error instanceof Error ? error.message : '加载报表目录失败'
   } finally {
     if (request === catalogSequence) {
       catalogLoading.value = false
     }
   }
+  if (request !== catalogSequence) return false
+  if (!catalogError.value && !activeKey.value && catalog.value.length > 0) {
+    await selectReport(catalog.value[0].key)
+  }
+  return true
 }
 
 async function selectReport(key: string) {
   if (!key) return
   if (key === activeKey.value && metadata.value) return
   activeKey.value = key
-  page.value = 1
+  metadata.value = null
+  metadataError.value = ''
+  metadataLoading.value = false
   result.value = null
   dataError.value = ''
+  dataLoading.value = false
+  exporting.value = ''
+  exportSequence += 1
+  dataSequence += 1
+  page.value = 1
+  resetFormValues()
+  appliedParams.value = {}
   await loadMetadata(key, false)
-  await loadOptions()
-  if (!metadata.value || metadata.value.key !== key) return
+  if (activeKey.value !== key || !loadedMetadata(key)) return
+  appliedParams.value = snapshotParams()
+  void loadOptions()
   await loadData()
 }
 
@@ -390,6 +448,10 @@ async function loadMetadata(key: string, keepParams: boolean) {
   } catch (error) {
     if (request !== metadataSequence || activeKey.value !== key) return
     metadata.value = null
+    result.value = null
+    dataError.value = ''
+    resetFormValues()
+    appliedParams.value = {}
     metadataError.value = error instanceof Error ? error.message : '加载报表元数据失败'
   } finally {
     if (request === metadataSequence) {
@@ -416,29 +478,18 @@ async function loadOptions() {
   }
 }
 
-function currentParams(includePaging: boolean): ReportParams {
-  const params: ReportParams = {}
-  for (const param of metadata.value?.params ?? []) {
-    const value = String(formValues[param.name] ?? '').trim()
-    if (value) {
-      params[param.name] = value
-    }
-  }
-  if (includePaging) {
-    params.page = page.value
-    params.page_size = pageSize.value
-  }
-  return params
-}
-
 async function loadData() {
-  if (!activeKey.value || !metadata.value) return
+  if (!activeKey.value || !metadata.value || metadata.value.key !== activeKey.value) return
   const key = activeKey.value
   const request = ++dataSequence
   dataLoading.value = true
   dataError.value = ''
   try {
-    const res = await reportingApi.data(key, currentParams(true))
+    const res = await reportingApi.data(key, {
+      ...appliedParams.value,
+      page: page.value,
+      page_size: pageSize.value
+    })
     if (request !== dataSequence || activeKey.value !== key) return
     result.value = res
   } catch (error) {
@@ -459,14 +510,16 @@ async function applyFilters() {
     ElMessage.warning('开始日期不能晚于结束日期')
     return
   }
+  if (!activeKey.value || !metadata.value || metadata.value.key !== activeKey.value) return
+  appliedParams.value = snapshotParams()
   page.value = 1
   await loadData()
 }
 
 async function resetFilters() {
-  if (metadata.value) {
-    defaultFormValues(metadata.value)
-  }
+  if (!activeKey.value || !metadata.value || metadata.value.key !== activeKey.value) return
+  defaultFormValues(metadata.value)
+  appliedParams.value = snapshotParams()
   page.value = 1
   await loadData()
 }
@@ -474,6 +527,50 @@ async function resetFilters() {
 async function onPageSizeChange() {
   page.value = 1
   await loadData()
+}
+
+async function retryMetadata() {
+  const key = activeKey.value
+  if (!key) return
+  metadata.value = null
+  metadataError.value = ''
+  result.value = null
+  dataError.value = ''
+  await loadMetadata(key, true)
+  if (activeKey.value !== key || !loadedMetadata(key)) return
+  appliedParams.value = snapshotParams()
+  void loadOptions()
+  await loadData()
+}
+
+async function retryOptions() {
+  if (!activeKey.value) return
+  await loadOptions()
+}
+
+async function reloadSelectedReport(key: string, isStale?: () => boolean): Promise<void> {
+  if (!catalog.value.some((item) => item.key === key)) {
+    clearSelection()
+    if (isStale?.()) return
+    if (catalog.value.length > 0) {
+      await selectReport(catalog.value[0].key)
+    }
+    return
+  }
+  await loadMetadata(key, true)
+  if (isStale?.() || activeKey.value !== key) return
+  if (!loadedMetadata(key)) return
+  appliedParams.value = snapshotParams()
+  void loadOptions()
+  await loadData()
+}
+
+async function retryCatalog() {
+  const key = activeKey.value
+  const applied = await loadCatalog(false)
+  if (!applied || catalogError.value) return
+  if (!key || activeKey.value !== key) return
+  await reloadSelectedReport(key)
 }
 
 function displayValue(value: unknown, _col: ReportColumn): string {
@@ -494,10 +591,11 @@ function summaryMethod({ columns }: { columns: Array<{ property?: string }> }): 
 }
 
 async function exportReport(format: ReportExportFormat) {
-  if (!metadata.value?.exportable || !activeKey.value) return
+  if (!metadata.value?.exportable || !activeKey.value || metadata.value.key !== activeKey.value) return
+  if (exporting.value) return
   const request = ++exportSequence
   const key = activeKey.value
-  const params = currentParams(false)
+  const params: ReportParams = { ...appliedParams.value }
   exporting.value = format
   try {
     const file = await reportingApi.export(key, params, format)
@@ -509,10 +607,10 @@ async function exportReport(format: ReportExportFormat) {
     document.body.appendChild(link)
     link.click()
     link.remove()
-    URL.revokeObjectURL(url)
+    setTimeout(() => URL.revokeObjectURL(url), 0)
     ElMessage.success('导出已开始')
   } catch (error) {
-    if (request !== exportSequence || !exporting.value) return
+    if (request !== exportSequence || activeKey.value !== key || !exporting.value) return
     ElMessage.error(error instanceof Error ? error.message : '导出失败')
   } finally {
     if (request === exportSequence) {
@@ -523,19 +621,31 @@ async function exportReport(format: ReportExportFormat) {
 
 async function openDrilldown(target: ReportDrilldown) {
   if (!target || !catalog.value.some((item) => item.key === target.report_key)) return
-  activeKey.value = target.report_key
+  const key = target.report_key
+  exportSequence += 1
+  dataSequence += 1
+  exporting.value = ''
+  activeKey.value = key
+  metadata.value = null
+  metadataError.value = ''
+  metadataLoading.value = false
   page.value = 1
   result.value = null
   dataError.value = ''
-  await loadMetadata(target.report_key, false)
-  if (!metadata.value || metadata.value.key !== target.report_key) return
+  dataLoading.value = false
+  resetFormValues()
+  appliedParams.value = {}
+  await loadMetadata(key, false)
+  const def = loadedMetadata(key)
+  if (activeKey.value !== key || !def) return
   for (const [name, value] of Object.entries(target.params ?? {})) {
-    if (metadata.value.params.some((param) => param.name === name)) {
+    if (def.params.some((param) => param.name === name)) {
       formValues[name] = value
     }
   }
+  appliedParams.value = snapshotParams()
   if (!options.value) {
-    await loadOptions()
+    void loadOptions()
   }
   await loadData()
 }
@@ -543,17 +653,31 @@ async function openDrilldown(target: ReportDrilldown) {
 watch(
   () => authStore.permissionVersion,
   async () => {
-    await loadCatalog(true)
-    if (!activeKey.value) return
-    if (!catalog.value.some((item) => item.key === activeKey.value)) {
-      activeKey.value = ''
-      metadata.value = null
-      result.value = null
+    const refresh = ++permissionRefreshSequence
+    const isStale = () => refresh !== permissionRefreshSequence
+    metadataSequence += 1
+    optionsSequence += 1
+    dataSequence += 1
+    exportSequence += 1
+    metadataLoading.value = false
+    optionsLoading.value = false
+    dataLoading.value = false
+    exporting.value = ''
+
+    const keyBefore = activeKey.value
+    const applied = await loadCatalog(true)
+    if (isStale() || !applied) return
+    if (catalogError.value) return
+    if (!activeKey.value) {
+      if (catalog.value.length > 0) {
+        await selectReport(catalog.value[0].key)
+      } else {
+        clearSelection()
+      }
       return
     }
-    await loadMetadata(activeKey.value, true)
-    await loadOptions()
-    await loadData()
+    if (activeKey.value !== keyBefore) return
+    await reloadSelectedReport(activeKey.value, isStale)
   }
 )
 
@@ -677,6 +801,10 @@ onMounted(() => loadCatalog())
 .permission-hint {
   color: #b45309;
   font-size: 12px;
+}
+
+.data-region {
+  min-height: 220px;
 }
 
 .report-table {
