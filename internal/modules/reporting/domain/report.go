@@ -13,6 +13,9 @@ var (
 	ErrReportNotFound = errors.New("report not found")
 	ErrInvalidInput   = errors.New("invalid report input")
 	ErrExportTooLarge = errors.New("report export too large")
+	ErrNotFound       = errors.New("report resource not found")
+	ErrForbidden      = errors.New("report resource forbidden")
+	ErrConflict       = errors.New("report conflict")
 )
 
 const (
