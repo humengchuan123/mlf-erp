@@ -43,6 +43,15 @@ func stage4FDB(t *testing.T) *pgxpool.Pool {
 		db.Close()
 		t.Fatalf("ping DATABASE_URL: %v", err)
 	}
+	var databaseName string
+	if err := db.QueryRow(ctx, `SELECT current_database()`).Scan(&databaseName); err != nil {
+		db.Close()
+		t.Fatalf("read current_database from DATABASE_URL: %v", err)
+	}
+	if !strings.HasSuffix(databaseName, "_test") && !strings.HasSuffix(databaseName, "_clean") {
+		db.Close()
+		t.Fatalf("refusing to run Stage 4F integration tests against database %q: DATABASE_URL must point to a dedicated database ending in _test or _clean (for example mlf_erp_stage4f_test or mlf_erp_stage4f_clean)", databaseName)
+	}
 	t.Cleanup(db.Close)
 	return db
 }
@@ -382,32 +391,60 @@ type stage4FXLSXWorksheet struct {
 	Rows []stage4FXLSXRow `xml:"sheetData>row"`
 }
 
+type stage4FXLSXWorkbook struct {
+	Sheets []struct {
+		Name string `xml:"name,attr"`
+	} `xml:"sheets>sheet"`
+}
+
 func stage4FParseXLSX(t *testing.T, body []byte) [][]string {
 	t.Helper()
 	archive, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		t.Fatalf("open XLSX zip: %v", err)
 	}
-	var sheet []byte
+	members := make(map[string]*zip.File, len(archive.File))
 	for _, file := range archive.File {
-		if file.Name != "xl/worksheets/sheet1.xml" {
-			continue
+		members[file.Name] = file
+	}
+	for _, name := range []string{
+		"[Content_Types].xml",
+		"_rels/.rels",
+		"xl/workbook.xml",
+		"xl/_rels/workbook.xml.rels",
+		"xl/worksheets/sheet1.xml",
+	} {
+		if members[name] == nil {
+			t.Fatalf("XLSX missing required zip member %s", name)
 		}
-		reader, err := file.Open()
+	}
+	readMember := func(name string) []byte {
+		reader, err := members[name].Open()
 		if err != nil {
-			t.Fatalf("open xlsx sheet: %v", err)
+			t.Fatalf("open xlsx member %s: %v", name, err)
 		}
 		raw, readErr := io.ReadAll(reader)
 		reader.Close()
 		if readErr != nil {
-			t.Fatalf("read xlsx sheet: %v", readErr)
+			t.Fatalf("read xlsx member %s: %v", name, readErr)
 		}
-		sheet = raw
-		break
+		return raw
 	}
-	if len(sheet) == 0 {
-		t.Fatal("XLSX missing xl/worksheets/sheet1.xml")
+	var workbook stage4FXLSXWorkbook
+	if err := xml.Unmarshal(readMember("xl/workbook.xml"), &workbook); err != nil {
+		t.Fatalf("parse XLSX workbook XML: %v", err)
 	}
+	hasDataSheet := false
+	for _, sheet := range workbook.Sheets {
+		if sheet.Name == "数据" {
+			hasDataSheet = true
+			break
+		}
+	}
+	if !hasDataSheet {
+		t.Fatalf("XLSX workbook.xml does not declare sheet name 数据: %+v", workbook.Sheets)
+	}
+	sheet := readMember("xl/worksheets/sheet1.xml")
 	var worksheet stage4FXLSXWorksheet
 	if err := xml.Unmarshal(sheet, &worksheet); err != nil {
 		t.Fatalf("parse XLSX sheet XML: %v", err)
@@ -677,10 +714,11 @@ func stage4FAssertTableExport(
 		}
 		for i, col := range columns {
 			key := text(col, "key")
-			want := ""
-			if value, ok := item[key]; ok {
-				want = stage4FCell(value)
+			value, ok := item[key]
+			if !ok {
+				t.Fatalf("%s data row %d missing item key %s: %v", label, rowIndex, key, item)
 			}
+			want := stage4FCell(value)
 			if row[i] != want {
 				t.Fatalf("%s data row %d col %s = %q, want %q", label, rowIndex, key, row[i], want)
 			}
@@ -1144,7 +1182,7 @@ func TestStage4F(t *testing.T) {
 		roleID := stage4EEnsureRole(t, admin, roleCode, "Stage 4F permission role")
 		userID := stage4EEnsureUser(t, admin, username, "Stage 4F Permission User", eastID, []string{roleID}, userPassword)
 		cleanup := func() {
-			stage4FCleanupReportingState(t, admin, []string{roleID}, []string{userID}, []string{eastID})
+			stage4FCleanupReportingState(t, admin, []string{roleID}, []string{userID}, nil)
 		}
 		cleanup()
 		t.Cleanup(cleanup)
@@ -1871,7 +1909,7 @@ WHERE t.tenant_id = $1`, tenantID)
 		stage4FRequireDecimalEqual(t, "inventory-aging totals.inventory_value vs balance",
 			stage4FDecimal(t, agingTotals, "inventory_value"), stage4FDecimal(t, balanceTotals, "inventory_value"))
 		hasBatch, hasFallback := false, false
-		var batchAging map[string]any
+		var batchAging, fallbackAging map[string]any
 		agingOnHandSum, agingValueSum := decimal.Zero, decimal.Zero
 		bucketCounts := map[string]int{"0-30": 0, "31-60": 0, "61-90": 0, "90+": 0}
 		for _, item := range agingItems {
@@ -1882,6 +1920,9 @@ WHERE t.tenant_id = $1`, tenantID)
 				}
 			} else {
 				hasFallback = true
+				if fallbackAging == nil {
+					fallbackAging = item
+				}
 			}
 			ageDays := stage4BInt(t, item, "age_days")
 			if ageDays < 0 {
@@ -1912,6 +1953,21 @@ WHERE t.tenant_id = $1`, tenantID)
 		}
 		if !hasFallback {
 			t.Fatal("inventory-aging missing non-batch fallback rows")
+		}
+		_, fallbackParams := stage4FDrilldown(t, fallbackAging)
+		sqlFallbackReceipt := stage4FQueryString(t, db, `
+SELECT to_char(COALESCE(
+    (SELECT MAX(t.occurred_at)::date
+     FROM erp.inventory_transactions t
+     WHERE t.tenant_id = $1 AND t.warehouse_id = $2::uuid AND t.material_id = $3::uuid
+       AND t.direction = 'in'),
+    ib.updated_at::date
+), 'YYYY-MM-DD')
+FROM erp.inventory_balances ib
+WHERE ib.tenant_id = $1 AND ib.warehouse_id = $2::uuid AND ib.material_id = $3::uuid`,
+			tenantID, fallbackParams["warehouse_id"], fallbackParams["material_id"])
+		if got := text(fallbackAging, "receipt_date"); got != sqlFallbackReceipt {
+			t.Fatalf("inventory-aging fallback receipt_date = %q, want %q", got, sqlFallbackReceipt)
 		}
 		for _, bucket := range []string{"0-30", "31-60", "61-90", "90+"} {
 			if bucketCounts[bucket] == 0 {
@@ -2144,7 +2200,7 @@ WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenant
 		userID := stage4EEnsureUser(t, admin, username, "Stage 4F Field User", eastID, []string{roleID}, userPassword)
 		stage4ESetRolePermissions(t, admin, roleID, []string{"report.read", "report.export"})
 		cleanup := func() {
-			stage4FCleanupReportingState(t, admin, []string{roleID}, []string{userID}, []string{eastID})
+			stage4FCleanupReportingState(t, admin, []string{roleID}, []string{userID}, nil)
 		}
 		cleanup()
 		t.Cleanup(cleanup)
@@ -2341,6 +2397,8 @@ WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenant
 
 		salesDetailCSV, _ := stage4FDownload(t, limited, "/reports/sales-detail/export?format=csv")
 		salesDetailRecords := stage4FParseCSV(t, salesDetailCSV)
+		stage4FAssertTableExport(t, "limited sales-detail", stage4FMetaColumns(t, salesDetailMeta),
+			salesDetailItems, sdTotals, salesDetailRecords)
 		salesDetailHeader := salesDetailRecords[0]
 		for _, title := range salesDetailHeader {
 			if title == "成本金额" {
@@ -2348,9 +2406,6 @@ WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenant
 			}
 		}
 		unitCostCol := stage4FHeaderIndex(t, salesDetailHeader, "单位成本")
-		if len(salesDetailRecords) != len(salesDetailItems)+2 {
-			t.Fatalf("limited sales-detail CSV rows = %d, want %d", len(salesDetailRecords), len(salesDetailItems)+2)
-		}
 		for _, row := range salesDetailRecords[1 : len(salesDetailRecords)-1] {
 			if row[unitCostCol] != "***" {
 				t.Fatalf("limited sales-detail CSV unit_cost row = %q, want ***", row[unitCostCol])
@@ -2362,6 +2417,8 @@ WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenant
 
 		gpCSV, _ := stage4FDownload(t, limited, "/reports/sales-gross-profit/export?format=csv")
 		gpRecords := stage4FParseCSV(t, gpCSV)
+		stage4FAssertTableExport(t, "limited sales-gross-profit", stage4FMetaColumns(t, gpMeta),
+			gpItems, gpTotals, gpRecords)
 		wantGPHeader := []string{"月份", "客户编码", "客户名称", "物料编码", "物料名称", "净收入"}
 		if len(gpRecords[0]) != len(wantGPHeader) {
 			t.Fatalf("limited sales-gross-profit CSV header = %v, want %v", gpRecords[0], wantGPHeader)
@@ -2544,7 +2601,7 @@ WHERE rf.tenant_id = $1 AND rf.status = 'posted' AND c.credit_type = $2`, tenant
 		userID := stage4EEnsureUser(t, admin, username, "Stage 4F Scope User", eastID, []string{roleID}, userPassword)
 		stage4ESetRolePermissions(t, admin, roleID, []string{"report.read", "report.export"})
 		cleanup := func() {
-			stage4FCleanupReportingState(t, admin, []string{roleID}, []string{userID}, []string{eastID})
+			stage4FCleanupReportingState(t, admin, []string{roleID}, []string{userID}, nil)
 		}
 		cleanup()
 		t.Cleanup(cleanup)
@@ -3114,8 +3171,8 @@ INSERT INTO erp.inventory_transactions
    quantity, unit_cost, amount, occurred_at, created_by)
 SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, 'in', 'purchase_receipt', gen_random_uuid(),
        'STAGE4F-PERF-' || g, 1.000000, 1.000000, 1.0000,
-       timestamptz '2026-12-31 12:00:00+00' - (g || ' seconds')::interval, $5::uuid
-FROM generate_series(1, 2000) AS g`, tenant, orgID, warehouseID, materialID, creatorID)
+       $6::timestamptz - (g || ' seconds')::interval, $5::uuid
+FROM generate_series(1, 2000) AS g`, tenant, orgID, warehouseID, materialID, creatorID, now)
 
 		// Warm-up request.
 		warmup := stage4FMustData(t, admin, "inventory-transactions",
@@ -3153,23 +3210,42 @@ FROM generate_series(1, 2000) AS g`, tenant, orgID, warehouseID, materialID, cre
 		if len(page2Items) != 50 {
 			t.Fatalf("perf request page2 items = %d, want 50", len(page2Items))
 		}
-		seen := make(map[string]bool)
-		for _, item := range page1Items {
-			if !strings.HasPrefix(text(item, "biz_code"), "STAGE4F-PERF-") {
-				t.Fatalf("perf page1 unexpected biz_code %q", text(item, "biz_code"))
+		assertPerfOrder := func(label string, items []map[string]any, start, end int) {
+			if len(items) != end-start+1 {
+				t.Fatalf("%s items = %d, want %d", label, len(items), end-start+1)
 			}
-			seen[text(item, "biz_code")] = true
+			for i, item := range items {
+				want := fmt.Sprintf("STAGE4F-PERF-%d", start+i)
+				if got := text(item, "biz_code"); got != want {
+					t.Fatalf("%s item %d biz_code = %q, want %q", label, i, got, want)
+				}
+			}
 		}
-		for _, item := range page2Items {
-			code := text(item, "biz_code")
-			if !strings.HasPrefix(code, "STAGE4F-PERF-") {
-				t.Fatalf("perf page2 unexpected biz_code %q", code)
-			}
-			if seen[code] {
-				t.Fatalf("perf duplicate row across pages: %s", code)
-			}
-			seen[code] = true
+		assertPerfOrder("perf page1", page1Items, 1, 50)
+		assertPerfOrder("perf page2", page2Items, 51, 100)
+
+		fetchStart := time.Now()
+		allPerfItems, allPerfRes := stage4FFetchAll(t, admin, "inventory-transactions",
+			stage4FParams("keyword", "STAGE4F-PERF"))
+		fetchElapsed := time.Since(fetchStart)
+		if len(allPerfItems) != 2000 {
+			t.Fatalf("perf FetchAll items = %d, want 2000", len(allPerfItems))
 		}
+		if got := stage4BInt(t, allPerfRes, "total"); got != 2000 {
+			t.Fatalf("perf FetchAll total = %d, want 2000", got)
+		}
+		perfTotals := stage4FTotals(t, allPerfRes)
+		stage4FRequireDecimalEqual(t, "perf FetchAll totals.quantity",
+			stage4FDecimal(t, perfTotals, "quantity"), decimal.RequireFromString("2000"))
+		stage4FRequireDecimalEqual(t, "perf FetchAll totals.amount",
+			stage4FDecimal(t, perfTotals, "amount"), decimal.RequireFromString("2000"))
+		for i, item := range allPerfItems {
+			want := fmt.Sprintf("STAGE4F-PERF-%d", i+1)
+			if got := text(item, "biz_code"); got != want {
+				t.Fatalf("perf FetchAll item %d biz_code = %q, want %q", i, got, want)
+			}
+		}
+		t.Logf("stage4f perf smoke: FetchAll 2000 rows across page_size=200 pages took %s", fetchElapsed)
 
 		indexCount := stage4FQueryInt(t, db, `
 SELECT count(*)::int FROM pg_indexes
@@ -3177,10 +3253,11 @@ WHERE schemaname = 'erp' AND indexname = 'inventory_transactions_report_idx'`)
 		if indexCount != 1 {
 			t.Fatalf("inventory_transactions_report_idx count = %d, want 1", indexCount)
 		}
+		perfSince := now.AddDate(0, 0, -30).Format("2006-01-02")
 		explain := stage4FQueryColumn(t, db, `
 EXPLAIN (COSTS OFF)
 SELECT t.id FROM erp.inventory_transactions t
-WHERE t.tenant_id = $1::uuid AND t.org_id = $2::uuid AND t.occurred_at >= '2026-12-01'::date`, tenant, orgID)
+WHERE t.tenant_id = $1::uuid AND t.org_id = $2::uuid AND t.occurred_at >= $3::date`, tenant, orgID, perfSince)
 		t.Logf("stage4f perf smoke explain: %s", strings.Join(explain, " | "))
 
 		deletePerf()
