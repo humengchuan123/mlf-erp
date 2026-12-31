@@ -1704,7 +1704,7 @@ assertFile('apps/web/src/views/reporting/ReportCenterView.vue', [
 
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])
 
-assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:sdk:permission-version', 'test:frontend'])
+assertFile('package.json', ['test:api:stage3b', 'test:api:stage3e', 'test:api:stage3f', 'test:api:stage3g', 'test:api:stage3h', 'test:api:stage4b2c', 'test:api:stage4d1', 'test:api:stage4d2', 'test:api:stage4e', 'test:api:stage4f', 'test:sdk:permission-version', 'test:frontend'])
 
 if (failures.length > 0) {
   console.error('Frontend completeness check failed:')
