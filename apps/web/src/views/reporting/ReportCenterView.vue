@@ -496,6 +496,19 @@ function resetFormValues() {
 function onParamChange(name: string) {
   if (!name) return
   explicitParamKeys.add(name)
+  if (!SUMMARY_REPORT_KEYS.has(activeKey.value)) return
+  if (name !== 'start_date' && name !== 'end_date') return
+  const startDate = String(formValues.start_date ?? '').trim()
+  const endDate = String(formValues.end_date ?? '').trim()
+  if (startDate && endDate) {
+    // Summary reports pre-fill a visible default date range. Editing one side
+    // snapshots the whole visible pair instead of persisting a one-sided range.
+    explicitParamKeys.add('start_date')
+    explicitParamKeys.add('end_date')
+    return
+  }
+  if (!startDate) explicitParamKeys.delete('start_date')
+  if (!endDate) explicitParamKeys.delete('end_date')
 }
 
 function defaultFormValues(def: ReportDefinition) {
