@@ -953,7 +953,7 @@ export const dashboardApi = {
   - `/report-schedules/{id}` GET/PUT/DELETE
   - `/report-schedules/{id}/run-now` POST（202 ReportScheduleRun；400/401/403/404；`Idempotency-Key`）
   - `/report-schedules/{id}/runs` GET（`Page`/`PageSize` refs；200 `ReportScheduleRunList`）
-  - `/report-runs/{id}/download` GET（200 `application/octet-stream` binary + `X-Permission-Version` + inline `Content-Disposition`; 404/401/403 JSON）
+  - `/report-runs/{id}/download` GET（200 声明真实媒体类型 `text/csv` 与 XLSX MIME、可选 `application/octet-stream` 回退，binary schema + `X-Permission-Version` + `Content-Disposition`/`Content-Length`；400/404/401/403 JSON）
   - `/dashboard/summary` GET（200 `DashboardSummary` + `X-Permission-Version`；401）
   - 所有 200/201/202 受保护响应带 `X-Permission-Version` 引用；错误用 `ApiResponse`。
 - 新增 schemas：`ReportView`、`ReportViewInput`、`ReportSchedule`、`ReportScheduleInput`、`ReportScheduleRun`、`ReportScheduleRunList`、`DashboardSummary`、`SalesOrderMetric`、`PurchaseOrderMetric`、`InventoryMetric`、`InventoryAlertMetric`、`FinanceMetric`；可空字段 `type: [object, 'null']` 或 `nullable`（沿用现有 OpenAPI 3.1 风格，确保 goccy YAML 解析与 ref 解析均通过）。枚举：format csv/xlsx、frequency daily/weekly/monthly、trigger scheduled/manual、status pending/running/succeeded/failed。
