@@ -133,7 +133,7 @@ try {
     }
     Write-Host 'Running Stage 4F API integration tests...'
     $env:TEST_API_BASE_URL = "http://localhost:$apiPort"
-    go test -tags=integration ./tests/api -run 'TestStage4F' -count=1 -v
+    go test -tags=integration ./tests/api -run '^TestStage4F$' -count=1 -v
     if ($LASTEXITCODE -ne 0) {
         $testFailed = $true
         throw 'Stage 4F API integration tests failed'
