@@ -2,7 +2,7 @@
 
 企业级 ERP Monorepo 骨架，支持 **SaaS 订阅** 与 **私有化安装** 两种交付形态。
 
-> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开 + Stage 4D-1 库存作业（调拨/盘点冻结与盘盈亏/订单预留/库存预警）+ Stage 4D-2 批次/序列号/保质期（FEFO/FIFO 分配、销售/采购退货恢复、批次/序列号/追溯查询、跟踪物料调拨与盘点拦截）+ Stage 4E 权限精细化（字段级读/写/脱敏、数据范围规则与预览、权限版本与前端自动刷新、权限目录 CRUD、角色-权限矩阵、字段策略管理）+ Stage 4F-1 核心报表中心（11 个代码登记报表、子账-总账对账、字段/数据范围与 CSV/XLSX 导出审计、报表中心页面与 SDK/OpenAPI 1.13.0）。
+> 当前状态：Stage 1 平台底座 + Stage 2 主数据/编码规则/数据权限 + Stage 3A 采购/库存 + Stage 3B 销售/应收应付 + Stage 3C 总账/自动凭证/基础报表 + Stage 3D 期末结转/辅助核算 + Stage 3E 税务/发票/价税分离 + Stage 3F 多币种/汇率/汇兑损益 + Stage 3G 现金流量表 + Stage 3H 销售退货/贷项单 + Stage 3I 采购退货/应付贷项单 + Stage 3J 贷项抵用/退款 + Stage 3K 收付款反核销 + Stage 4A 资金操作幂等 + Stage 4B 审批流与职责分离 + Stage 4B-2A 贷项退款审批 + Stage 4B-2B 收付款反核销审批 + Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）+ Stage 4C-1 成本调整与存货对账 + Stage 4C-2A 月结成本快照与期间锁账 + Stage 4C-2B 成本差异结转与期间重开 + Stage 4D-1 库存作业（调拨/盘点冻结与盘盈亏/订单预留/库存预警）+ Stage 4D-2 批次/序列号/保质期（FEFO/FIFO 分配、销售/采购退货恢复、批次/序列号/追溯查询、跟踪物料调拨与盘点拦截）+ Stage 4E 权限精细化（字段级读/写/脱敏、数据范围规则与预览、权限版本与前端自动刷新、权限目录 CRUD、角色-权限矩阵、字段策略管理）+ Stage 4F-1 核心报表中心（11 个代码登记报表、子账-总账对账、字段/数据范围与 CSV/XLSX 导出审计、报表中心页面与 SDK/OpenAPI 1.13.0）+ Stage 4F-2A 报表运营增强（保存视图、定时导出与 Worker、本地存储与鉴权下载、真实 Dashboard、SDK/OpenAPI 1.14.0）。
 > 设计参考：工作区根目录的《企业ERP应用开发指南》。
 
 ## 技术栈
@@ -339,6 +339,10 @@ pnpm test:api:stage4e
 # Resets its dedicated mlf_erp_stage4f_test database on port 18107; full clean regression uses a separate clean database.
 pnpm test:api:stage4f
 
+# Stage 4F-2A API integration test (saved report views, scheduled exports + worker, live dashboard summary)
+# Resets its dedicated mlf_erp_stage4f2_test database on port 18109 and starts worker-stage4f2.
+pnpm test:api:stage4f2
+
 # Docker
 docker build -f deploy/docker/api.Dockerfile -t mlf-erp/api:dev .
 docker build -f deploy/docker/worker.Dockerfile -t mlf-erp/worker:dev .
@@ -673,6 +677,18 @@ docker build -f deploy/docker/web.Dockerfile -t mlf-erp/web:dev .
 - SDK 与契约：`@mlf-erp/sdk` 新增 `reportingApi.catalog/get/data/options/export` 与二进制下载（共享鉴权、401 刷新一次、会话 generation 隔离、权限版本头处理、导出错误按 JSON 信封解析为 `ApiError`）；OpenAPI 升至 1.13.0，新增 `/reports`、`/report-options`、`/reports/{key}`、`/reports/{key}/data`、`/reports/{key}/export` 路径与 `Report*` schema，全部受保护响应带 `X-Permission-Version`。
 - 测试：`internal/modules/reporting/{domain,app,infra/postgres}` 与 `internal/platform/tabular` 单测；`pnpm test:api:stage4f`（专用库 `mlf_erp_stage4f_test`、端口 18107、`TestStage4F` 6 个子测试，含 2,000 条库存流水性能烟测与 `STAGE4F-PERF-%` 清理）；`pnpm test:sdk:permission-version` 覆盖二进制下载。干净库运行 `TestStage3|TestStage4` 共 23 个顶层测试全部通过。
 - 已知限制（4F-2 待后续）：报表定义持久化/保存筛选方案、定时导出任务/worker、导出文件对象存储、真实 Dashboard 指标；VAT 汇总/财务报表仅提供入口，不新增导出；无发票行级明细/手工开票改造；账龄 `as_of` 仅按发票日期过滤并计算逾期天数，已付/已抵/重估金额使用当前发票表头状态，不回溯历史核销时点；对账 GL 中手工凭证与汇兑调整不进入业务子账公式，会以 `difference`/`mismatch` 显式呈现，且存货 GL 为全部已过账/已冲回凭证累计（不按日期截止）；CSV 公式防护会改变以危险字符开头的文本单元格（前加 `'`），XLSX/API 字符串保持原样；导出同步执行且最多 50,000 行，分页使用 OFFSET；`/report-options` 按租户返回，不额外按数据范围过滤。
+
+### Stage 4F-2A 报表运营增强
+
+- 迁移 39：新增 `erp.report_views`（保存视图）、`erp.report_schedules`（定时导出方案）、`erp.report_schedule_runs`（运行与文件元数据）三表及检查约束、唯一约束、`(tenant_id, schedule_id)` 复合外键（`ON DELETE CASCADE`）、`(schedule_id, scheduled_for) WHERE trigger='scheduled'` 部分唯一索引与查询索引；**无新权限码**（复用 `report.read`、`report.export` 及各模块读权限）。Down 仅删除三张新表，不触碰迁移 38 及既有业务数据；000039 Up 可重复执行。
+- 保存视图：`/api/v1/report-views*`（`report.read`）只保存显式传入的非空参数，按报表参数白名单/类型/UUID/枚举/日期校验与规范化（`page`/`page_size`/未知参数 400）；摘要类报表（`sales-summary`、`sales-gross-profit`、`purchase-summary`）的 `start_date`/`end_date` 必须同时提供或同时省略（单边 400），未保存的日期在执行时按当前 UTC 应用滚动默认值。视图私有或共享只读：本人可见自己的全部视图与同租户共享视图，超管可管理同租户全部；共享视图其他用户 PUT/DELETE 返回 403，不可见/不存在 404；同 owner+report+name 重名 409。审计 `report.view.create/update/delete`。
+- 定时方案与运行：`/api/v1/report-schedules*` 保存固定频率 `daily`/`weekly`/`monthly`（全部 UTC，`NextRun` 纯函数计算 `next_run_at`；`hour` 0–23、`minute` 0–59、weekly `day_of_week` 1–7、monthly `day_of_month` 1–28；禁用时 `next_run_at=null`），格式 `csv`/`xlsx`；仅所有者或超管可管理（其他用户 404）。写操作与 `run-now` 要求 `report.read` + `report.export`；`POST /report-schedules` 与 `POST /report-schedules/:id/run-now` 受 `Idempotency-Key` 保护。`run-now` 以当前方案快照入队 `trigger=manual`、`status=pending` 运行（202，不改 `next_run_at`，禁用方案也可执行）；运行历史分页；`GET /report-runs/:id/download` 仅运行所有者或超管，要求 `succeeded` 且文件存在，成功返回 `Content-Type`/`Content-Disposition`/`Content-Length` 二进制并经 `fieldmw` 保留 `X-Permission-Version`，错误返回 JSON 信封。审计 `report.schedule.create/update/delete/run`。
+- Worker（`cmd/worker`）：独立进程按 `REPORT_WORKER_INTERVAL` 轮询、每批上限 `REPORT_WORKER_BATCH_SIZE`；事务内 `FOR UPDATE SKIP LOCKED` 认领到期方案与 `pending` 运行，认领时推进 `next_run_at`（不补跑错过周期，部分唯一索引防同一 `scheduled_for` 重复），并写入 `scheduled` 运行快照。执行时实时加载创建者的当前角色/权限/字段策略/数据范围（撤销 `report.read`/`report.export`、用户禁用/缺失/删除会失败并保留脱敏 `error_message`）；导出成功写入本地存储并记录 `storage_key`/文件名/类型/大小/行数，审计 `report.export` 在 `after_data` 中附加 `schedule_id`/`run_id`/`trigger`（不含数据行，审计失败不回滚）；失败按类别映射脱敏原因且不写文件。卡死 `running` 超过 `REPORT_RUN_STALE_AFTER` 标记为 `failed`；每方案仅保留最近 `REPORT_RUN_RETENTION` 条运行（`pending`/`running` 永不清理）；删除方案时先锁方案行再锁运行行并收集 `storage_key`，级联删除记录后 best-effort 清理文件（与 Worker 完成写入的竞态由 Worker 清理刚写入的文件）。Worker 收到 SIGINT/SIGTERM 时等待当前 tick 优雅退出；`DB_ENABLED=false` 报错退出。
+- 本地存储与配置：新增 `internal/platform/storage/localfs`（原子写、key 防路径穿越、`Delete` 幂等、`storage.ErrNotFound`）与配置项：`REPORT_STORAGE_DIR`（默认 `dist/report-exports`，**API 与 Worker 必须指向同一共享目录**）、`REPORT_WORKER_INTERVAL`（默认 `30s`）、`REPORT_WORKER_BATCH_SIZE`（默认 `20`）、`REPORT_RUN_RETENTION`（默认 `30`）、`REPORT_RUN_STALE_AFTER`（默认 `15m`）。S3/MinIO 对象存储与多主机共享存储留待 4G。
+- 真实 Dashboard：`GET /api/v1/dashboard/summary` 仅需登录（不新增权限码），在单个只读 `REPEATABLE READ` 事务中按租户与调用者数据范围（源表 `org_id`；库存预警经规则 `org_id` 关联）计算 UTC 当月销售订单/采购订单（非 cancelled 数量与本位币金额）、库存摘要（在库物料数/库存价值）、未处理库存预警数、财务摘要（未结应收/应付；本月收款/付款笔数及本位币金额）。无权限分区返回 `null`（有权限无数据返回 0/`"0.0000"` 对象）；`finance` 按 `finance.invoice.read` 与 `finance.payment.read` 返回对应子集；受保护金额按字段权限 `deny` 省略、`mask` 返回 `"***"`、`allow` 返回 4 位小数字符串（字段上下文缺失默认拒绝），计数不受字段策略影响。
+- 前端与 SDK/OpenAPI：`ReportCenterView` 增加保存视图（列出/应用/保存/更新/切换共享/重命名/删除，共享只读，权限刷新重载，请求序号防过期响应）；新增 `/report-schedules`“定时导出”页面与菜单（`report.read`；列表、新建/编辑动态参数、启用/禁用、立即执行、运行记录分页与刷新、鉴权下载、删除；缺 `report.export` 时仅可读并提示）；`DashboardView` 接 `dashboardApi.summary()`（按返回分区渲染、隐藏/`***` 提示、空态、错误重试、刷新、请求序号）。SDK `reportingApi` 新增 `views/createView/updateView/deleteView/schedules/schedule/createSchedule/updateSchedule/deleteSchedule/runSchedule/scheduleRuns/downloadRun`，新增 `dashboardApi.summary()`；OpenAPI 升至 1.14.0（新增 8 个路径与 12 个 schema，全部受保护响应声明 `X-Permission-Version`，下载声明二进制媒体类型与 `Content-Disposition`，`Idempotency-Key` 头同步）。
+- 测试：新增 localfs、NextRun、参数配对日期、视图/方案服务、Worker 执行/失败/恢复/保留/删除清理、Dashboard 权限/字段/范围、authmw actor 加载与幂等路径单测；`pnpm test:api:stage4f2`（专用库 `mlf_erp_stage4f2_test`、端口 18109、Worker 进程 `worker-stage4f2`、本地存储 `dist/stage4f2-exports`、`TestStage4F2` 5 个子测试）；干净库运行 `TestStage3|TestStage4` 共 24 个顶层测试全部通过；`pnpm test:api:stage4f` 锚定 `^TestStage4F$` 运行 4F-1 回归（6 个子测试）保持通过。
+- 已知限制：Stage 4F-2B 仍待后续（VAT 汇总/财务报表导出扩展、AR/AP 发票行级明细/手工开票改造、报表目录/列数据库自定义、报表缓存/同步导出异步化/并发限流）；4G/4H 对象存储、多主机共享存储与运维加固留待后续。仅本地文件系统存储且 API 与 Worker 必须共享同一 `REPORT_STORAGE_DIR`，无 S3/MinIO、无 cron 表达式、无“上月/昨日”等相对日期模板、无按方案自定义时区（全部 UTC，不补跑错过周期，调度在认领时刻重算下次时间）；`fieldmw` 对受保护 2xx 响应统一内存缓冲，`/report-runs/:id/download` 响应体经其缓冲（受 50,000 行上限约束，单文件有界）；下载仅支持已成功且文件仍被保留的运行；`/report-options` 语义、报表口径/账龄/对账限制与 CSV 公式防护沿用 4F-1 不变；无新权限码。
 
 ### 工程与交付
 

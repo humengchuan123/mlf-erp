@@ -15,7 +15,7 @@
 
 **Plan type:** 本文件是**项目级路线图**，不是单个阶段的逐行实现计划。每个 Stage 启动前，按仓库现有流程另写一份 `docs/superpowers/plans/YYYY-MM-DD-stage-4x-*.md`，包含精确文件、代码、测试和提交步骤。路线图先用于用户审阅和排序确认。
 
-> **执行状态（2026-12-31）：** Stage 4A 资金操作幂等已完成（报告 `docs/reports/2026-11-25-stage-4a-idempotency.md`）；Stage 4B 审批流与职责分离首期已完成（报告 `docs/reports/2026-11-26-stage-4b-approval-workflow.md`）；Stage 4B-2A 贷项退款审批已完成（设计 `docs/superpowers/specs/2026-12-24-stage-4b2a-refund-approval-design.md`，报告 `docs/reports/2026-12-24-stage-4b2a-refund-approval.md`）；Stage 4B-2B 收付款反核销审批已完成（设计 `docs/superpowers/specs/2026-12-24-stage-4b2b-unallocate-approval-design.md`，报告 `docs/reports/2026-12-24-stage-4b2b-unallocate-approval.md`）；Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）已完成（设计 `docs/superpowers/specs/2026-12-25-stage-4b2c-operation-approvals-design.md`，计划 `docs/superpowers/plans/2026-12-25-stage-4b2c-operation-approvals.md`，报告 `docs/reports/2026-12-25-stage-4b2c-operation-approvals.md`）；Stage 4C-1 成本调整与存货对账已完成（实现计划 `docs/superpowers/plans/2026-12-01-stage-4c-cost-accounting.md`，报告 `docs/reports/2026-12-01-stage-4c-cost-accounting.md`）；Stage 4C-2A 月结成本快照与期间锁账已完成（报告 `docs/reports/2026-12-02-stage-4c2-cost-period-close.md`）；Stage 4C-2B 成本差异结转与期间重开已完成（设计 `docs/superpowers/specs/2026-12-02-stage-4c2b-cost-variance-design.md`，报告 `docs/reports/2026-12-02-stage-4c2b-cost-variance.md`）；Stage 4D-1/4D-2 库存作业与批次序列号已完成（报告 `docs/reports/2026-12-30-stage-4d1-inventory-operations.md`、`docs/reports/2026-12-30-stage-4d2-batch-serial-shelf-life.md`）；Stage 4E 权限精细化已完成并通过规格/质量复审（提交 `cb8b14c`：规格复审 SPEC COMPLIANT、质量复审 APPROVED；设计 `docs/superpowers/specs/2026-12-30-stage-4e-fine-grained-permissions-design.md`，计划 `docs/superpowers/plans/2026-12-30-stage-4e-fine-grained-permissions.md`，报告 `docs/reports/2026-12-30-stage-4e-fine-grained-permissions.md`）；Stage 4F-1 核心报表中心已完成（设计 `docs/superpowers/specs/2026-12-31-stage-4f-1-core-reporting-design.md`，计划 `docs/superpowers/plans/2026-12-31-stage-4f-1-core-reporting.md`，报告 `docs/reports/2026-12-31-stage-4f-1-core-reporting.md`），最终独立复审结论见报告待回填。4C 范围内剩余 COGS 历史重算和历史成本修复工具；4F-2（定时导出/worker、报表定义持久化、真实 Dashboard 指标、VAT/财务报表导出扩展）及后续阶段 4G 加固、4H 质量与体验待后续规划。
+> **执行状态（2026-12-31）：** Stage 4A 资金操作幂等已完成（报告 `docs/reports/2026-11-25-stage-4a-idempotency.md`）；Stage 4B 审批流与职责分离首期已完成（报告 `docs/reports/2026-11-26-stage-4b-approval-workflow.md`）；Stage 4B-2A 贷项退款审批已完成（设计 `docs/superpowers/specs/2026-12-24-stage-4b2a-refund-approval-design.md`，报告 `docs/reports/2026-12-24-stage-4b2a-refund-approval.md`）；Stage 4B-2B 收付款反核销审批已完成（设计 `docs/superpowers/specs/2026-12-24-stage-4b2b-unallocate-approval-design.md`，报告 `docs/reports/2026-12-24-stage-4b2b-unallocate-approval.md`）；Stage 4B-2C 业务操作审批（发货/收货/退货/期间重开）已完成（设计 `docs/superpowers/specs/2026-12-25-stage-4b2c-operation-approvals-design.md`，计划 `docs/superpowers/plans/2026-12-25-stage-4b2c-operation-approvals.md`，报告 `docs/reports/2026-12-25-stage-4b2c-operation-approvals.md`）；Stage 4C-1 成本调整与存货对账已完成（实现计划 `docs/superpowers/plans/2026-12-01-stage-4c-cost-accounting.md`，报告 `docs/reports/2026-12-01-stage-4c-cost-accounting.md`）；Stage 4C-2A 月结成本快照与期间锁账已完成（报告 `docs/reports/2026-12-02-stage-4c2-cost-period-close.md`）；Stage 4C-2B 成本差异结转与期间重开已完成（设计 `docs/superpowers/specs/2026-12-02-stage-4c2b-cost-variance-design.md`，报告 `docs/reports/2026-12-02-stage-4c2b-cost-variance.md`）；Stage 4D-1/4D-2 库存作业与批次序列号已完成（报告 `docs/reports/2026-12-30-stage-4d1-inventory-operations.md`、`docs/reports/2026-12-30-stage-4d2-batch-serial-shelf-life.md`）；Stage 4E 权限精细化已完成并通过规格/质量复审（提交 `cb8b14c`：规格复审 SPEC COMPLIANT、质量复审 APPROVED；设计 `docs/superpowers/specs/2026-12-30-stage-4e-fine-grained-permissions-design.md`，计划 `docs/superpowers/plans/2026-12-30-stage-4e-fine-grained-permissions.md`，报告 `docs/reports/2026-12-30-stage-4e-fine-grained-permissions.md`）；Stage 4F-1 核心报表中心已完成并通过最终独立复审（SPEC COMPLIANT / APPROVED；设计 `docs/superpowers/specs/2026-12-31-stage-4f-1-core-reporting-design.md`，计划 `docs/superpowers/plans/2026-12-31-stage-4f-1-core-reporting.md`，报告 `docs/reports/2026-12-31-stage-4f-1-core-reporting.md`）；Stage 4F-2A 报表运营增强已完成实现与验证（迁移 39 保存视图/定时方案/运行表、本地存储与 Worker 轮询执行/实时权限/卡死恢复/保留清理、鉴权下载、真实 Dashboard 摘要、保存视图与定时导出页面、SDK/OpenAPI 1.14.0；设计 `docs/superpowers/specs/2026-12-31-stage-4f-2a-reporting-operations-design.md`，计划 `docs/superpowers/plans/2026-12-31-stage-4f-2a-reporting-operations.md`，报告 `docs/reports/2026-12-31-stage-4f-2a-reporting-operations.md`），最终独立复审结论待报告回填。4C 范围内剩余 COGS 历史重算和历史成本修复工具；Stage 4F-2B（VAT 汇总/财务报表导出扩展、AR/AP 发票行级明细/手工开票改造、报表目录/列自定义、报表缓存/异步导出/队列优化）及后续阶段 4G 性能/安全/可观测性/灾备加固、4H 质量与体验待后续规划。
 
 ---
 
@@ -334,16 +334,16 @@ Wave 3（P2）
 
 ### Stage 4F：报表中心与对账（P1）
 
-**状态：** 2026-12-31 完成 **Stage 4F-1 核心报表中心**（迁移 38、代码登记 11 个报表、字段/数据范围与 CSV/XLSX 导出审计、报表中心页面与财务报表/VAT 复用入口、SDK `reportingApi`/OpenAPI 1.13.0、专用库接口测试与干净库 Stage 3B–4F 回归）；设计 `docs/superpowers/specs/2026-12-31-stage-4f-1-core-reporting-design.md`，计划 `docs/superpowers/plans/2026-12-31-stage-4f-1-core-reporting.md`，报告 `docs/reports/2026-12-31-stage-4f-1-core-reporting.md`。**Stage 4F-2 待后续**：报表定义持久化/保存筛选方案、定时导出任务与 worker、导出文件对象存储、真实 Dashboard 指标、VAT 汇总/财务报表导出扩展，以及 AR/AP 发票行级明细/手工开票改造。
+**状态：** 2026-12-31 完成 **Stage 4F-1 核心报表中心**（迁移 38、代码登记 11 个报表、字段/数据范围与 CSV/XLSX 导出审计、报表中心页面与财务报表/VAT 复用入口、SDK `reportingApi`/OpenAPI 1.13.0、专用库接口测试与干净库 Stage 3B–4F 回归；最终独立复审 SPEC COMPLIANT / APPROVED）；设计 `docs/superpowers/specs/2026-12-31-stage-4f-1-core-reporting-design.md`，计划 `docs/superpowers/plans/2026-12-31-stage-4f-1-core-reporting.md`，报告 `docs/reports/2026-12-31-stage-4f-1-core-reporting.md`。2026-12-31 完成 **Stage 4F-2A 报表运营增强**（迁移 39 保存视图/定时方案/运行表、本地存储与 Worker 轮询执行/按创建者当前权限执行/卡死恢复/保留清理/删除清理、鉴权下载、真实 Dashboard 摘要、保存视图与定时导出页面、SDK `reportingApi` 扩展与 `dashboardApi`/OpenAPI 1.14.0、专用库 `TestStage4F2` 5 子测试与干净库 Stage 3B–4F2 共 24 个顶层测试回归）；设计 `docs/superpowers/specs/2026-12-31-stage-4f-2a-reporting-operations-design.md`，计划 `docs/superpowers/plans/2026-12-31-stage-4f-2a-reporting-operations.md`，报告 `docs/reports/2026-12-31-stage-4f-2a-reporting-operations.md`（最终独立复审结论待回填）。**剩余 Stage 4F-2B**：VAT 汇总/财务报表导出扩展、AR/AP 发票行级明细/手工开票改造、报表目录/列数据库自定义、报表缓存/异步同步导出/队列优化。**后续 4G/4H**：S3/MinIO 对象存储与多主机共享存储、性能/安全/可观测性/灾备加固、质量与体验。
 
 **Goal:** 建立销售/采购/库存/账龄/对账报表中心，支持参数、权限、导出和钻取。
 
 **Scope:**
 - 前置：AR/AP 发票行/手工开票（当前仅表头）；如首期不做，账龄/对账先按表头金额（4F-1 按表头金额，行级改造归 4F-2/后续）。
-- `reporting` 模块：数据集/查询模型、报表定义、参数、权限、导出（CSV/XLSX）、定时任务（worker）。（4F-1 已完成代码登记报表、参数、权限、同步 CSV/XLSX 导出与审计；定时任务/worker 归 4F-2）
-- 报表：销售汇总/明细/毛利、采购汇总/明细、库存余额/流水/库龄、应收/应付账龄、子账-总账对账、VAT 汇总（复用）、财务报表（复用）。（4F-1 已完成 11 个报表与复用入口；VAT/财务报表新增导出归 4F-2）
-- 前端：报表中心、筛选、钻取、导出；Dashboard 接真实指标（订单/库存/财务摘要，可延后到 4H）。（4F-1 已完成报表中心；真实 Dashboard 指标归 4F-2）
-- 测试：报表合计与 GL/子账对账、权限、大数据分页、导出内容一致。（4F-1 已完成 11 个报表、权限/字段/数据范围、导出与 2,000 行性能烟测）
+- `reporting` 模块：数据集/查询模型、报表定义、参数、权限、导出（CSV/XLSX）、定时任务（worker）。（4F-1 已完成代码登记报表、参数、权限、同步 CSV/XLSX 导出与审计；4F-2A 已完成保存视图、定时导出方案/运行、Worker 轮询与本地存储下载）
+- 报表：销售汇总/明细/毛利、采购汇总/明细、库存余额/流水/库龄、应收/应付账龄、子账-总账对账、VAT 汇总（复用）、财务报表（复用）。（4F-1 已完成 11 个报表与复用入口；4F-2B 再做 VAT/财务报表新增导出扩展）
+- 前端：报表中心、筛选、钻取、导出；Dashboard 接真实指标（订单/库存/财务摘要，可延后到 4H）。（4F-1 已完成报表中心；4F-2A 已完成真实 Dashboard 摘要、保存视图与定时导出页面）
+- 测试：报表合计与 GL/子账对账、权限、大数据分页、导出内容一致。（4F-1 已完成 11 个报表、权限/字段/数据范围、导出与 2,000 行性能烟测；4F-2A 新增 `TestStage4F2` 5 子测试与干净库 24 个顶层测试回归）
 
 **Acceptance criteria:**
 - [x] 销售/采购/库存/账龄报表合计与对应子账/GL 一致。（4F-1 覆盖 11 个报表与对账）
@@ -352,7 +352,9 @@ Wave 3（P2）
 - [x] 报表参数、钻取、空态、错误提示完整。（4F-1 报表中心）
 - [x] 至少 3 张核心报表有 API 集成测试。（4F-1 `TestStage4F` 覆盖全部 11 个报表）
 
-**剩余（Stage 4F-2）：** 报表定义持久化与保存筛选方案；定时导出任务/worker 与导出文件对象存储；真实 Dashboard 指标；VAT 汇总/财务报表导出扩展；AR/AP 发票行级明细/手工开票；报表缓存/异步导出优化。
+**已完成（Stage 4F-2A）：** 保存视图（私有/共享只读）；定时导出方案/运行与独立 Worker（UTC daily/weekly/monthly、立即执行、认领、卡死恢复、保留清理、删除清理，按创建者当前权限/字段/数据范围执行）；本地文件系统存储与鉴权二进制下载；真实 Dashboard 摘要（分区权限/字段脱敏/数据范围）；前端保存视图/定时导出页面与真实 Dashboard；SDK `reportingApi` 扩展、`dashboardApi` 与 OpenAPI 1.14.0；`TestStage4F2` 5 子测试与干净库 Stage 3B–4F2 回归。报告：`docs/reports/2026-12-31-stage-4f-2a-reporting-operations.md`。
+
+**剩余（Stage 4F-2B / 4G / 4H）：** Stage 4F-2B——VAT 汇总/财务报表导出扩展、AR/AP 发票行级明细/手工开票改造、报表目录/列数据库自定义、报表缓存/同步导出异步化/并发限流优化；Stage 4G——S3/MinIO 对象存储与多主机共享存储、性能/安全/可观测性/灾备加固；Stage 4H——质量与体验。
 
 **Non-goals:** 自助 BI/拖拽分析；图表大屏；跨租户合并报表。
 
