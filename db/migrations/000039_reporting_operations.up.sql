@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS erp.report_schedules (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT report_schedules_owner_name_key UNIQUE (tenant_id, owner_id, name),
+    CONSTRAINT report_schedules_tenant_id_key UNIQUE (tenant_id, id),
     CONSTRAINT report_schedules_frequency_fields_check CHECK (
         (frequency = 'daily' AND day_of_week IS NULL AND day_of_month IS NULL) OR
         (frequency = 'weekly' AND day_of_week IS NOT NULL AND day_of_month IS NULL) OR
@@ -55,7 +56,7 @@ CREATE INDEX IF NOT EXISTS report_schedules_report_idx
 CREATE TABLE IF NOT EXISTS erp.report_schedule_runs (
     id uuid PRIMARY KEY,
     tenant_id uuid NOT NULL REFERENCES erp.tenants (id),
-    schedule_id uuid NOT NULL REFERENCES erp.report_schedules (id) ON DELETE CASCADE,
+    schedule_id uuid NOT NULL,
     owner_id uuid NOT NULL,
     report_key text NOT NULL,
     format text NOT NULL CHECK (format IN ('csv', 'xlsx')),
@@ -74,7 +75,9 @@ CREATE TABLE IF NOT EXISTS erp.report_schedule_runs (
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT report_schedule_runs_scheduled_for_check CHECK (
         (trigger = 'scheduled' AND scheduled_for IS NOT NULL) OR (trigger = 'manual' AND scheduled_for IS NULL)
-    )
+    ),
+    CONSTRAINT report_schedule_runs_schedule_fk FOREIGN KEY (tenant_id, schedule_id)
+        REFERENCES erp.report_schedules (tenant_id, id) ON DELETE CASCADE
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS report_schedule_runs_scheduled_key
