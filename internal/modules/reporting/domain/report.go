@@ -68,7 +68,9 @@ type ColumnDef struct {
 	Format      string              `json:"format,omitempty"`
 	ProtectedBy *FieldRef           `json:"-"`
 	RowFields   map[string]FieldRef `json:"-"`
-	Summable    bool                `json:"-"`
+	// Summable reports whether the column is included in totals. It may be
+	// aggregate-derived (for example a margin percent) rather than a row sum.
+	Summable bool `json:"-"`
 }
 
 type Drilldown struct {
@@ -154,13 +156,13 @@ func AgeBucket(asOf, date time.Time) (int, string) {
 	}
 }
 
-// MarginPercent formats gross margin percent with 2 decimals; zero revenue
-// returns "0.00".
+// MarginPercent formats gross margin percent with 2 decimals using a single
+// rounding step; zero revenue returns "0.00".
 func MarginPercent(revenue, profit decimal.Decimal) string {
 	if revenue.IsZero() {
 		return "0.00"
 	}
-	return profit.Div(revenue).Mul(decimal.NewFromInt(100)).Round(2).StringFixed(2)
+	return profit.Mul(decimal.NewFromInt(100)).DivRound(revenue, 2).StringFixed(2)
 }
 
 func ReconciliationStatus(difference decimal.Decimal) string {

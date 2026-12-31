@@ -238,25 +238,43 @@ var (
 func init() {
 	items := definitions()
 	categoryRank := map[string]int{"销售": 1, "采购": 2, "库存": 3, "财务": 4, "对账": 5}
+	rank := func(category string) int {
+		if value, ok := categoryRank[category]; ok {
+			return value
+		}
+		// Unknown categories sort deterministically after all known categories.
+		return len(categoryRank) + 1
+	}
 	sort.SliceStable(items, func(i, j int) bool {
-		if categoryRank[items[i].Category] != categoryRank[items[j].Category] {
-			return categoryRank[items[i].Category] < categoryRank[items[j].Category]
+		ri, rj := rank(items[i].Category), rank(items[j].Category)
+		if ri != rj {
+			return ri < rj
 		}
 		return items[i].Key < items[j].Key
 	})
 	catalogOrder = items
 	catalogByKey = make(map[string]ReportDefinition, len(items))
 	for _, item := range items {
+		if _, exists := catalogByKey[item.Key]; exists {
+			panic("reporting/domain: duplicate report key " + item.Key)
+		}
 		catalogByKey[item.Key] = item
 	}
 }
 
+// Catalog returns all report definitions in catalog order. The returned slice
+// is a copy, but each definition's Params, Columns, ProtectedBy pointers and
+// RowFields maps are shared and read-only; callers must copy them before
+// mutating.
 func Catalog() []ReportDefinition {
 	result := make([]ReportDefinition, len(catalogOrder))
 	copy(result, catalogOrder)
 	return result
 }
 
+// Lookup returns the report definition for key and whether it exists. The
+// returned definition's Params, Columns, ProtectedBy pointers and RowFields
+// maps are shared and read-only; callers must copy them before mutating.
 func Lookup(key string) (ReportDefinition, bool) {
 	def, ok := catalogByKey[key]
 	return def, ok
