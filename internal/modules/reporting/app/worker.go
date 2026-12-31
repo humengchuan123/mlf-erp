@@ -144,6 +144,15 @@ func detachedPostContext(ctx context.Context) (context.Context, context.CancelFu
 	return context.WithTimeout(context.WithoutCancel(ctx), postRunTimeout)
 }
 
+// runPostCommit invokes one terminal worker operation with a fresh detached,
+// bounded context so a slow or stalled operation cannot consume the timeout
+// budget of subsequent cleanup, audit or retention operations.
+func runPostCommit(ctx context.Context, fn func(context.Context) error) error {
+	postCtx, cancel := detachedPostContext(ctx)
+	defer cancel()
+	return fn(postCtx)
+}
+
 // isWorkerCancellation reports whether the parent context is canceled or err
 // is a context cancellation/deadline error.
 func isWorkerCancellation(ctx context.Context, err error) bool {
@@ -238,13 +247,9 @@ func (w *Worker) executeRun(ctx context.Context, run *domain.ReportScheduleRun) 
 		return
 	}
 
-	// The export file has been stored. Finish the terminal success bookkeeping
-	// on the same detached bounded context so cancellation in the shutdown
-	// window cannot leave the run running, orphan the file, or drop audit and
-	// retention cleanup.
-	postCtx, cancelPost := detachedPostContext(ownerCtx)
-	defer cancelPost()
-
+	// The export file has been stored. Each terminal operation gets its own
+	// fresh detached bounded context so shutdown cannot cancel it and a slow
+	// operation cannot consume the timeout budget of the ones that follow.
 	completion := domain.RunCompletion{
 		StorageKey:  storageKey,
 		Filename:    file.Filename,
@@ -253,12 +258,16 @@ func (w *Worker) executeRun(ctx context.Context, run *domain.ReportScheduleRun) 
 		RowCount:    file.RowCount,
 		FinishedAt:  w.nowUTC(),
 	}
-	if err := w.deps.Schedules.CompleteRunSuccess(postCtx, run.ID, completion); err != nil {
+	if err := runPostCommit(ownerCtx, func(postCtx context.Context) error {
+		return w.deps.Schedules.CompleteRunSuccess(postCtx, run.ID, completion)
+	}); err != nil {
 		log.Error("report worker complete run success failed",
 			"run_id", run.ID, "schedule_id", run.ScheduleID, "error", err)
 		// The run may have been deleted concurrently (schedule deletion) or the
 		// update failed; remove the just-written file so it is not orphaned.
-		if delErr := w.deps.Storage.Delete(postCtx, storageKey); delErr != nil {
+		if delErr := runPostCommit(ownerCtx, func(postCtx context.Context) error {
+			return w.deps.Storage.Delete(postCtx, storageKey)
+		}); delErr != nil {
 			log.Error("report worker cleanup of orphaned export file failed",
 				"run_id", run.ID, "schedule_id", run.ScheduleID, "key", storageKey, "error", delErr)
 		}
@@ -282,14 +291,20 @@ func (w *Worker) executeRun(ctx context.Context, run *domain.ReportScheduleRun) 
 				"trigger":     string(run.Trigger),
 			},
 		}
-		if err := w.deps.Audit.Record(postCtx, input); err != nil {
+		if err := runPostCommit(ownerCtx, func(postCtx context.Context) error {
+			return w.deps.Audit.Record(postCtx, input)
+		}); err != nil {
 			log.Error("report worker audit record failed",
 				"run_id", run.ID, "schedule_id", run.ScheduleID, "error", err)
 		}
 	}
 
-	keys, err := w.deps.Schedules.PruneRuns(postCtx, run.TenantID, run.ScheduleID, w.cfg.Retention)
-	if err != nil {
+	var keys []string
+	if err := runPostCommit(ownerCtx, func(postCtx context.Context) error {
+		var pruneErr error
+		keys, pruneErr = w.deps.Schedules.PruneRuns(postCtx, run.TenantID, run.ScheduleID, w.cfg.Retention)
+		return pruneErr
+	}); err != nil {
 		log.Error("report worker prune runs failed",
 			"run_id", run.ID, "schedule_id", run.ScheduleID, "error", err)
 		return
@@ -298,7 +313,9 @@ func (w *Worker) executeRun(ctx context.Context, run *domain.ReportScheduleRun) 
 		if key == "" {
 			continue
 		}
-		if err := w.deps.Storage.Delete(postCtx, key); err != nil {
+		if err := runPostCommit(ownerCtx, func(postCtx context.Context) error {
+			return w.deps.Storage.Delete(postCtx, key)
+		}); err != nil {
 			log.Error("report worker delete pruned export file failed",
 				"run_id", run.ID, "schedule_id", run.ScheduleID, "key", key, "error", err)
 		}
@@ -310,10 +327,10 @@ func (w *Worker) failRun(ctx context.Context, run *domain.ReportScheduleRun, mes
 	log.Warn("report export run failed",
 		"run_id", run.ID, "schedule_id", run.ScheduleID, "reason", message)
 	// Detach cancellation so a shutdown in the terminal update window still
-	// records the failure with a bounded timeout.
-	finishCtx, cancel := detachedPostContext(ctx)
-	defer cancel()
-	if err := w.deps.Schedules.CompleteRunFailure(finishCtx, run.ID, message, w.nowUTC()); err != nil {
+	// records the failure with its own bounded timeout.
+	if err := runPostCommit(ctx, func(postCtx context.Context) error {
+		return w.deps.Schedules.CompleteRunFailure(postCtx, run.ID, message, w.nowUTC())
+	}); err != nil {
 		log.Error("report worker complete run failure failed",
 			"run_id", run.ID, "schedule_id", run.ScheduleID, "reason", message, "error", err)
 	}
