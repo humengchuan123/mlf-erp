@@ -75,7 +75,7 @@
             <div class="views-panel__header">
               <div class="views-panel__title">
                 <span>保存视图</span>
-                <small class="muted">应用视图将立即按视图参数查询</small>
+                <small class="muted">应用视图将立即按视图参数查询；保存视图仅记录手动填写的筛选条件</small>
               </div>
               <div class="views-panel__actions">
                 <el-button size="small" :disabled="viewsLoading" @click="loadViews">刷新</el-button>
@@ -100,11 +100,25 @@
                   class="view-item"
                   :class="{ 'view-item--active': view.id === selectedViewId }"
                   :aria-pressed="view.id === selectedViewId"
-                  :title="view.is_owner ? `应用我的视图：${view.name}` : `应用共享视图：${view.name}`"
+                  :title="
+                    view.is_owner
+                      ? `应用我的视图：${view.name}`
+                      : view.is_shared
+                        ? `应用共享视图：${view.name}`
+                        : `应用他人视图（只读）：${view.name}`
+                  "
                   @click="applyView(view)"
                 >
                   <span class="view-item__name">{{ view.name }}</span>
                   <el-tag v-if="view.is_shared" size="small" type="success" effect="plain">共享</el-tag>
+                  <el-tag
+                    v-else-if="!view.is_owner"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                  >
+                    他人视图（只读）
+                  </el-tag>
                   <small v-if="!view.is_owner && view.owner_name" class="muted">{{ view.owner_name }}</small>
                 </button>
               </div>
@@ -142,7 +156,13 @@
                     删除
                   </el-button>
                 </template>
-                <span v-else class="permission-hint">共享视图（只读），仅可应用</span>
+                <span v-else class="permission-hint">
+                  {{
+                    selectedView.is_shared
+                      ? '共享视图（只读），仅可应用'
+                      : '他人视图（只读），仅可应用'
+                  }}
+                </span>
               </div>
             </template>
           </div>
@@ -162,6 +182,7 @@
                 clearable
                 :placeholder="param.label"
                 class="filter-date"
+                @change="onParamChange(param.name)"
               />
               <el-select
                 v-else-if="param.type === 'uuid'"
@@ -171,6 +192,7 @@
                 :loading="optionsLoading"
                 :placeholder="`全部${param.label}`"
                 class="filter-select"
+                @change="onParamChange(param.name)"
               >
                 <el-option
                   v-for="option in optionListFor(param.name)"
@@ -185,6 +207,7 @@
                 clearable
                 :placeholder="`全部${param.label}`"
                 class="filter-select"
+                @change="onParamChange(param.name)"
               >
                 <el-option
                   v-for="option in param.options ?? []"
@@ -199,6 +222,7 @@
                 clearable
                 :placeholder="param.label"
                 class="filter-input"
+                @input="onParamChange(param.name)"
                 @keyup.enter="applyFilters"
               />
             </el-form-item>
@@ -396,6 +420,7 @@ const result = ref<ReportResult | null>(null)
 const dataLoading = ref(false)
 const dataError = ref('')
 const formValues = reactive<Record<string, string>>({})
+const explicitParamKeys = reactive(new Set<string>())
 const appliedParams = ref<ReportParams>({})
 const page = ref(1)
 const pageSize = ref(20)
@@ -441,7 +466,10 @@ const selectedView = computed(
 const selectedViewOwnerLabel = computed(() => {
   const view = selectedView.value
   if (!view || view.is_owner) return ''
-  return view.owner_name ? `共享自 ${view.owner_name}` : '共享视图'
+  if (view.is_shared) {
+    return view.owner_name ? `共享自 ${view.owner_name}` : '共享视图'
+  }
+  return view.owner_name ? `他人视图（只读）· ${view.owner_name}` : '他人视图（只读）'
 })
 
 function optionListFor(paramName: string): ReportOptionItem[] {
@@ -462,6 +490,12 @@ function resetFormValues() {
   for (const key of Object.keys(formValues)) {
     delete formValues[key]
   }
+  explicitParamKeys.clear()
+}
+
+function onParamChange(name: string) {
+  if (!name) return
+  explicitParamKeys.add(name)
 }
 
 function defaultFormValues(def: ReportDefinition) {
@@ -474,6 +508,18 @@ function defaultFormValues(def: ReportDefinition) {
 function snapshotParams(): Record<string, string> {
   const params: Record<string, string> = {}
   for (const param of metadata.value?.params ?? []) {
+    const value = String(formValues[param.name] ?? '').trim()
+    if (value) {
+      params[param.name] = value
+    }
+  }
+  return params
+}
+
+function explicitSnapshotParams(): Record<string, string> {
+  const params: Record<string, string> = {}
+  for (const param of metadata.value?.params ?? []) {
+    if (!explicitParamKeys.has(param.name)) continue
     const value = String(formValues[param.name] ?? '').trim()
     if (value) {
       params[param.name] = value
@@ -596,6 +642,11 @@ async function loadMetadata(key: string, keepParams: boolean) {
           delete formValues[existing]
         }
       }
+      for (const existing of Array.from(explicitParamKeys)) {
+        if (!allowed.has(existing)) {
+          explicitParamKeys.delete(existing)
+        }
+      }
       for (const param of def.params) {
         if (!(param.name in formValues)) {
           formValues[param.name] = param.default_value ?? ''
@@ -703,6 +754,7 @@ async function applyFilters() {
     return
   }
   if (!activeKey.value || !metadata.value || metadata.value.key !== activeKey.value) return
+  selectedViewId.value = ''
   appliedParams.value = snapshotParams()
   page.value = 1
   await loadData()
@@ -710,6 +762,7 @@ async function applyFilters() {
 
 async function resetFilters() {
   if (!activeKey.value || !metadata.value || metadata.value.key !== activeKey.value) return
+  selectedViewId.value = ''
   defaultFormValues(metadata.value)
   appliedParams.value = snapshotParams()
   page.value = 1
@@ -776,7 +829,12 @@ async function applyView(view: ReportView) {
   for (const [name, value] of Object.entries(normalized)) {
     formValues[name] = value
   }
-  appliedParams.value = normalized
+  for (const name of Object.keys(normalized)) {
+    explicitParamKeys.add(name)
+  }
+  // Keep query/export using the current form snapshot; only explicit keys are
+  // persisted back into saved views.
+  appliedParams.value = snapshotParams()
   page.value = 1
   await loadData()
 }
@@ -821,6 +879,10 @@ function validateSummaryViewParams(reportKey: string, params: Record<string, str
     ElMessage.warning('开始日期和结束日期必须同时填写或同时留空')
     return false
   }
+  if (hasStart && hasEnd && params.start_date > params.end_date) {
+    ElMessage.warning('开始日期不能晚于结束日期')
+    return false
+  }
   return true
 }
 
@@ -834,7 +896,8 @@ async function submitViewDialog() {
   const mode = viewDialogMode.value
   const editing = editingView.value
   if (mode === 'edit' && (!editing || !editing.is_owner)) return
-  const params = mode === 'create' ? snapshotParams() : declaredParams(editing?.params, def)
+  const params =
+    mode === 'create' ? explicitSnapshotParams() : declaredParams(editing?.params, def)
   if (mode === 'create' && !validateSummaryViewParams(key, params)) return
   viewSaving.value = true
   try {
@@ -883,7 +946,7 @@ async function updateSelectedView() {
   }
   if (viewUpdating.value || viewDeleting.value) return
   const key = activeKey.value
-  const params = snapshotParams()
+  const params = explicitSnapshotParams()
   if (!validateSummaryViewParams(key, params)) return
   viewUpdating.value = true
   try {
@@ -1001,6 +1064,9 @@ async function openDrilldown(target: ReportDrilldown) {
   for (const [name, value] of Object.entries(target.params ?? {})) {
     if (def.params.some((param) => param.name === name)) {
       formValues[name] = value
+      if (String(value).trim()) {
+        explicitParamKeys.add(name)
+      }
     }
   }
   appliedParams.value = snapshotParams()

@@ -14,8 +14,11 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
-          <span>定时导出方案</span>
-          <small class="muted">共 {{ schedules.length }} 个方案</small>
+          <div class="card-header__title">
+            <span>定时导出方案</span>
+            <small class="muted">共 {{ schedules.length }} 个方案</small>
+          </div>
+          <el-button size="small" :loading="listLoading" @click="loadSchedules">刷新</el-button>
         </div>
       </template>
 
@@ -56,10 +59,10 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="下次执行" width="168">
+          <el-table-column label="下次执行（本地时间）" width="190">
             <template #default="{ row }">{{ formatDateTime(row.next_run_at) }}</template>
           </el-table-column>
-          <el-table-column label="最近执行" width="168">
+          <el-table-column label="最近执行（本地时间）" width="190">
             <template #default="{ row }">{{ formatDateTime(row.last_run_at) }}</template>
           </el-table-column>
           <el-table-column label="操作" width="310" fixed="right">
@@ -288,7 +291,7 @@
                 type="date"
                 value-format="YYYY-MM-DD"
                 clearable
-                :placeholder="param.label"
+                :placeholder="paramPlaceholder(param)"
                 style="width: 100%"
               />
               <el-select
@@ -297,7 +300,7 @@
                 filterable
                 clearable
                 :loading="optionsLoading"
-                :placeholder="`全部${param.label}`"
+                :placeholder="paramPlaceholder(param, `全部${param.label}`)"
                 style="width: 100%"
               >
                 <el-option
@@ -311,7 +314,7 @@
                 v-else-if="param.type === 'enum'"
                 v-model="formParams[param.name]"
                 clearable
-                :placeholder="`全部${param.label}`"
+                :placeholder="paramPlaceholder(param, `全部${param.label}`)"
                 style="width: 100%"
               >
                 <el-option
@@ -325,7 +328,7 @@
                 v-else
                 v-model="formParams[param.name]"
                 clearable
-                :placeholder="param.label"
+                :placeholder="paramPlaceholder(param, param.label)"
               />
             </el-form-item>
           </template>
@@ -453,6 +456,7 @@ import {
   type ReportExportFormat,
   type ReportOptionItem,
   type ReportOptions,
+  type ReportParameter,
   type ReportRunStatus,
   type ReportSchedule,
   type ReportScheduleInput,
@@ -645,6 +649,12 @@ function clearFormParams() {
   }
 }
 
+function paramPlaceholder(param: ReportParameter, fallback?: string): string {
+  const defaultValue = String(param.default_value ?? '').trim()
+  if (defaultValue) return `默认 ${defaultValue}，留空按执行时计算`
+  return fallback ?? `${param.label}（留空按执行时计算）`
+}
+
 function optionListFor(paramName: string): ReportOptionItem[] {
   const data = options.value
   if (!data) return []
@@ -696,10 +706,10 @@ async function loadFormMetadata(key: string) {
     }
     for (const param of def.params) {
       const existing = formParams[param.name]
+      // Metadata default_value is only a hint/placeholder; never persist it as
+      // an explicit schedule param, otherwise rolling dates (month/today) get pinned.
       formParams[param.name] =
-        existing === undefined || existing === null
-          ? param.default_value ?? ''
-          : String(existing)
+        existing === undefined || existing === null ? '' : String(existing)
     }
     formDefinition.value = def
   } catch (error) {
@@ -821,6 +831,10 @@ function validateSummaryDatePair(reportKey: string, params: Record<string, strin
   const hasEnd = Boolean(params.end_date)
   if (hasStart !== hasEnd) {
     ElMessage.warning('开始日期和结束日期必须同时填写或同时留空')
+    return false
+  }
+  if (hasStart && hasEnd && params.start_date > params.end_date) {
+    ElMessage.warning('开始日期不能晚于结束日期')
     return false
   }
   return true
@@ -1172,6 +1186,8 @@ async function refreshOnPermissionChange() {
     dialogVisible.value = false
     metadataSeq += 1
     optionsSeq += 1
+    downloadSeq += 1
+    downloadingRunId.value = ''
     formMetadataLoading.value = false
     optionsLoading.value = false
   }
@@ -1211,6 +1227,12 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.card-header__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .muted {

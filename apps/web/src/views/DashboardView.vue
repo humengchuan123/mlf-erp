@@ -86,7 +86,7 @@
               </p>
 
               <div v-else class="finance-grid">
-                <template v-if="hasInvoiceMetrics">
+                <template v-if="showInvoiceMetrics">
                   <div class="finance-item">
                     <p class="finance-item__label">未结应收</p>
                     <p class="finance-item__value">{{ formatAmount(finance.ar_outstanding) }}</p>
@@ -97,7 +97,7 @@
                   </div>
                 </template>
 
-                <template v-if="hasPaymentMetrics">
+                <template v-if="showPaymentMetrics">
                   <div class="finance-item">
                     <p class="finance-item__label">本月收款</p>
                     <p class="finance-item__value">
@@ -152,12 +152,12 @@ const error = ref('')
 let requestSeq = 0
 
 const finance = computed(() => summary.value?.finance ?? null)
-const hasInvoiceMetrics = computed(() => {
+const hasInvoiceKeys = computed(() => {
   const data = finance.value
   if (!data) return false
   return data.ar_outstanding !== undefined || data.ap_outstanding !== undefined
 })
-const hasPaymentMetrics = computed(() => {
+const hasPaymentKeys = computed(() => {
   const data = finance.value
   if (!data) return false
   return (
@@ -168,7 +168,13 @@ const hasPaymentMetrics = computed(() => {
   )
 })
 const financeEmpty = computed(
-  () => finance.value !== null && !hasInvoiceMetrics.value && !hasPaymentMetrics.value
+  () => finance.value !== null && !hasInvoiceKeys.value && !hasPaymentKeys.value
+)
+const showInvoiceMetrics = computed(
+  () => finance.value !== null && authStore.hasPermission('finance.invoice.read')
+)
+const showPaymentMetrics = computed(
+  () => finance.value !== null && authStore.hasPermission('finance.payment.read')
 )
 const hasBusinessCards = computed(() => {
   const data = summary.value

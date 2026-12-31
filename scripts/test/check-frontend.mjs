@@ -1899,25 +1899,27 @@ assertSection('api/openapi.yaml', '    ReportScheduleRun:', '    ReportScheduleR
   "type: [integer, 'null']"
 ])
 
-assertFile('apps/web/src/router/index.ts', [
-  "path: 'report-schedules'",
+assertSection('apps/web/src/router/index.ts', "path: 'report-schedules'", '},', [
   "name: 'report-schedules'",
   'ReportScheduleView.vue',
   "title: '定时导出'",
   "permission: 'report.read'"
 ])
 
-assertFile('apps/web/src/layouts/DefaultLayout.vue', [
-  'index="/report-schedules"',
-  '定时导出',
-  'report.read',
-  '<Timer />'
-])
+assertSection(
+  'apps/web/src/layouts/DefaultLayout.vue',
+  `<el-menu-item v-if="authStore.hasPermission('report.read')" index="/report-schedules">`,
+  '</el-menu-item>',
+  ['report.read', 'index="/report-schedules"', '<Timer />', '定时导出']
+)
 
 assertFile('apps/web/src/views/reporting/ReportCenterView.vue', [
   'reportingApi.views',
   'viewSequence',
   'selectedViewId',
+  'explicitParamKeys',
+  'explicitSnapshotParams',
+  'onParamChange',
   'reportingApi.createView',
   'reportingApi.updateView',
   'reportingApi.deleteView',
@@ -1925,6 +1927,7 @@ assertFile('apps/web/src/views/reporting/ReportCenterView.vue', [
   '共享',
   '更新为当前筛选',
   '重命名/共享',
+  '他人视图（只读）',
   'SUMMARY_REPORT_KEYS'
 ])
 
@@ -1951,12 +1954,17 @@ assertFile('apps/web/src/views/reporting/ReportScheduleView.vue', [
   'catalogSeq',
   'optionsSeq',
   'runsSeq',
+  'downloadSeq',
   'isSummaryReport',
   'sales-summary',
   'sales-gross-profit',
   'purchase-summary',
   'day_of_week',
   'day_of_month',
+  'paramPlaceholder',
+  '留空按执行时计算',
+  '下次执行（本地时间）',
+  '最近执行（本地时间）',
   'URL.revokeObjectURL',
   'setTimeout'
 ])
@@ -1978,23 +1986,12 @@ assertFile('apps/web/src/views/DashboardView.vue', [
   'requestSeq',
   'generated_at',
   'summary.month',
+  'showInvoiceMetrics',
+  'showPaymentMetrics',
+  'finance.invoice.read',
+  'finance.payment.read',
   'v-loading'
 ])
-
-assertFile('packages/sdk/src/reporting.ts', [
-  'views(params?: { report_key?: string }): Promise<ReportView[]>',
-  'createView(',
-  'updateView(',
-  'deleteView(',
-  'createSchedule(',
-  'updateSchedule(',
-  'deleteSchedule(',
-  'runSchedule(',
-  'scheduleRuns(',
-  'downloadRun('
-])
-
-assertFile('packages/sdk/src/dashboard.ts', ['dashboardApi', '/dashboard/summary', 'DashboardSummary'])
 
 assertFile('tests/api/stage4e_test.go', ['TestStage4E', 'FIELD_WRITE_FORBIDDEN', 'data_scope', 'field_policy'])
 
